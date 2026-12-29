@@ -816,15 +816,21 @@ try {
     }
     $replyAudioDialog = {
         param([int]$Answer)
-        $dlg = Wait-Until -Label 'audio output confirmation dialog' -TimeoutMs 5000 -Condition {
+        $prompt = Wait-Until -Label "audio prompt with actual button ID $Answer" -TimeoutMs 5000 -Condition {
             $d=[WinGuiHarness]::FindWindowForPid($proc.Id,'#32770')
-            if ($d -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($d)) { return $d }
+            if ($d -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($d)) {
+                $b=[WinGuiHarness]::GetDlgItem($d,$Answer)
+                if ($b -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($b)) {
+                    return @{ Dialog=$d; Button=$b }
+                }
+            }
             return $null
         }
-        # Activate the actual standard MessageBox button. Posting a bare
-        # WM_COMMAND without its button HWND is ignored by Windows dialogs.
-        $button=[WinGuiHarness]::GetDlgItem($dlg,$Answer)
-        if ($button -eq [IntPtr]::Zero) { throw "Audio prompt missing button ID $Answer" }
+        $dlg=$prompt.Dialog; $button=$prompt.Button
+        # Activate the actual standard MessageBox button, not bare WM_COMMAND.
+        # Wait for the requested child button, not just a newly created dialog
+        # HWND: the asynchronous rejection prompt may follow the Yes/No dialog.
+
         if (-not [WinGuiHarness]::PostMessageW($button,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) {
             throw "Could not click actual audio prompt button ID $Answer"
         }
@@ -838,7 +844,8 @@ try {
             }
         }
         Wait-Until -Label 'audio prompt closed' -TimeoutMs 5000 -Condition {
-            return -not [WinGuiHarness]::IsWindow($dlg)
+            return (-not [WinGuiHarness]::IsWindow($button)) -or
+                ([WinGuiHarness]::GetDlgItem($dlg,$Answer) -ne $button)
         } | Out-Null
     }
     $menu=& $openAudio
@@ -846,6 +853,7 @@ try {
     & $replyAudioDialog 7 # reject explicit change
     Wait-Until -Label 'cancelled output selection kept default' -Condition $readyAudio | Out-Null
     if ($server.AudioSelectionCount -ne 0 -or $server.SelectedAudioRenderId -ne '') { throw 'Cancelled device switch was sent' }
+    Write-Host "[Audio UI] cancelled change kept default"
 
     $menu=& $openAudio
     & $chooseAudioRow $menu 3 # named USB interface
@@ -856,6 +864,7 @@ try {
             $p['AudioOutput'].Enabled -and $p['AudioOutput'].Name -eq 'PC audio: USB Interface (fixture)'
     } | Out-Null
     if ($server.AudioSelectionCount -ne 1 -or $server.StudioPCMAllowed) { throw 'Selection toggled PCM permission or wrote more than once' }
+    Write-Host "[Audio UI] confirmed named render output"
 
     $menu=& $openAudio
     & $chooseAudioRow $menu 4 # Windows inputs read-only page
@@ -870,14 +879,17 @@ try {
     [void][WinGuiHarness]::PostMessageW($inputMenu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x1B,[IntPtr]::Zero)
     Wait-Until -Label 'input inventory dismissed' -Condition $readyAudio | Out-Null
     if ($server.AudioSelectionCount -ne 1 -or $server.SelectedAudioRenderId -ne 'render-interface') { throw 'Read-only input page wrote route' }
+    Write-Host "[Audio UI] input list read-only"
 
     $server.RejectAudioSelection=$true
     $menu=& $openAudio
     & $chooseAudioRow $menu 2 # try another named output
     & $replyAudioDialog 6
+    Write-Host "[Audio UI] awaiting asynchronous rejection dialog"
     & $replyAudioDialog 1 # failed selection message
     Wait-Until -Label 'failed output selection recovered UI' -Condition $readyAudio | Out-Null
     if ($server.SelectedAudioRenderId -ne 'render-interface' -or $server.AudioSelectionCount -ne 1) { throw 'Rejected switch changed output' }
+    Write-Host "[Audio UI] rejected switch retained prior output"
     $server.RejectAudioSelection=$false
 
     $menu=& $openAudio
