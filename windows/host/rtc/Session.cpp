@@ -165,6 +165,7 @@ StudioPCMHostDiag Session::studioPCMDiagnostics() const {
     d.state = studioState_.load(std::memory_order_acquire);
     d.txReady = transport_ && tailrtc_studio_pcm_tx_ready(transport_);
     d.captureRunning = studioLoopback_.running();
+    d.source=studioLoopback_.sourceDiagnostics();
     d.revoked = studioRevoked_.load(std::memory_order_acquire);
     if (transport_) tailrtc_studio_pcm_get_stats(transport_, &d.counters);
     return d;
@@ -199,7 +200,7 @@ bool Session::startStudioPCM() {
             studioRevoked_.store(true,std::memory_order_release);
             tailrtc_studio_pcm_revoke_tx(transport_);
             if (!closed_.load(std::memory_order_acquire)) sendMessage("studio-pcm-failed");
-        },renderSelection_);
+        },renderSelection_,[this](uint64_t nowNs){return loopback_.recentSignal(nowNs);});
     if (!started || closed_.load(std::memory_order_acquire) || !studioPCMHostAuthorized(studioProfile_->authorization) ||
         !audioRenderSelectionCurrent(renderSelection_) || renderEndpointFailed_.load(std::memory_order_acquire)) {
         studioRevoked_.store(true,std::memory_order_release);

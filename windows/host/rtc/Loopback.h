@@ -27,10 +27,23 @@ public:
     bool start(PacketCallback onPacket, AudioRenderSelection selection=audioRenderSelection(), FailureCallback failure={});
     void stop();
     bool running() const { return running_.load(std::memory_order_relaxed); }
+    // Scalar activity observation only. The existing encoder still owns all samples.
+    bool recentSignal(uint64_t nowNs) const {
+        const auto last=lastSignalNs_.load(std::memory_order_acquire);
+        return running()&&last!=0u&&last<=nowNs&&nowNs-last<=400000000ull;
+    }
 
 private:
     std::jthread thread_;
     std::atomic_bool running_{false};
+    std::atomic<uint64_t> lastSignalNs_{0};
+};
+// Only aggregate source health; no endpoint IDs, raw samples or timestamps
+// exposed to the remote viewer. Counts survive Stop for postmortem diagnostics.
+struct StudioCaptureSourceDiag {
+    uint64_t sourceFrames=0,sourceSilentFrames=0,idleGeneratedFrames=0,sourceBuffers=0,sourceDiscontinuities=0;
+    bool sourceIdle=false;
+    const char* sourceFailure="";
 };
 // Separate optional capture thread. The legacy Opus loopback remains intact.
 class StudioLoopback {
@@ -38,14 +51,24 @@ public:
     using PacketCallback = std::function<bool(const uint8_t*, size_t)>;
     using KeepRunning = std::function<bool()>;
     using FailureCallback = std::function<void()>;
+    using SiblingSignal = std::function<bool(uint64_t nowNs)>;
     ~StudioLoopback() { stop(); }
     bool start(StudioPCMProfile profile, PacketCallback emit, KeepRunning keepRunning, FailureCallback failure,
-               AudioRenderSelection selection=audioRenderSelection());
+               AudioRenderSelection selection=audioRenderSelection(),SiblingSignal siblingSignal={});
     void stop();
     bool running() const { return running_.load(std::memory_order_acquire); }
+    StudioCaptureSourceDiag sourceDiagnostics() const {
+        return {sourceFrames_.load(std::memory_order_acquire),sourceSilentFrames_.load(std::memory_order_acquire),
+                idleGeneratedFrames_.load(std::memory_order_acquire),sourceBuffers_.load(std::memory_order_acquire),
+                sourceDiscontinuities_.load(std::memory_order_acquire),sourceIdle_.load(std::memory_order_acquire),
+                sourceFailure_.load(std::memory_order_acquire)};
+    }
 private:
     std::jthread thread_;
     std::atomic_bool running_{false};
+    std::atomic<uint64_t> sourceFrames_{0},sourceSilentFrames_{0},idleGeneratedFrames_{0},sourceBuffers_{0},sourceDiscontinuities_{0};
+    std::atomic_bool sourceIdle_{false};
+    std::atomic<const char*> sourceFailure_{""};
 };
 
 struct StudioMicSelection { std::wstring id,name; };

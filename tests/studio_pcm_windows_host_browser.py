@@ -279,6 +279,10 @@ def main():
                 hostdiag=wait_for(tx_ready,"real TX-only native SCTP channel readiness")
                 assert hostdiag["captureRunning"] is False and hostdiag["revoked"] is False
                 assert hostdiag["queued"]==0 and hostdiag["handed"]==0
+                native_source_fields=("sourceFrames","sourceSilentFrames","idleGeneratedFrames","sourceBuffers","sourceDiscontinuities")
+                assert all(hostdiag[k]==0 for k in native_source_fields)
+                assert hostdiag["sourceIdle"] is False and hostdiag["sourceFailure"]==""
+                print("Authenticated native source diagnostics are bounded counters; no capture before consent")
                 assert ev("window.__studioHostTest.starts.length")==0
                 print("Actual Windows TX-only lane ready via ICE/DTLS/DCEP, no capture or packets before gesture")
                 # Changing PCM buffer during waiting/negotiation retires the
@@ -330,7 +334,14 @@ def main():
                 assert start["status"] in (200,409), "unexpected start response"
                 if start["status"]==200:
                     assert start["active"] is True
-                    print("Explicit /studio start accepted; CI may have no physical or active audio source")
+                    def native_source_progress():
+                        h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
+                        return h if h.get("sourceFrames",0)>0 or h.get("idleGeneratedFrames",0)>0 else None
+                    src=wait_for(native_source_progress,"active native capture source or paced idle silence")
+                    assert src["sourceFrames"]>=src["sourceSilentFrames"] and src["sourceFailure"]==""
+                    if src["sourceFrames"]==0:
+                        assert src["sourceIdle"] is True and src["idleGeneratedFrames"]>0
+                    print("Explicit /studio start accepted; actual source progress or paced silence observed (not physical audio verification)")
                 else:
                     # No audio hardware is required for signaling. A particular
                     # WASAPI initialization refusal is acceptable on a runner.
@@ -338,7 +349,9 @@ def main():
                     h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
                     assert h.get("state")=="capture-init-failed", f"Unexpected host start state: {h.get('state')}"
                     assert h.get("captureRunning") is False
-                    print("Explicit /studio correctly rejected by unavailable WASAPI capture; physical output remains untested")
+                    assert h.get("sourceFailure")=="capture-init-failed"
+                    assert all(h.get(k)==0 for k in native_source_fields)
+                    print("Explicit /studio correctly rejected by unavailable WASAPI capture; no idle zeros fabricated, physical output remains untested")
                 # Exercise the actual user's Sound toggle after start/fallback.
                 # If autoplay is blocking legacy Opus, enable it explicitly first.
                 ev("document.getElementById('panel').close()")

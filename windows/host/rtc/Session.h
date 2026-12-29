@@ -49,6 +49,7 @@ struct StudioPCMHostDiag {
     const char* state = "not-selected";
     bool txReady = false, captureRunning = false, revoked = false;
     tailrtc_studio_pcm_stats_t counters{};
+    StudioCaptureSourceDiag source{};
 };
 
 class Session {

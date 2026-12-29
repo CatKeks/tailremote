@@ -9,6 +9,7 @@
 #include <propvarutil.h>
 #include "TailOpus.h"
 #include "pcm_capture.h"
+#include "pcm_idle_pacer.h"
 #include "tailrtc.h"
 #include <atomic>
 #include <cstdio>
@@ -99,6 +100,7 @@ private:
 bool Loopback::start(PacketCallback onPacket, AudioRenderSelection selection, FailureCallback failure) {
     if (!audioRenderSelectionCurrent(selection)) return false;
     if (running_.load(std::memory_order_relaxed)) return true;
+    lastSignalNs_.store(0,std::memory_order_release);
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!readyEvent) return false;
     struct EventGuard {
@@ -189,6 +191,7 @@ bool Loopback::start(PacketCallback onPacket, AudioRenderSelection selection, Fa
                             trackAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
                             permitted() && trackAudio(audio->Start(), "Start system audio")) {
                             signalReady(true);
+                            lastSignalNs_.store(0,std::memory_order_release);
                             accumFrames = 0;
                             rtpClock.anchored = 0;
                             hasPosition = false;
@@ -234,6 +237,8 @@ bool Loopback::start(PacketCallback onPacket, AudioRenderSelection selection, Fa
                                         std::fill_n(dst, take * 2, int16_t{0});
                                     } else {
                                         std::copy_n(reinterpret_cast<const int16_t*>(data) + offset * 2, take * 2, dst);
+                                        if(std::any_of(dst,dst+take*2u,[](int16_t sample){return sample!=0;}))
+                                            lastSignalNs_.store(mediaNowNs(),std::memory_order_release);
                                     }
                                     accumFrames += take;
                                     offset += take;
@@ -299,20 +304,28 @@ void Loopback::stop() {
 }
 
 bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
-                           KeepRunning keepRunning, FailureCallback failure, AudioRenderSelection selection) {
+                           KeepRunning keepRunning, FailureCallback failure, AudioRenderSelection selection,SiblingSignal siblingSignal) {
     if (!audioRenderSelectionCurrent(selection)) return false;
     if (running_.load(std::memory_order_acquire)) return true;
     if (!selectStudioPCM(true, true, profile.version, profile.rate, profile.bits,profile.frames) || !emit || !keepRunning) return false;
+    sourceFrames_.store(0,std::memory_order_release);sourceSilentFrames_.store(0,std::memory_order_release);
+    idleGeneratedFrames_.store(0,std::memory_order_release);sourceBuffers_.store(0,std::memory_order_release);
+    sourceDiscontinuities_.store(0,std::memory_order_release);sourceIdle_.store(false,std::memory_order_release);
+    sourceFailure_.store("",std::memory_order_release);
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!readyEvent) return false;
+    if (!readyEvent) {sourceFailure_.store("capture-init-failed",std::memory_order_release); return false;}
     struct EventGuard { HANDLE h; ~EventGuard() { if (h) CloseHandle(h); } } eventGuard{readyEvent};
     bool readyOk = false;
     thread_ = std::jthread([this, profile, emit=std::move(emit), keepRunning=std::move(keepRunning),
-                            failure=std::move(failure), selection=std::move(selection), readyEvent, &readyOk](std::stop_token stop) mutable {
+                            failure=std::move(failure), selection=std::move(selection), siblingSignal=std::move(siblingSignal), readyEvent, &readyOk](std::stop_token stop) mutable {
         MmcssGuard mmcss;
         HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         bool opened = false;
         bool unexpected = false;
+        auto failSource=[&](const char* reason) {
+            sourceFailure_.store(reason,std::memory_order_release);
+            unexpected=true;
+        };
         auto signal = [&](bool ok) {
             readyOk = ok;
             SetEvent(readyEvent);
@@ -353,28 +366,67 @@ bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
                 opened = true;
                 running_.store(true,std::memory_order_release);
                 signal(true);
-                bool firstBuffer = true;
+                // Size-zero polls are normal between device periods. Use the
+                // actual device period/buffer when available before declaring
+                // idle; no timestamp extrapolation through genuine failures.
+                uint64_t graceNs=StudioIdlePacer::kIdleGraceNs;
+                REFERENCE_TIME devicePeriod=0;
+                UINT32 deviceBufferFrames=0;
+                uint64_t periodNs=0,bufferNs=0;
+                if(SUCCEEDED(audio->GetDevicePeriod(&devicePeriod,nullptr))&&devicePeriod>0)
+                    periodNs=static_cast<uint64_t>(devicePeriod)*100ull;
+                if(SUCCEEDED(audio->GetBufferSize(&deviceBufferFrames)))
+                    bufferNs=static_cast<uint64_t>(deviceBufferFrames)*StudioIdlePacer::kNs/profile.rate;
+                graceNs=std::max(graceNs,bufferNs+periodNs*2u);
+                StudioIdlePacer idlePacer(profile.rate,mediaNowNs(),graceNs);
                 uint64_t nextFrame = 0u;
                 std::array<float, 2048u> zeros{};
                 ULONGLONG lastCheck=0;
                 while (permitted()) {
-                    if(watcher&&watcher->changed()){unexpected=true;break;}
+                    if(watcher&&watcher->changed()){failSource("capture-endpoint-changed");break;}
                     const auto now=GetTickCount64();
-                    if(selection.explicitSelection()&&now-lastCheck>=500u){
+                    if(now-lastCheck>=500u){
                         lastCheck=now;
-                        if(!activeEndpoint(speaker.Get())){unexpected=true;break;}
+                        if(!activeEndpoint(speaker.Get())){failSource("capture-endpoint-unavailable");break;}
                     }
                     UINT32 size = 0;
-                    if (FAILED(capture->GetNextPacketSize(&size))) { unexpected = true; break; }
-                    if (!size) { Sleep(3); continue; }
+                    if (FAILED(capture->GetNextPacketSize(&size))) { failSource("capture-device-error"); break; }
+                    if (!size) {
+                        const auto nowNs=mediaNowNs();
+                        const auto due=idlePacer.empty(nowNs,siblingSignal&&siblingSignal(nowNs));
+                        sourceIdle_.store(idlePacer.idle(),std::memory_order_release);
+                        if(due.fault!=StudioIdlePacer::Fault::None){
+                            failSource(due.fault==StudioIdlePacer::Fault::SourceMismatch?"capture-source-mismatch":"idle-clock-stalled");break;
+                        }
+                        if(due.frames){
+                            if(!permitted())break;
+                            if(due.frames>zeros.size()/2u||
+                               tr_pcm_capture_push(&packetizer,TR_PCM_CAPTURE_FLOAT32,zeros.data(),due.frames,
+                                                   profile.rate,nextFrame)!=TR_PCM_CAPTURE_OK) {
+                                failSource("idle-clock-stalled");break;
+                            }
+                            nextFrame+=due.frames;idleGeneratedFrames_.fetch_add(due.frames,std::memory_order_release);
+                        }
+                        Sleep(3);continue;
+                    }
                     BYTE* data = nullptr;
                     DWORD flags = 0;
                     UINT64 position = 0, qpc = 0;
-                    if (FAILED(capture->GetBuffer(&data,&size,&flags,&position,&qpc))) { unexpected=true;break; }
-                    // A later device discontinuity requires a new authorized
-                    // epoch. Stop and fall back instead of inventing a clock.
-                    bool ok = firstBuffer || !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
-                    firstBuffer = false;
+                    if (FAILED(capture->GetBuffer(&data,&size,&flags,&position,&qpc))) { failSource("capture-device-error");break; }
+                    if(!size){
+                        if(FAILED(capture->ReleaseBuffer(0))){failSource("capture-device-error");break;}
+                        Sleep(3);continue;
+                    }
+                    sourceBuffers_.fetch_add(1,std::memory_order_release);
+                    const bool discontinuity=(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)!=0;
+                    if(discontinuity)sourceDiscontinuities_.fetch_add(1,std::memory_order_release);
+                    // Only the first actual native buffer may carry the
+                    // normal startup discontinuity. Later flagged loss is
+                    // ambiguous even after guessed idle: never silently heal.
+                    const auto fault=idlePacer.noteDevice(mediaNowNs(),discontinuity);
+                    sourceIdle_.store(false,std::memory_order_release);
+                    bool ok=fault==StudioIdlePacer::Fault::None;
+                    if(!ok)failSource(fault==StudioIdlePacer::Fault::Discontinuity?"capture-discontinuity":"idle-clock-stalled");
                     size_t offset = 0;
                     while (ok && offset < size && permitted()) {
                         const size_t take = std::min<size_t>(1024u,size-offset);
@@ -382,15 +434,22 @@ bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
                             ? zeros.data() : (data ? reinterpret_cast<const float*>(data) + offset*2u : nullptr);
                         ok = source && tr_pcm_capture_push(&packetizer,TR_PCM_CAPTURE_FLOAT32,source,take,
                                                              profile.rate,nextFrame) == TR_PCM_CAPTURE_OK;
-                        if (ok) { offset+=take; nextFrame+=take; }
+                        if (ok) {
+                            offset+=take; nextFrame+=take;
+                            sourceFrames_.fetch_add(take,std::memory_order_release);
+                            if(flags&AUDCLNT_BUFFERFLAGS_SILENT)sourceSilentFrames_.fetch_add(take,std::memory_order_release);
+                        }else failSource("capture-invalid-samples");
                     }
-                    if (FAILED(capture->ReleaseBuffer(size))) ok=false;
-                    if (!ok) { unexpected=true; break; }
+                    if (FAILED(capture->ReleaseBuffer(size))) {ok=false;failSource("capture-device-error");}
+                    if (!ok) break;
                 }
                 audio->Stop();
             }
         }
-        if (!opened) signal(false);
+        if (!opened) {
+            if(permitted())sourceFailure_.store("capture-init-failed",std::memory_order_release);
+            signal(false);
+        }
         running_.store(false,std::memory_order_release);
         if (SUCCEEDED(co)) CoUninitialize();
         if (opened && unexpected && permitted() && failure) failure();

@@ -1,19 +1,19 @@
-name: Studio PCM one-gesture retry and measured connection HUD development builds
+name: Studio PCM idle source clock and silence development builds
 
 on:
   push:
-    branches: [studio-pcm-session-ux]
+    branches: [studio-pcm-idle-silence]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-pcm-session-ux
+  group: studio-pcm-idle-silence
   cancel-in-progress: true
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio-pcm-session-ux'
+    if: github.ref == 'refs/heads/studio-pcm-idle-silence'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -40,10 +40,10 @@ jobs:
           python3 tests/web_smoke.py
           python3 tests/studio_hud_browser.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-pcm-session-ux'
+        if: github.ref == 'refs/heads/studio-pcm-idle-silence'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-pcm-session-ux'
+        if: github.ref == 'refs/heads/studio-pcm-idle-silence'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
@@ -64,7 +64,7 @@ jobs:
           python3 tests/studio_hud_browser.py --web-dir "$RUNNER_TEMP/studio-hud-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-pcm-session-ux'
+    if: github.ref == 'refs/heads/studio-pcm-idle-silence'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -77,13 +77,17 @@ jobs:
           "$RUNNER_TEMP/pcm-capture"
           cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_capture.c -o "$RUNNER_TEMP/pcm-capture-asan" -pthread
           ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-asan"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_idle_pacer.cpp -o "$RUNNER_TEMP/pcm-idle"
+          "$RUNNER_TEMP/pcm-idle"
+          c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_idle_pacer.cpp -o "$RUNNER_TEMP/pcm-idle-asan"
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-idle-asan"
       - name: Native audio handoff ThreadSanitizer
         run: |
           cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=thread tests/media/pcm/pcm_capture.c -o "$RUNNER_TEMP/pcm-capture-tsan" -pthread
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-session-ux'
+    if: github.ref == 'refs/heads/studio-pcm-idle-silence'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -130,7 +134,7 @@ jobs:
           python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host" --bits 24
 
   windows:
-    if: github.ref == 'refs/heads/studio-pcm-session-ux'
+    if: github.ref == 'refs/heads/studio-pcm-idle-silence'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -227,7 +231,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Real Windows native/production viewer signaling regression failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: studio-pcm-session-ux-x64-unsigned-${{ github.sha }}
+          name: studio-pcm-idle-silence-x64-unsigned-${{ github.sha }}
           path: studio-dist/
           if-no-files-found: error
           retention-days: 14
