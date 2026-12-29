@@ -17,11 +17,12 @@ impl Rate{
  pub fn shadow_ready_us(self,seq:u32)->u64{(u64::from(seq)+1)*10_000+if self==Self::R44100{23}else{0}}
 }
 #[derive(Clone,Copy,Debug,Serialize,PartialEq,Eq)]
-pub enum Mode{Raw=0,Fec=1,Shadow128=2,Shadow192=3,Shadow256=4,Hybrid128=5,Hybrid192=6,Hybrid256=7}
+pub enum Mode{Raw=0,Fec=1,Shadow128=2,Shadow192=3,Shadow256=4,Hybrid128=5,Hybrid192=6,Hybrid256=7,Guard128=8,Guard192=9}
 impl Mode{
  pub fn fec(self)->bool{matches!(self,Self::Fec|Self::Hybrid128|Self::Hybrid192|Self::Hybrid256)}
- pub fn bitrate(self)->u32{match self{Self::Shadow128|Self::Hybrid128=>128000,Self::Shadow192|Self::Hybrid192=>192000,Self::Shadow256|Self::Hybrid256=>256000,_=>0}}
+ pub fn bitrate(self)->u32{match self{Self::Shadow128|Self::Hybrid128|Self::Guard128=>128000,Self::Shadow192|Self::Hybrid192|Self::Guard192=>192000,Self::Shadow256|Self::Hybrid256=>256000,_=>0}}
  pub fn budgeted(self)->bool{self.fec()&&self.bitrate()>0}
+ pub fn guarded(self)->bool{matches!(self,Self::Guard128|Self::Guard192)}
 }
 /// Map source media clock to shared lab wall clock. Positive capture ppm
 /// means capture samples arrive earlier than receiver's nominal rate. This
