@@ -148,11 +148,9 @@ All mockups are rendered at native `1280×800` PNG from standalone HTML/CSS/SVG 
 
 ---
 
-## 7. Recommendation & Next Step
+## 7. Provisional Direction Selection & Extended Exploration
 
-**Recommendation**: **Direction A — Console Graphite** is the strongest fit for TailRemote Studio:
-1. It looks and feels like a serious, modern mastering/collaboration instrument (warm obsidian depth, crisp tabular audio telemetry, tactile recessed meters, calm seafoam-teal accent) without looking like a generic SaaS web page or an old boxy Windows utility.
-2. It maps **1:1** to our native Windows Direct2D/GDI+Win32 child-`HWND` architecture AND a future macOS AppKit/Metal client on older Intel Ventura 13 (`1280×800`) without expensive blur compositing overhead.
-3. Its `Settings` design directly elevates the exact v2 Settings tab structure Viktor already liked.
-
-**Awaiting Viktor's selection**: Choose **Direction A**, **Direction B**, **Direction C**, or specific hybrid adjustments (e.g., Direction A palette + Direction C vertical channel-strip mixer) before we touch a single line of production Rust/Win32 UI code.
+- **Provisional Direction Selected by Viktor**: **Direction B — Studio Glass** (`renders/direction-b-session.png` — floating controls & popover mixer).
+- **Extended Interaction & Technical Specification**: See **[`STUDIO_GLASS_SPEC.md`](STUDIO_GLASS_SPEC.md)** for the full extended Direction B scenarios (shared DAW + compact camera tiles + `View` dropdown, Fullscreen with opt-in draggable camera PIP vs clean Fullscreen without cameras, `1024×768` Compact always-on-top floating panel, Screen Share picker with Entire Display vs Application Window & floating VST/Remote Control guardrails, Host/Guest Preflight, Settings Audio + Video & Cameras, stream QoS priority, and Windows WGC/DXGI + macOS Ventura 13 `ScreenCaptureKit` technical requirements).
+- All original A, B, and C mockups above remain preserved untouched for side-by-side comparison.
+- **Next Step**: Review the 8 extended Direction B PNGs and `STUDIO_GLASS_SPEC.md`; begin native Rust/Win32 implementation only after final visual approval.

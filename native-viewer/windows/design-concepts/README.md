@@ -3,10 +3,24 @@
 Design-first visual exploration for the native TailRemote Studio desktop shell on branch `native-studio-design-concepts`.
 
 - Full specification, tokens, Open UI & `ui-ux-pro-max` references, and component states: **[`DESIGN.md`](DESIGN.md)**
+- Provisional Direction B (`Studio Glass`) extended camera, screen-sharing, compact panel, preflight, settings & technical roadmap spec: **[`STUDIO_GLASS_SPEC.md`](STUDIO_GLASS_SPEC.md)**
 - Static HTML/CSS/SVG concept sources: [`html/`](html/)
-- Rendered `1280×800` PNG mockups: [`renders/`](renders/)
+- Rendered PNG mockups: [`renders/`](renders/)
 
-## Mockup Gallery
+## Extended Direction B (`Studio Glass`) Scenarios (Preserving Original A/B/C)
+
+| Scenario | Resolution | Rendered PNG |
+|---|---|---|
+| Session + Shared DAW + 3 Compact Camera Tiles + Open `View` Menu | `1280×800` | [`direction-b-ext-session-cameras.png`](renders/direction-b-ext-session-cameras.png) |
+| Fullscreen + Optional Opt-In Draggable / Pinned Camera PIP | `1280×800` | [`direction-b-ext-fullscreen-pip.png`](renders/direction-b-ext-fullscreen-pip.png) |
+| Pure Fullscreen Without Cameras | `1280×800` | [`direction-b-ext-fullscreen-clean.png`](renders/direction-b-ext-fullscreen-clean.png) |
+| Compact / Collapsed Always-on-Top Floating Panel Over Host DAW | `1024×768` | [`direction-b-ext-compact-1024x768.png`](renders/direction-b-ext-compact-1024x768.png) |
+| Screen Share Picker (`Entire Display` vs `Application Window`, VST & Remote Control Guardrails) | `1280×800` | [`direction-b-ext-share-picker.png`](renders/direction-b-ext-share-picker.png) |
+| Preflight (Host/Guest Flow, Camera Off/360p-720p, Separate Talkback, WASAPI/FlexASIO, Auto-Applied Format) | `1280×800` | [`direction-b-ext-preflight.png`](renders/direction-b-ext-preflight.png) |
+| Settings — Audio (v2/A Structure Elevated into Studio Glass B) | `1280×800` | [`direction-b-ext-settings-audio.png`](renders/direction-b-ext-settings-audio.png) |
+| Settings — Video & Cameras (`360p/15` vs `720p`, Camera Lowest Priority QoS) | `1280×800` | [`direction-b-ext-settings-video.png`](renders/direction-b-ext-settings-video.png) |
+
+## Original Direction Comparison Gallery (Preserved Untouched)
 
 | Direction | Home (`1280×800`) | Session (`1280×800`) | Extra Screens (`1280×800`) |
 |---|---|---|---|

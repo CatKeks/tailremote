@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Compact Always-on-Top Studio Panel (1024x768)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1024px; height: 768px; overflow: hidden;
+    background: #0D1016; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .desktop {
+    width: 1024px; height: 768px; position: relative;
+    background: #0F1218; display: flex; flex-direction: column;
+  }
+
+  /* Host's Own Local DAW Window Filling the Desktop */
+  .host-daw-bar {
+    height: 34px; padding: 0 14px; background: #171B24;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: #8D96A7;
+  }
+  .daw-area { flex: 1; display: flex; flex-direction: column; background: #11151C; }
+  .daw-transport {
+    height: 40px; padding: 0 16px; background: #151922;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; gap: 16px; font-size: 11.5px; color: #9CA5B5;
+  }
+  .t-pill {
+    padding: 3px 10px; border-radius: 6px; background: #1D222E;
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045); }
+  .lhdr {
+    width: 120px; background: #141821; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 0 12px; display: flex; align-items: center; font-size: 11px; color: #838D9E;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.025) 1px, transparent 1px);
+    background-size: 96px 100%;
+  }
+  .clip {
+    position: absolute; top: 8px; bottom: 8px; border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.09); padding: 5px 8px; font-size: 10px; color: rgba(255,255,255,0.62);
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 342px; width: 1.5px; background: rgba(79,139,255,0.75); }
+
+  /* Separate Always-on-Top Collapsed Floating Studio Panel (274px wide) */
+  .compact-win {
+    position: absolute; top: 48px; right: 16px; width: 274px;
+    border-radius: 16px; overflow: hidden;
+    background: rgba(23, 27, 35, 0.96);
+    border: 1px solid rgba(79,139,255,0.36);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.68), 0 1px 0 rgba(255,255,255,0.06) inset;
+    display: flex; flex-direction: column;
+  }
+  .cw-hdr {
+    padding: 12px 13px 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .cw-brand { display: flex; align-items: center; gap: 8px; }
+  .cw-title { font-size: 12.5px; font-weight: 600; }
+  .cw-hdr-btns { display: flex; gap: 5px; }
+  .ic-btn {
+    height: 26px; padding: 0 8px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+    color: #C8D0DC; font-size: 10.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .ic-btn.pinned { background: rgba(79,139,255,0.22); border-color: rgba(79,139,255,0.52); color: #EBF2FF; }
+
+  /* Session Continuity Banner — Transport stays active! */
+  .cw-status {
+    padding: 8px 13px; background: rgba(48,209,88,0.09);
+    border-bottom: 1px solid rgba(48,209,88,0.22);
+    display: flex; align-items: center; justify-content: space-between; font-size: 11px;
+  }
+  .st-l { display: flex; align-items: center; gap: 7px; color: #A7F3D0; font-weight: 500; }
+  .st-dot { width: 7px; height: 7px; border-radius: 50%; background: #30D158; }
+
+  /* Mini Participant Camera & Mic Strip */
+  .cw-body { padding: 12px 13px; display: flex; flex-direction: column; gap: 9px; }
+  .mini-cam {
+    height: 92px; border-radius: 10px; overflow: hidden; position: relative;
+    background: #1B212D; border: 1px solid rgba(255,255,255,0.09);
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .mini-cam.active { border-color: rgba(79,139,255,0.55); }
+  .mini-art { position: absolute; inset: 0; }
+  .mini-foot {
+    position: relative; z-index: 2; padding: 5px 8px;
+    background: linear-gradient(180deg, transparent 0%, rgba(12,14,19,0.9) 100%);
+    display: flex; align-items: center; justify-content: space-between; font-size: 11px;
+  }
+  .mini-mic {
+    font-size: 9.5px; padding: 1px 6px; border-radius: 999px;
+    background: rgba(48,209,88,0.2); color: #86EFAC;
+  }
+  .mini-mic.off { background: rgba(255,69,58,0.2); color: #FF948E; }
+
+  .peer-row {
+    padding: 7px 9px; border-radius: 9px; background: #151820;
+    border: 1px solid rgba(255,255,255,0.07);
+    display: flex; align-items: center; justify-content: space-between; font-size: 11.5px;
+  }
+  .peer-l { display: flex; align-items: center; gap: 8px; }
+  .mini-av {
+    width: 24px; height: 24px; border-radius: 50%; background: #242A36;
+    display: flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 600; color: #B4BCCB;
+  }
+
+  /* Compact Audio Spec Readout */
+  .spec-bar {
+    padding: 8px 10px; border-radius: 9px; background: #13161D;
+    border: 1px solid rgba(255,255,255,0.07);
+    display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; color: #A4ACB9;
+  }
+
+  /* Quick Action Controls Grid */
+  .cw-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .q-btn {
+    height: 36px; border-radius: 9px; background: #1D212B;
+    border: 1px solid rgba(255,255,255,0.09); color: #D8DEE9;
+    font-size: 11px; font-weight: 500;
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .q-btn.mic-off { background: rgba(255,69,58,0.16); border-color: rgba(255,69,58,0.34); color: #FF948E; }
+  .q-btn.stop-sh { background: rgba(48,209,88,0.14); border-color: rgba(48,209,88,0.34); color: #86EFAC; }
+
+  .cw-foot {
+    padding: 10px 13px 12px; border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex; gap: 7px;
+  }
+  .btn-expand {
+    flex: 1; height: 34px; border-radius: 999px;
+    background: #4F8BFF; color: #FFFFFF; font-size: 12px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .btn-inv {
+    height: 34px; padding: 0 13px; border-radius: 999px;
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.11);
+    color: #E8EDF5; font-size: 11.5px; font-weight: 500;
+    display: flex; align-items: center;
+  }
+
+  .concept-tag {
+    position: absolute; bottom: 12px; left: 12px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.8); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+</style>
+</head>
+<body>
+<div class="desktop">
+  <!-- Host's Local DAW Desktop Workspace -->
+  <div class="host-daw-bar">
+    <span>Host DAW Workspace (Example — 1024×768)</span>
+    <span class="mono" style="color:#86EFAC">● Display 1 Shared · Transport Active</span>
+  </div>
+  <div class="daw-area">
+    <div class="daw-transport mono">
+      <span class="t-pill">BAR 13.02.01</span>
+      <span class="t-pill">124.0 BPM</span>
+      <span class="t-pill">48 kHz · 24-bit</span>
+    </div>
+    <div class="lanes">
+      <div class="lane"><div class="lhdr">01 Drums</div><div class="lgrid"><div class="clip" style="left:16px;width:240px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.28)">Kit Bus A</div><div class="clip" style="left:272px;width:300px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.28)">Chorus Kit</div></div></div>
+      <div class="lane"><div class="lhdr">02 Bass</div><div class="lgrid"><div class="clip" style="left:96px;width:440px;background:rgba(48,209,88,0.11);border-color:rgba(48,209,88,0.26)">Sub Bass</div></div></div>
+      <div class="lane"><div class="lhdr">03 Keys</div><div class="lgrid"><div class="clip" style="left:16px;width:350px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.26)">Felt Piano</div></div></div>
+      <div class="lane"><div class="lhdr">04 Guitar</div><div class="lgrid"><div class="clip" style="left:180px;width:320px;background:rgba(46,196,182,0.1);border-color:rgba(46,196,182,0.24)">Clean DI</div></div></div>
+      <div class="lane"><div class="lhdr">05 Strings</div><div class="lgrid"><div class="clip" style="left:120px;width:430px;background:rgba(255,214,10,0.08);border-color:rgba(255,214,10,0.2)">Pad Stem</div></div></div>
+      <div class="lane"><div class="lhdr">06 Vocals</div><div class="lgrid"><div class="clip" style="left:290px;width:260px;background:rgba(244,114,182,0.1);border-color:rgba(244,114,182,0.24)">Lead Comp</div></div></div>
+      <div class="playhead"></div>
+    </div>
+  </div>
+
+  <!-- Separate Compact Always-on-Top Floating Studio Panel -->
+  <aside class="compact-win">
+    <div class="cw-hdr">
+      <div class="cw-brand">
+        <svg width="16" height="16" viewBox="0 0 22 22" fill="none">
+          <rect x="2" y="3" width="4" height="16" rx="2" fill="#4F8BFF"/>
+          <rect x="9" y="7" width="4" height="12" rx="2" fill="#F5F7FA"/>
+          <rect x="16" y="11" width="4" height="8" rx="2" fill="#747D8E"/>
+        </svg>
+        <span class="cw-title">TailRemote</span>
+      </div>
+      <div class="cw-hdr-btns">
+        <span class="ic-btn pinned">Pin ✓</span>
+      </div>
+    </div>
+
+    <div class="cw-status">
+      <span class="st-l"><span class="st-dot"></span><span>Session active · Sharing</span></span>
+      <span class="mono" style="color:#86EFAC">60 FPS</span>
+    </div>
+
+    <div class="cw-body">
+      <!-- Compact Camera Tile 1 -->
+      <div class="mini-cam active">
+        <svg class="mini-art" viewBox="0 0 248 92" preserveAspectRatio="xMidYMid slice">
+          <rect width="248" height="92" fill="#1B2332"/>
+          <circle cx="124" cy="36" r="16" fill="#2A364B"/>
+          <path d="M90 86 C93 62, 106 56, 124 56 C142 56, 155 62, 158 86 Z" fill="#232E40"/>
+          <path d="M107 35 C107 23, 141 23, 141 35" fill="none" stroke="#4F8BFF" stroke-width="2.2"/>
+        </svg>
+        <div class="mini-foot">
+          <span>Collaborator A (Ex.)</span>
+          <span class="mini-mic">Talkback</span>
+        </div>
+      </div>
+
+      <!-- Compact Participant Row 2 & 3 -->
+      <div class="peer-row">
+        <div class="peer-l"><span class="mini-av">PB</span><span>Producer B (Ex.)</span></div>
+        <span class="mini-mic off">Muted</span>
+      </div>
+      <div class="peer-row">
+        <div class="peer-l"><span class="mini-av" style="color:#7AA8FF">ME</span><span>Host (You)</span></div>
+        <span class="mini-mic off">Mic Off</span>
+      </div>
+
+      <div class="spec-bar mono">
+        <span>48k · 24b · PCM</span>
+        <span style="color:#30D158">DAW + TB</span>
+      </div>
+
+      <!-- Compact Control Matrix -->
+      <div class="cw-grid">
+        <span class="q-btn mic-off">Mic Off</span>
+        <span class="q-btn">Cam Off</span>
+        <span class="q-btn">Mixer</span>
+        <span class="q-btn stop-sh" style="grid-column:span 2">Stop Share</span>
+        <span class="q-btn">Switch</span>
+      </div>
+    </div>
+
+    <div class="cw-foot">
+      <span class="btn-expand">Expand Session</span>
+      <span class="btn-inv">Invite</span>
+    </div>
+  </aside>
+
+  <div class="concept-tag mono">CONCEPT · 1024×768 COMPACT ALWAYS-ON-TOP PANEL</div>
+</div>
+</body>
+</html>

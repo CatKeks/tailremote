@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Preflight Setup (Host & Guest Flow)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #13151A; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; display: flex; flex-direction: column; position: relative;
+    background: radial-gradient(760px 380px at 30% 18%, rgba(79,139,255,0.075), transparent 70%), #13151A;
+  }
+
+  .topbar {
+    height: 56px; padding: 0 28px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .tb-l { display: flex; align-items: center; gap: 12px; }
+  .btn-back {
+    height: 32px; padding: 0 13px; border-radius: 999px;
+    background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.09);
+    color: #D8DEE9; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+  .tb-title { font-size: 14.5px; font-weight: 600; }
+  .role-pills {
+    display: inline-flex; padding: 3px; border-radius: 999px;
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.09); gap: 3px;
+  }
+  .rp {
+    height: 28px; padding: 0 14px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; color: #909AA9; display: inline-flex; align-items: center;
+  }
+  .rp.on { background: #4F8BFF; color: #FFFFFF; }
+
+  .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 6px 28px 26px; }
+
+  .card {
+    width: 1010px; border-radius: 16px; overflow: hidden;
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.1);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.48);
+    display: flex; flex-direction: column;
+  }
+  .card-body {
+    padding: 22px 24px; display: grid; grid-template-columns: 392px 1fr; gap: 22px;
+  }
+
+  .col { display: flex; flex-direction: column; gap: 14px; }
+  .sec-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #8D96A7;
+  }
+
+  /* Camera Preview Box (Off by default — explicit consent) */
+  .cam-preview {
+    height: 158px; border-radius: 12px; padding: 12px;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.085);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  }
+  .cam-circle {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: #1D222D; border: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; justify-content: center; color: #8A93A5;
+  }
+  .cam-status { font-size: 12.5px; font-weight: 500; color: #D8DEE9; }
+  .cam-sub { font-size: 11px; color: #7C8596; }
+  .cam-consent-btn {
+    margin-top: 4px;
+    height: 26px; padding: 0 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12);
+    color: #E2E7F0; font-size: 11px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .flbl {
+    font-size: 11.5px; font-weight: 500; color: #B4BCCB;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .dd {
+    height: 36px; padding: 0 12px; border-radius: 10px;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: #E8EDF5;
+  }
+  .dd.muted { color: #8A93A5; }
+
+  .seg-row {
+    display: flex; padding: 3px; gap: 3px; border-radius: 10px;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.085);
+  }
+  .seg {
+    flex: 1; height: 28px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 500; color: #8D96A7;
+  }
+  .seg.on { background: rgba(79,139,255,0.22); border: 1px solid rgba(79,139,255,0.52); color: #FFFFFF; }
+
+  /* Talkback Separate Channel Consent Card */
+  .tb-box {
+    padding: 12px 13px; border-radius: 12px;
+    background: #14171F; border: 1px solid rgba(255,255,255,0.08);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .tb-top { display: flex; justify-content: space-between; align-items: center; }
+  .tb-title { font-size: 12.5px; font-weight: 600; }
+  .tb-sub { font-size: 11px; color: #8A93A5; margin-top: 2px; }
+  .switch-off {
+    width: 38px; height: 21px; border-radius: 999px;
+    background: #272D3A; border: 1px solid rgba(255,255,255,0.12); position: relative; flex-shrink: 0;
+  }
+  .switch-off::after {
+    content: ""; position: absolute; left: 2px; top: 2px;
+    width: 15px; height: 15px; border-radius: 50%; background: #949EAD;
+  }
+
+  /* Right Column: Studio Audio + Host Stream Format */
+  .daw-box {
+    padding: 14px 16px; border-radius: 12px;
+    background: #14171F; border: 1px solid rgba(255,255,255,0.08);
+    display: flex; flex-direction: column; gap: 11px;
+  }
+  .two-col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; }
+  .driver-tip {
+    padding: 8px 11px; border-radius: 8px;
+    background: rgba(79,139,255,0.08); border: 1px solid rgba(79,139,255,0.2);
+    font-size: 11px; color: #B6CCF5; line-height: 1.4;
+  }
+
+  .format-box {
+    padding: 15px 16px; border-radius: 12px;
+    background: linear-gradient(180deg, rgba(79,139,255,0.11) 0%, #14171F 72%);
+    border: 1px solid rgba(79,139,255,0.34);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .fmt-grid { display: grid; grid-template-columns: 1.45fr 1fr 0.9fr; gap: 10px; }
+  .auto-line {
+    font-size: 11.5px; color: #C5D9FA;
+    display: flex; align-items: center; gap: 7px;
+  }
+
+  .card-foot {
+    padding: 14px 24px; background: #151820;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .guest-hint { font-size: 11.5px; color: #8A93A5; }
+  .foot-r { display: flex; gap: 9px; }
+  .btn-sec {
+    height: 36px; padding: 0 15px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+    color: #E2E7F0; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+  .btn-go {
+    height: 36px; padding: 0 20px; border-radius: 999px;
+    background: #4F8BFF; color: #FFFFFF; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .concept-tag {
+    position: absolute; bottom: 12px; left: 16px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="tb-l">
+      <span class="btn-back">← Home</span>
+      <span class="tb-title">Studio Preflight</span>
+    </div>
+    <div class="role-pills">
+      <span class="rp on">Host Setup (Sets Stream Format)</span>
+      <span class="rp">Guest Setup (Local Devices Only)</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="card">
+      <div class="card-body">
+        <!-- Left Column: Camera (Lowest Priority) + Separate Talkback Mic -->
+        <div class="col">
+          <div class="sec-hdr">
+            <span>Camera &amp; Talkback</span>
+            <span style="color:#86EFAC;font-weight:500">Privacy-first defaults</span>
+          </div>
+
+          <div class="cam-preview">
+            <div class="cam-circle">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M15 10.5 22 7v10l-7-3.5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            </div>
+            <span class="cam-status">Camera is off by default</span>
+            <span class="cam-sub">No capture until you explicitly turn it on</span>
+            <span class="cam-consent-btn">Turn on Preview</span>
+          </div>
+
+          <div class="field">
+            <div class="flbl"><span>Camera Device</span><span class="mono" style="font-size:10px;color:#7C8596">Lowest stream priority</span></div>
+            <div class="dd muted"><span>Off — Select camera (Example Webcam)</span><span>▾</span></div>
+          </div>
+
+          <div class="field">
+            <div class="flbl"><span>Camera Quality</span><span style="font-size:10.5px;color:#7C8596">Degrades before DAW audio</span></div>
+            <div class="seg-row mono">
+              <span class="seg on">360p · 15 fps</span>
+              <span class="seg">720p · 30 fps</span>
+            </div>
+          </div>
+
+          <div class="tb-box">
+            <div class="tb-top">
+              <div>
+                <div class="tb-title">Talkback Microphone</div>
+                <div class="tb-sub">Independent voice channel · muted on entry</div>
+              </div>
+              <div class="switch-off"></div>
+            </div>
+            <div class="dd muted"><span>Example USB Mic (Muted until consent)</span><span>▾</span></div>
+          </div>
+        </div>
+
+        <!-- Right Column: Program / DAW Audio + Host-Locked Stream Format -->
+        <div class="col">
+          <div class="sec-hdr">
+            <span>Studio Audio &amp; Output</span>
+            <span class="mono" style="color:#93B8FF">SEPARATE FROM TALKBACK</span>
+          </div>
+
+          <div class="daw-box">
+            <div class="field">
+              <div class="flbl"><span>Output / Headphones</span><span style="font-size:10.5px;color:#86EFAC">WASAPI Shared</span></div>
+              <div class="dd"><span>Default Studio Output (Example Interface 1–2)</span><span>▾</span></div>
+            </div>
+
+            <div class="two-col">
+              <div class="field">
+                <div class="flbl"><span>Music / DAW Audio Source</span></div>
+                <div class="dd"><span>System / Interface (WASAPI / FlexASIO)</span><span>▾</span></div>
+              </div>
+              <div class="field">
+                <div class="flbl"><span>Channel Mode</span></div>
+                <div class="seg-row">
+                  <span class="seg">Mono</span>
+                  <span class="seg on">Stereo 1–2</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="driver-tip">
+              <strong>Windows routing:</strong> Use <strong>WASAPI Shared</strong> or <strong>FlexASIO</strong> for DAW sharing. Native ASIO is planned for a future release.
+            </div>
+          </div>
+
+          <!-- Host-Locked Stream Format (Auto-applied for Guests) -->
+          <div class="format-box">
+            <div class="sec-hdr">
+              <span style="color:#93B8FF">Session Stream Format (Host Locked)</span>
+              <span class="mono" style="color:#86EFAC">AUTO-APPLIED TO GUESTS</span>
+            </div>
+
+            <div class="fmt-grid">
+              <div class="field">
+                <span class="flbl">Codec Mode</span>
+                <div class="seg-row">
+                  <span class="seg on">PCM</span>
+                  <span class="seg">Hybrid</span>
+                  <span class="seg">Opus</span>
+                </div>
+              </div>
+              <div class="field">
+                <span class="flbl">Sample Rate</span>
+                <div class="seg-row mono">
+                  <span class="seg">44.1</span>
+                  <span class="seg on">48 kHz</span>
+                </div>
+              </div>
+              <div class="field">
+                <span class="flbl">Depth</span>
+                <div class="seg-row mono">
+                  <span class="seg">16b</span>
+                  <span class="seg on">24-bit</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="flbl"><span>Advanced Buffer Target</span><span class="mono" style="font-size:10.5px;color:#93B8FF">48 kHz · 24-bit · PCM Exact</span></div>
+              <div class="seg-row mono">
+                <span class="seg">20 ms</span>
+                <span class="seg on">40 ms</span>
+                <span class="seg">80 ms</span>
+                <span class="seg">120 ms</span>
+              </div>
+            </div>
+
+            <div class="auto-line">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#86EFAC" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>Guests inherit this exact format automatically on join — no Start PCM or Retry PCM step.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="card-foot">
+        <span class="guest-hint">Guest mode configures only local Output, Talkback Mic &amp; optional Camera.</span>
+        <div class="foot-r">
+          <span class="btn-sec">All Settings…</span>
+          <span class="btn-go">Start Session →</span>
+        </div>
+      </footer>
+    </section>
+  </main>
+
+  <div class="concept-tag mono">CONCEPT · STUDIO GLASS PREFLIGHT</div>
+</div>
+</body>
+</html>

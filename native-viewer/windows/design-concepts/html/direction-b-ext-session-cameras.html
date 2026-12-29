@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Session with Cameras & View Menu</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0E1015; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; padding: 10px; gap: 10px;
+    display: flex; background: #0E1015; position: relative;
+  }
+
+  /* Main Shared DAW Stage (maximum area) */
+  .stage {
+    flex: 1; border-radius: 14px; overflow: hidden; position: relative;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.085);
+    display: flex; flex-direction: column;
+  }
+  .ruler {
+    height: 28px; background: #161A22; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; padding-left: 136px; font-size: 10px; color: #6E788A;
+  }
+  .ruler span { flex: 1; border-left: 1px solid rgba(255,255,255,0.05); padding-left: 6px; }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045); }
+  .lhdr {
+    width: 136px; background: #151921; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: #909AA9;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.028) 1px, transparent 1px);
+    background-size: 104px 100%;
+  }
+  .clip {
+    position: absolute; top: 9px; bottom: 9px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.1); padding: 6px 10px; font-size: 10px; color: rgba(255,255,255,0.68);
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 452px; width: 1.5px; background: rgba(79,139,255,0.85); }
+
+  /* Floating Minimal Top-Left Audio Spec Pill */
+  .pill-tl {
+    position: absolute; top: 14px; left: 14px; height: 32px; padding: 0 13px;
+    border-radius: 999px; background: rgba(22, 25, 33, 0.92);
+    border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 22px rgba(0,0,0,0.4);
+    display: flex; align-items: center; gap: 8px; font-size: 11.5px;
+  }
+  .dot-live { width: 7px; height: 7px; border-radius: 50%; background: #30D158; }
+
+  /* Floating Top-Right Quick Controls */
+  .pill-tr {
+    position: absolute; top: 14px; right: 14px; height: 32px; padding: 3px;
+    border-radius: 999px; background: rgba(22, 25, 33, 0.92);
+    border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 22px rgba(0,0,0,0.4);
+    display: flex; align-items: center; gap: 3px;
+  }
+  .tr-btn {
+    height: 24px; padding: 0 10px; border-radius: 999px;
+    font-size: 11px; font-weight: 500; color: #B4BCCB;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .tr-btn.on { background: rgba(79,139,255,0.22); color: #EBF2FF; }
+
+  /* Discreet small concept badge */
+  .concept-tag {
+    position: absolute; bottom: 16px; left: 16px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+
+  /* Open View Dropdown Menu (anchored cleanly above View button in Dock) */
+  .view-menu {
+    position: absolute; left: 50%; bottom: 78px; transform: translateX(-18px);
+    width: 248px; padding: 6px; border-radius: 14px;
+    background: rgba(26, 30, 39, 0.97);
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 20px 48px rgba(0,0,0,0.62);
+    display: flex; flex-direction: column; gap: 2px; z-index: 5;
+  }
+  .vm-kicker {
+    padding: 6px 10px 4px; font-size: 10px; font-weight: 600;
+    letter-spacing: 0.07em; text-transform: uppercase; color: #7C8596;
+  }
+  .vm-item {
+    height: 32px; padding: 0 10px; border-radius: 8px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 500; color: #D4DBE6;
+  }
+  .vm-item-l { display: flex; align-items: center; gap: 9px; }
+  .vm-item.selected { background: rgba(79,139,255,0.18); color: #FFFFFF; }
+  .vm-sep { height: 1px; background: rgba(255,255,255,0.08); margin: 4px 6px; }
+  .vm-hint { font-size: 10.5px; color: #7C8596; }
+
+  /* Floating Studio Glass Control Dock */
+  .dock-wrap { position: absolute; left: 0; right: 0; bottom: 16px; display: flex; justify-content: center; }
+  .dock {
+    height: 50px; padding: 5px 8px; border-radius: 999px;
+    background: rgba(24, 27, 35, 0.95); border: 1px solid rgba(255,255,255,0.13);
+    box-shadow: 0 16px 38px rgba(0,0,0,0.54);
+    display: flex; align-items: center; gap: 5px;
+  }
+  .d-btn {
+    height: 38px; padding: 0 12px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 500; color: #D8DEE9;
+    background: rgba(255,255,255,0.045);
+  }
+  .d-btn.sharing { background: rgba(48,209,88,0.16); color: #86EFAC; border: 1px solid rgba(48,209,88,0.34); }
+  .d-btn.mic-off { background: rgba(255,69,58,0.16); color: #FF948E; }
+  .d-btn.active { background: #4F8BFF; color: #FFFFFF; }
+  .d-btn.end { background: #D93832; color: #FFFFFF; }
+  .d-sep { width: 1px; height: 22px; background: rgba(255,255,255,0.09); margin: 0 2px; }
+
+  /* Compact Right Camera Sidebar (232px — never overlaps DAW stage) */
+  .cam-rail {
+    width: 232px; border-radius: 14px;
+    background: #161920; border: 1px solid rgba(255,255,255,0.085);
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .cr-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 2px 4px; border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .cr-title { font-size: 12px; font-weight: 600; color: #E8EDF5; }
+  .cr-sub { font-size: 10px; color: #7C8596; }
+
+  .cam-tile {
+    border-radius: 11px; overflow: hidden; position: relative;
+    background: #1D222C; border: 1px solid rgba(255,255,255,0.09);
+    height: 146px; display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .cam-tile.speaking { border-color: rgba(79,139,255,0.62); box-shadow: 0 0 0 1px rgba(79,139,255,0.22); }
+  .cam-art { position: absolute; inset: 0; }
+  .cam-top {
+    position: absolute; top: 8px; left: 8px; right: 8px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .cam-q {
+    font-size: 9.5px; color: #A4ACB9; padding: 2px 7px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.1);
+  }
+  .cam-pin {
+    width: 22px; height: 22px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.12);
+    display: flex; align-items: center; justify-content: center; color: #B4BCCB;
+  }
+  .cam-pin.pinned { background: rgba(79,139,255,0.28); border-color: rgba(79,139,255,0.6); color: #EBF2FF; }
+  .cam-foot {
+    position: relative; z-index: 2; padding: 7px 9px;
+    background: linear-gradient(180deg, transparent 0%, rgba(12,14,19,0.88) 100%);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .cam-name { font-size: 11.5px; font-weight: 500; color: #F1F4F9; }
+  .mic-dot {
+    width: 20px; height: 20px; border-radius: 999px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(48,209,88,0.2); color: #86EFAC;
+  }
+  .mic-dot.muted { background: rgba(255,69,58,0.22); color: #FF948E; }
+
+  .cam-off-center {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px; padding-bottom: 14px;
+  }
+  .avatar-circle {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: #252B37; border: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 600; color: #B4BCCB;
+  }
+  .cam-off-lbl { font-size: 10.5px; color: #7C8596; }
+
+  .qos-note {
+    margin-top: auto; padding: 10px 11px; border-radius: 10px;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.065);
+    font-size: 10.5px; color: #8A93A5; line-height: 1.45;
+  }
+  .qos-note strong { color: #C6CDD9; font-weight: 600; display: block; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Maximized Shared DAW Stage -->
+  <main class="stage">
+    <div class="ruler mono"><span>1</span><span>5</span><span>9</span><span>13</span><span>17</span><span>21</span><span>25</span></div>
+    <div class="lanes">
+      <div class="lane"><div class="lhdr"><span>01 Drums</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:18px;width:270px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Kit Groove A</div><div class="clip" style="left:304px;width:360px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Chorus Kit</div></div></div>
+      <div class="lane"><div class="lhdr"><span>02 Bass</span><span class="mono">MN</span></div><div class="lgrid"><div class="clip" style="left:110px;width:510px;background:rgba(48,209,88,0.11);border-color:rgba(48,209,88,0.28)">Synth Bass Line</div></div></div>
+      <div class="lane"><div class="lhdr"><span>03 Piano</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:18px;width:400px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Felt Piano Chords</div><div class="clip" style="left:434px;width:310px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Bridge Arp</div></div></div>
+      <div class="lane"><div class="lhdr"><span>04 Strings</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:210px;width:460px;background:rgba(255,214,10,0.09);border-color:rgba(255,214,10,0.22)">Chamber Pad</div></div></div>
+      <div class="lane"><div class="lhdr"><span>05 Vocals</span><span class="mono">COMP</span></div><div class="lgrid"><div class="clip" style="left:320px;width:290px;background:rgba(244,114,182,0.11);border-color:rgba(244,114,182,0.26)">Lead Vocal Comp</div></div></div>
+      <div class="lane"><div class="lhdr"><span>06 Aux</span><span class="mono">FX</span></div><div class="lgrid"></div></div>
+      <div class="playhead"></div>
+    </div>
+
+    <!-- Clean Minimal Spec Pill -->
+    <div class="pill-tl">
+      <span class="dot-live"></span>
+      <span class="mono" style="color:#E8EDF5">48 kHz · 24-bit · PCM Exact</span>
+      <span style="color:#5D6677">·</span>
+      <span class="mono" style="color:#A4ACB9">60 FPS</span>
+    </div>
+
+    <!-- Top-Right Compact Controls -->
+    <div class="pill-tr">
+      <span class="tr-btn">Stats</span>
+      <span class="tr-btn">Mixer</span>
+      <span class="tr-btn">Chat</span>
+      <span class="tr-btn on">Collapse</span>
+    </div>
+
+    <div class="concept-tag mono">CONCEPT · ABSTRACT WORKSPACE</div>
+
+    <!-- Open View Menu Popover -->
+    <div class="view-menu">
+      <div class="vm-kicker">Layout &amp; Cameras</div>
+      <div class="vm-item"><span class="vm-item-l"><span>Screen focus</span></span><span class="vm-hint">1</span></div>
+      <div class="vm-item selected"><span class="vm-item-l"><span>Screen + cameras</span></span><span style="color:#7AA8FF">✓</span></div>
+      <div class="vm-item"><span class="vm-item-l"><span>Gallery</span></span><span class="vm-hint">3</span></div>
+      <div class="vm-item"><span class="vm-item-l"><span>Hide cameras</span></span><span class="vm-hint">H</span></div>
+      <div class="vm-sep"></div>
+      <div class="vm-item"><span class="vm-item-l"><span>Compact panel (Pin on top)</span></span><span class="vm-hint">C</span></div>
+      <div class="vm-item"><span class="vm-item-l"><span>Fullscreen</span></span><span class="vm-hint">F11</span></div>
+    </div>
+
+    <!-- Floating Studio Glass Dock -->
+    <div class="dock-wrap">
+      <div class="dock">
+        <span class="d-btn sharing">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span>Sharing</span>
+        </span>
+        <span class="d-btn mic-off">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="2" y1="2" x2="22" y2="22"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><path d="M5 10v2a7 7 0 0 0 12 5"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span>Mic Off</span>
+        </span>
+        <span class="d-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M15 10.5 22 7v10l-7-3.5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+          <span>Cam</span>
+        </span>
+        <div class="d-sep"></div>
+        <span class="d-btn">Mixer</span>
+        <span class="d-btn active">View ▾</span>
+        <span class="d-btn">Invite</span>
+        <span class="d-btn">Settings</span>
+        <div class="d-sep"></div>
+        <span class="d-btn end">End</span>
+      </div>
+    </div>
+  </main>
+
+  <!-- Right Compact Camera Strip (3 Illustrative Placeholder Participant Tiles) -->
+  <aside class="cam-rail">
+    <div class="cr-hdr">
+      <span class="cr-title">Cameras (3)</span>
+      <span class="cr-sub mono">360p · LOW PRI</span>
+    </div>
+
+    <!-- Tile 1: Collaborator A (Example — stylized illustrative studio silhouette, pinned) -->
+    <div class="cam-tile speaking">
+      <svg class="cam-art" viewBox="0 0 210 146" preserveAspectRatio="xMidYMid slice">
+        <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1E283A"/><stop offset="100%" stop-color="#141822"/></linearGradient></defs>
+        <rect width="210" height="146" fill="url(#g1)"/>
+        <rect x="18" y="22" width="38" height="24" rx="4" fill="rgba(79,139,255,0.12)" stroke="rgba(79,139,255,0.22)"/>
+        <rect x="152" y="26" width="42" height="18" rx="4" fill="rgba(255,255,255,0.04)"/>
+        <circle cx="105" cy="58" r="21" fill="#2A3548"/>
+        <path d="M62 128 C64 94, 82 86, 105 86 C128 86, 146 94, 148 128 Z" fill="#242E40"/>
+        <path d="M83 56 C83 41, 127 41, 127 56" fill="none" stroke="#4F8BFF" stroke-width="2.5" stroke-linecap="round"/>
+      </svg>
+      <div class="cam-top">
+        <span class="cam-q mono">Illustrative · 360p</span>
+        <span class="cam-pin pinned">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg>
+        </span>
+      </div>
+      <div class="cam-foot">
+        <span class="cam-name">Collaborator A (Ex.)</span>
+        <span class="mic-dot">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        </span>
+      </div>
+    </div>
+
+    <!-- Tile 2: Producer B (Example — stylized illustrative studio silhouette) -->
+    <div class="cam-tile">
+      <svg class="cam-art" viewBox="0 0 210 146" preserveAspectRatio="xMidYMid slice">
+        <defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1E252C"/><stop offset="100%" stop-color="#13161D"/></linearGradient></defs>
+        <rect width="210" height="146" fill="url(#g2)"/>
+        <rect x="20" y="96" width="170" height="22" rx="3" fill="rgba(255,255,255,0.035)"/>
+        <circle cx="105" cy="56" r="20" fill="#29313C"/>
+        <path d="M64 128 C67 95, 84 87, 105 87 C126 87, 143 95, 146 128 Z" fill="#222A34"/>
+      </svg>
+      <div class="cam-top">
+        <span class="cam-q mono">Illustrative · 360p</span>
+        <span class="cam-pin">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg>
+        </span>
+      </div>
+      <div class="cam-foot">
+        <span class="cam-name">Producer B (Ex.)</span>
+        <span class="mic-dot muted">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="2" y1="2" x2="22" y2="22"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/></svg>
+        </span>
+      </div>
+    </div>
+
+    <!-- Tile 3: Host (You) — Camera Off & Talkback Muted by Default -->
+    <div class="cam-tile" style="background:#14171F">
+      <div class="cam-off-center">
+        <div class="avatar-circle">YOU</div>
+        <span class="cam-off-lbl">Camera off</span>
+      </div>
+      <div class="cam-foot">
+        <span class="cam-name">Host (You)</span>
+        <span class="mic-dot muted">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="2" y1="2" x2="22" y2="22"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/></svg>
+        </span>
+      </div>
+    </div>
+
+    <div class="qos-note">
+      <strong>Camera stream: lowest priority</strong>
+      Throttles FPS/bitrate first under congestion so DAW audio &amp; control stay locked.
+    </div>
+  </aside>
+</div>
+</body>
+</html>

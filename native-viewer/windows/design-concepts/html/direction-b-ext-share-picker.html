@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Screen Share Picker</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0D1016; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(640px 360px at 50% 42%, rgba(79,139,255,0.08), transparent 72%), #0E1015;
+  }
+
+  /* Modal Surface */
+  .modal {
+    width: 824px; border-radius: 16px; overflow: hidden;
+    background: #1A1E27; border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 30px 72px rgba(0,0,0,0.68), 0 1px 0 rgba(255,255,255,0.05) inset;
+    display: flex; flex-direction: column;
+  }
+
+  /* Top Active Share Bar (Switch / Stop at top) */
+  .active-bar {
+    padding: 10px 22px; background: rgba(48,209,88,0.09);
+    border-bottom: 1px solid rgba(48,209,88,0.22);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px;
+  }
+  .ab-l { display: flex; align-items: center; gap: 9px; color: #B8F5CE; }
+  .ab-dot { width: 8px; height: 8px; border-radius: 50%; background: #30D158; }
+  .ab-actions { display: flex; gap: 8px; }
+  .ab-btn {
+    height: 26px; padding: 0 11px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
+    color: #F5F7FA; font-size: 11px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+  .ab-btn.stop { background: rgba(255,69,58,0.2); border-color: rgba(255,69,58,0.42); color: #FFA29C; }
+
+  .hdr {
+    padding: 18px 24px 14px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .hdr h1 { font-size: 16.5px; font-weight: 600; letter-spacing: -0.015em; }
+  .hdr p { font-size: 12px; color: #9AA3B3; margin-top: 3px; }
+
+  /* Tabs: Entire Display vs Application Window */
+  .tabs {
+    display: inline-flex; padding: 3px; border-radius: 999px;
+    background: #11141B; border: 1px solid rgba(255,255,255,0.09); gap: 3px;
+  }
+  .tab {
+    height: 30px; padding: 0 15px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; color: #949EAD;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab.active { background: #4F8BFF; color: #FFFFFF; }
+
+  .body { padding: 4px 24px 18px; display: flex; flex-direction: column; gap: 15px; }
+
+  /* Preview Grid (Hypothetical Clearly Labelled Example Previews) */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 13px; }
+  .src-card {
+    border-radius: 12px; overflow: hidden;
+    background: #12151C; border: 1.5px solid rgba(255,255,255,0.09);
+    display: flex; flex-direction: column;
+  }
+  .src-card.selected {
+    border-color: #4F8BFF;
+    box-shadow: 0 0 0 3px rgba(79,139,255,0.22);
+  }
+  .thumb {
+    height: 118px; background: #0E1117; position: relative;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    padding: 10px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .sel-badge {
+    position: absolute; top: 8px; right: 8px;
+    padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    background: #4F8BFF; color: #FFFFFF;
+  }
+  .rec-badge {
+    position: absolute; top: 8px; left: 8px;
+    padding: 2px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 600;
+    background: rgba(48,209,88,0.16); border: 1px solid rgba(48,209,88,0.34); color: #86EFAC;
+  }
+  .src-meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+  .src-name { font-size: 12.5px; font-weight: 600; color: #F1F4F9; }
+  .src-sub { font-size: 11px; color: #8A93A5; }
+
+  /* Explicit Warning Banner for Window Mode (Floating VSTs + View-Only) */
+  .warn-box {
+    padding: 11px 14px; border-radius: 11px;
+    background: rgba(255,214,10,0.09); border: 1px solid rgba(255,214,10,0.28);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+  }
+  .warn-l { display: flex; gap: 10px; align-items: flex-start; }
+  .warn-title { font-size: 12px; font-weight: 600; color: #FFE169; }
+  .warn-sub { font-size: 11.5px; color: #D7D2BE; margin-top: 2px; line-height: 1.4; }
+  .btn-switch-disp {
+    height: 28px; padding: 0 11px; border-radius: 999px; flex-shrink: 0; align-self: center;
+    background: rgba(255,214,10,0.16); border: 1px solid rgba(255,214,10,0.36);
+    color: #FFE98A; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center;
+  }
+
+  /* Bottom Options: Remote Control Gate + Separate Studio Audio */
+  .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .opt-card {
+    padding: 12px 14px; border-radius: 11px;
+    background: #13161E; border: 1px solid rgba(255,255,255,0.075);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .opt-title { font-size: 12px; font-weight: 600; color: #E8EDF5; }
+  .opt-sub { font-size: 11px; color: #8A93A5; margin-top: 2px; line-height: 1.38; }
+  .pill-state {
+    padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+  }
+  .pill-ro { background: rgba(255,255,255,0.07); color: #9DA6B6; }
+  .pill-aud { background: rgba(79,139,255,0.18); border: 1px solid rgba(79,139,255,0.38); color: #93B8FF; }
+
+  .foot {
+    padding: 14px 24px; background: #141820;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .foot-note { font-size: 11.5px; color: #8A93A5; }
+  .foot-btns { display: flex; gap: 9px; }
+  .btn-cancel {
+    height: 36px; padding: 0 16px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+    color: #E2E7F0; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+  .btn-start {
+    height: 36px; padding: 0 20px; border-radius: 999px;
+    background: #4F8BFF; color: #FFFFFF; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+
+  .concept-tag {
+    position: absolute; bottom: 16px; left: 18px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.78); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="modal">
+    <!-- Top Active Source Switch / Stop Strip -->
+    <div class="active-bar">
+      <div class="ab-l">
+        <span class="ab-dot"></span>
+        <span>Currently sharing: <strong style="color:#FFFFFF">Abstract DAW Window (Example)</strong> · View-only</span>
+      </div>
+      <div class="ab-actions">
+        <span class="ab-btn">Switch Source</span>
+        <span class="ab-btn stop">Stop Sharing</span>
+      </div>
+    </div>
+
+    <div class="hdr">
+      <div>
+        <h1>Choose What to Share</h1>
+        <p>Only the Host controls screen capture. Video begins only after you confirm a source.</p>
+      </div>
+      <div class="tabs">
+        <span class="tab">Entire Display</span>
+        <span class="tab active">Application Window</span>
+      </div>
+    </div>
+
+    <div class="body">
+      <!-- Example Preview Cards -->
+      <div class="grid">
+        <div class="src-card selected">
+          <div class="thumb">
+            <span class="sel-badge">Selected</span>
+            <svg width="100%" height="96" viewBox="0 0 220 96">
+              <rect width="220" height="96" rx="5" fill="#141822"/>
+              <rect x="0" y="0" width="220" height="14" rx="3" fill="#1C2230"/>
+              <rect x="8" y="22" width="38" height="66" rx="3" fill="#181D28"/>
+              <rect x="54" y="22" width="76" height="16" rx="3" fill="rgba(79,139,255,0.28)"/>
+              <rect x="136" y="22" width="74" height="16" rx="3" fill="rgba(79,139,255,0.22)"/>
+              <rect x="74" y="44" width="124" height="16" rx="3" fill="rgba(48,209,88,0.22)"/>
+              <rect x="54" y="66" width="98" height="16" rx="3" fill="rgba(167,139,250,0.24)"/>
+              <line x1="118" y1="16" x2="118" y2="92" stroke="#4F8BFF" stroke-width="1.5"/>
+            </svg>
+          </div>
+          <div class="src-meta">
+            <span class="src-name">Abstract DAW Window (Ex.)</span>
+            <span class="src-sub mono">1920×1080 · View-only default</span>
+          </div>
+        </div>
+
+        <div class="src-card">
+          <div class="thumb">
+            <svg width="100%" height="96" viewBox="0 0 220 96">
+              <rect width="220" height="96" rx="5" fill="#141820"/>
+              <rect x="0" y="0" width="220" height="14" rx="3" fill="#1C212C"/>
+              <rect x="16" y="24" width="84" height="58" rx="4" fill="#1B212E" stroke="rgba(255,255,255,0.08)"/>
+              <circle cx="58" cy="53" r="16" fill="none" stroke="#6E788A" stroke-width="2"/>
+              <rect x="114" y="24" width="90" height="24" rx="4" fill="#1B212E"/>
+              <rect x="114" y="56" width="90" height="26" rx="4" fill="#1B212E"/>
+            </svg>
+          </div>
+          <div class="src-meta">
+            <span class="src-name">Mixer / Synth Rack (Ex.)</span>
+            <span class="src-sub mono">1440×900 · Window capture</span>
+          </div>
+        </div>
+
+        <div class="src-card">
+          <div class="thumb">
+            <span class="rec-badge">Whole Monitor</span>
+            <svg width="100%" height="96" viewBox="0 0 220 96">
+              <rect width="220" height="96" rx="5" fill="#12161E"/>
+              <rect x="8" y="24" width="146" height="62" rx="4" fill="#19202D" stroke="rgba(255,255,255,0.08)"/>
+              <rect x="116" y="34" width="92" height="48" rx="4" fill="#232B3B" stroke="rgba(48,209,88,0.4)"/>
+            </svg>
+          </div>
+          <div class="src-meta">
+            <span class="src-name">Display 1 — Entire Screen</span>
+            <span class="src-sub mono">2560×1440 · VSTs &amp; Control OK</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Floating VST & View-Only Warning -->
+      <div class="warn-box">
+        <div class="warn-l">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#FFE169" stroke-width="1.8" style="flex-shrink:0;margin-top:1px"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <div>
+            <div class="warn-title">Floating plugin windows may not appear in single-window capture</div>
+            <div class="warn-sub">Application Window sharing is view-only by default. Switch to <strong>Entire Display</strong> to show floating VST windows or allow Host-approved Remote Control.</div>
+          </div>
+        </div>
+        <span class="btn-switch-disp">Use Entire Display</span>
+      </div>
+
+      <!-- Remote Control Policy + Separate Studio Audio -->
+      <div class="opts">
+        <div class="opt-card">
+          <div>
+            <div class="opt-title">Remote Input Control</div>
+            <div class="opt-sub">Available only in Entire Display mode with explicit Host approval &amp; instant Esc revoke.</div>
+          </div>
+          <span class="pill-state pill-ro">View-only</span>
+        </div>
+
+        <div class="opt-card">
+          <div>
+            <div class="opt-title">Session Audio (Independent Route)</div>
+            <div class="opt-sub">Program / DAW audio stays on your studio route (48 kHz · 24-bit PCM) — separate from screen capture.</div>
+          </div>
+          <span class="pill-state pill-aud mono">DAW Route</span>
+        </div>
+      </div>
+    </div>
+
+    <footer class="foot">
+      <span class="foot-note">Guests cannot change capture source · Capture starts only when confirmed</span>
+      <div class="foot-btns">
+        <span class="btn-cancel">Cancel</span>
+        <span class="btn-start">Share Selected Window</span>
+      </div>
+    </footer>
+  </section>
+
+  <div class="concept-tag mono">CONCEPT · SCREEN SHARE PICKER</div>
+</div>
+</body>
+</html>

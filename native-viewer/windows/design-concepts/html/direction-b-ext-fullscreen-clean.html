@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Pure Fullscreen Without Cameras</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #101319; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .fs { width: 1280px; height: 800px; position: relative; display: flex; flex-direction: column; background: #101319; }
+
+  .ruler {
+    height: 26px; background: #151922; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; padding-left: 144px; font-size: 10px; color: #6B7486;
+  }
+  .ruler span { flex: 1; border-left: 1px solid rgba(255,255,255,0.045); padding-left: 6px; }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045); }
+  .lhdr {
+    width: 144px; background: #141820; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: #8F99A8;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.028) 1px, transparent 1px);
+    background-size: 114px 100%;
+  }
+  .clip {
+    position: absolute; top: 9px; bottom: 9px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.1); padding: 6px 10px; font-size: 10px; color: rgba(255,255,255,0.68);
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 560px; width: 1.5px; background: rgba(79,139,255,0.85); }
+
+  /* Ultra-discreet auto-fading fullscreen whisper pill — zero camera tiles */
+  .whisper {
+    position: absolute; top: 14px; right: 16px; height: 28px; padding: 0 11px;
+    border-radius: 999px; background: rgba(18, 21, 28, 0.72);
+    border: 1px solid rgba(255,255,255,0.09);
+    display: flex; align-items: center; gap: 9px; font-size: 10.5px; color: #9DA6B6;
+  }
+  .concept-tag {
+    position: absolute; bottom: 14px; left: 16px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.66); border: 1px solid rgba(255,255,255,0.08);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #747D8E;
+  }
+</style>
+</head>
+<body>
+<div class="fs">
+  <div class="ruler mono"><span>1</span><span>5</span><span>9</span><span>13</span><span>17</span><span>21</span><span>25</span><span>29</span><span>33</span></div>
+  <div class="lanes">
+    <div class="lane"><div class="lhdr"><span>01 Drums</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:22px;width:360px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Kit Groove A</div><div class="clip" style="left:402px;width:480px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Chorus Kit</div></div></div>
+    <div class="lane"><div class="lhdr"><span>02 Bass</span><span class="mono">MN</span></div><div class="lgrid"><div class="clip" style="left:140px;width:680px;background:rgba(48,209,88,0.11);border-color:rgba(48,209,88,0.28)">Synth Bass Line</div></div></div>
+    <div class="lane"><div class="lhdr"><span>03 Piano</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:22px;width:520px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Felt Piano Chords</div><div class="clip" style="left:564px;width:410px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Bridge Arp</div></div></div>
+    <div class="lane"><div class="lhdr"><span>04 Guitar</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:260px;width:440px;background:rgba(46,196,182,0.11);border-color:rgba(46,196,182,0.26)">Clean Stereo DI</div></div></div>
+    <div class="lane"><div class="lhdr"><span>05 Strings</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:190px;width:620px;background:rgba(255,214,10,0.09);border-color:rgba(255,214,10,0.22)">Chamber Pad</div></div></div>
+    <div class="lane"><div class="lhdr"><span>06 Vocals</span><span class="mono">COMP</span></div><div class="lgrid"><div class="clip" style="left:410px;width:380px;background:rgba(244,114,182,0.11);border-color:rgba(244,114,182,0.26)">Lead Vocal Comp</div></div></div>
+    <div class="lane"><div class="lhdr"><span>07 Master</span><span class="mono">OUT</span></div><div class="lgrid"></div></div>
+    <div class="playhead"></div>
+  </div>
+
+  <div class="whisper">
+    <span>Cameras hidden (P to show PIP)</span>
+    <span style="color:#545D6E">·</span>
+    <span>Esc to exit</span>
+  </div>
+  <div class="concept-tag mono">CONCEPT · FULLSCREEN WITHOUT CAMERAS</div>
+</div>
+</body>
+</html>

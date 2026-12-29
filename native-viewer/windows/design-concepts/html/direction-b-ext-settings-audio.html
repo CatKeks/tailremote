@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Settings (Audio)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0F1218; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(660px 380px at 50% 44%, rgba(79,139,255,0.075), transparent 72%), #0F1218;
+  }
+
+  /* Based on Settings v2 / A structure, visually elevated into Studio Glass B */
+  .win {
+    width: 876px; height: 620px; border-radius: 16px; overflow: hidden;
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.11);
+    box-shadow: 0 30px 72px rgba(0,0,0,0.62);
+    display: flex; flex-direction: column;
+  }
+  .main { flex: 1; display: flex; min-height: 0; }
+
+  .rail {
+    width: 212px; background: #151820;
+    border-right: 1px solid rgba(255,255,255,0.075);
+    padding: 20px 13px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .rail-title { font-size: 15px; font-weight: 600; padding: 2px 11px 14px; letter-spacing: -0.015em; }
+  .nav {
+    height: 36px; padding: 0 11px; border-radius: 10px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: 13px; font-weight: 500; color: #949EAD;
+  }
+  .nav.on { background: rgba(79,139,255,0.18); border: 1px solid rgba(79,139,255,0.42); color: #FFFFFF; }
+  .rail-foot {
+    margin-top: auto; padding: 11px 12px; border-radius: 10px;
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.07);
+    font-size: 11px; color: #8A93A5; line-height: 1.45;
+  }
+
+  .pane { flex: 1; padding: 22px 26px; display: flex; flex-direction: column; gap: 15px; }
+  .pane-hdr { display: flex; align-items: baseline; justify-content: space-between; }
+  .pane-hdr h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
+  .pane-hdr span { font-size: 11.5px; color: #86EFAC; }
+
+  .group {
+    padding: 14px 16px; border-radius: 12px;
+    background: #14171F; border: 1px solid rgba(255,255,255,0.075);
+    display: flex; flex-direction: column; gap: 11px;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .r-l { display: flex; flex-direction: column; gap: 2px; }
+  .r-t { font-size: 12.5px; font-weight: 500; color: #E8EDF5; }
+  .r-s { font-size: 11px; color: #848E9F; }
+
+  .dd {
+    width: 310px; height: 34px; padding: 0 11px; border-radius: 9px;
+    background: #1B1F29; border: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: #E8EDF5;
+  }
+  .seg-g {
+    display: inline-flex; padding: 3px; gap: 3px; border-radius: 9px;
+    background: #0F1218; border: 1px solid rgba(255,255,255,0.085);
+  }
+  .seg {
+    height: 27px; padding: 0 12px; border-radius: 6px;
+    display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 500; color: #8D96A7;
+  }
+  .seg.on { background: rgba(79,139,255,0.22); border: 1px solid rgba(79,139,255,0.52); color: #FFFFFF; }
+
+  .note {
+    padding: 9px 12px; border-radius: 9px;
+    background: rgba(79,139,255,0.08); border: 1px solid rgba(79,139,255,0.2);
+    font-size: 11px; color: #B6CCF5; display: flex; justify-content: space-between; align-items: center;
+  }
+  .future-chip {
+    font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: rgba(255,255,255,0.07); color: #9DA6B6;
+  }
+
+  .foot {
+    height: 56px; padding: 0 24px; background: #151820;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .foot-l { font-size: 11.5px; color: #8A93A5; }
+  .foot-r { display: flex; gap: 8px; }
+  .b-sec {
+    height: 34px; padding: 0 16px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1);
+    color: #E2E7F0; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center;
+  }
+  .b-pri {
+    height: 34px; padding: 0 18px; border-radius: 999px;
+    background: #4F8BFF; color: #FFFFFF; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center;
+  }
+  .concept-tag {
+    position: absolute; bottom: 14px; left: 18px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="win">
+    <div class="main">
+      <nav class="rail">
+        <div class="rail-title">Settings</div>
+        <div class="nav on">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7AA8FF" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          <span>Audio</span>
+        </div>
+        <div class="nav">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>
+          <span>Video &amp; Cameras</span>
+        </div>
+        <div class="nav">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span>Screen &amp; Control</span>
+        </div>
+        <div class="nav">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/></svg>
+          <span>Network</span>
+        </div>
+        <div class="nav">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+          <span>Permissions</span>
+        </div>
+        <div class="rail-foot">
+          <div style="color:#E2E7F0;font-weight:600">Audio Priority #1</div>
+          <div>Program DAW audio always outranks camera video.</div>
+        </div>
+      </nav>
+
+      <div class="pane">
+        <div class="pane-hdr">
+          <h1>Audio Settings</h1>
+          <span class="mono">48 kHz · 24-bit · PCM Exact</span>
+        </div>
+
+        <!-- Devices & Routing -->
+        <div class="group">
+          <div class="row">
+            <div class="r-l"><span class="r-t">Output / Headphones</span><span class="r-s">Local monitoring playback device</span></div>
+            <div class="dd"><span>WASAPI Shared · Default Output</span><span>▾</span></div>
+          </div>
+          <div class="row">
+            <div class="r-l"><span class="r-t">Music / DAW Audio Source</span><span class="r-s">Dedicated program bus (separate from talkback)</span></div>
+            <div class="dd"><span>System / Interface (WASAPI / FlexASIO)</span><span>▾</span></div>
+          </div>
+          <div class="row">
+            <div class="r-l"><span class="r-t">Talkback Microphone</span><span class="r-s">Independent voice channel · muted until consent</span></div>
+            <div class="dd" style="color:#9AA3B3"><span>Example USB Mic (Muted)</span><span>▾</span></div>
+          </div>
+          <div class="row">
+            <div class="r-l"><span class="r-t">DAW Channel Mode</span><span class="r-s">Select stereo pair or mono sum</span></div>
+            <div class="seg-g"><span class="seg">Mono</span><span class="seg on">Stereo 1–2</span></div>
+          </div>
+          <div class="note">
+            <span>Windows: <strong>WASAPI Shared</strong> or <strong>FlexASIO</strong> recommended for multi-client DAW routing.</span>
+            <span class="future-chip">Native ASIO: Future</span>
+          </div>
+        </div>
+
+        <!-- Host Stream Format & Advanced Buffering -->
+        <div class="group">
+          <div class="row">
+            <div class="r-l"><span class="r-t">Stream Mode</span><span class="r-s">Host selection auto-applies when guests join</span></div>
+            <div class="seg-g"><span class="seg on">PCM Exact</span><span class="seg">Hybrid (PCM+FEC)</span><span class="seg">Opus</span></div>
+          </div>
+          <div class="row">
+            <div class="r-l"><span class="r-t">Sample Rate &amp; Bit Depth</span><span class="r-s">Matches DAW project clock to avoid resampling</span></div>
+            <div style="display:flex;gap:8px">
+              <div class="seg-g mono"><span class="seg">44.1 kHz</span><span class="seg on">48 kHz</span></div>
+              <div class="seg-g mono"><span class="seg">16-bit</span><span class="seg on">24-bit</span></div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="r-l"><span class="r-t">Buffer Target (Advanced)</span><span class="r-s">Jitter margin for steady zero-underrun playback</span></div>
+            <div class="seg-g mono"><span class="seg">20 ms</span><span class="seg on">40 ms</span><span class="seg">80 ms</span><span class="seg">120 ms</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="foot">
+      <span class="foot-l">Guests configure only local Output &amp; Talkback; room format syncs automatically.</span>
+      <div class="foot-r">
+        <span class="b-sec">Close</span>
+        <span class="b-pri">Apply Changes</span>
+      </div>
+    </footer>
+  </section>
+
+  <div class="concept-tag mono">CONCEPT · SETTINGS (AUDIO)</div>
+</div>
+</body>
+</html>

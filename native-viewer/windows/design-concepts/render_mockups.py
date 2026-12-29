@@ -16,15 +16,23 @@ HTML_DIR = CONCEPTS_DIR / "html"
 RENDERS_DIR = CONCEPTS_DIR / "renders"
 
 PAGES = [
-    "direction-a-home",
-    "direction-a-session",
-    "direction-a-preflight",
-    "direction-a-invite",
-    "direction-a-settings",
-    "direction-b-home",
-    "direction-b-session",
-    "direction-c-home",
-    "direction-c-session",
+    ("direction-a-home", 1280, 800),
+    ("direction-a-session", 1280, 800),
+    ("direction-a-preflight", 1280, 800),
+    ("direction-a-invite", 1280, 800),
+    ("direction-a-settings", 1280, 800),
+    ("direction-b-home", 1280, 800),
+    ("direction-b-session", 1280, 800),
+    ("direction-c-home", 1280, 800),
+    ("direction-c-session", 1280, 800),
+    ("direction-b-ext-session-cameras", 1280, 800),
+    ("direction-b-ext-fullscreen-pip", 1280, 800),
+    ("direction-b-ext-fullscreen-clean", 1280, 800),
+    ("direction-b-ext-compact-1024x768", 1024, 768),
+    ("direction-b-ext-share-picker", 1280, 800),
+    ("direction-b-ext-preflight", 1280, 800),
+    ("direction-b-ext-settings-audio", 1280, 800),
+    ("direction-b-ext-settings-video", 1280, 800),
 ]
 
 
@@ -58,7 +66,10 @@ def main() -> int:
     RENDERS_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Using pre-installed browser: {browser}")
 
-    for slug in PAGES:
+    only_prefix = sys.argv[1] if len(sys.argv) > 1 else ""
+    for slug, exp_w, exp_h in PAGES:
+        if only_prefix and not slug.startswith(only_prefix):
+            continue
         html_path = HTML_DIR / f"{slug}.html"
         png_path = RENDERS_DIR / f"{slug}.png"
         if not html_path.is_file():
@@ -71,7 +82,7 @@ def main() -> int:
             "--disable-gpu",
             "--hide-scrollbars",
             "--force-device-scale-factor=1",
-            "--window-size=1280,800",
+            f"--window-size={exp_w},{exp_h}",
             f"--screenshot={png_path}",
             url,
         ]
@@ -81,9 +92,9 @@ def main() -> int:
 
         w, h = read_png_size(png_path)
         size = png_path.stat().st_size
-        if (w, h) != (1280, 800) or size < 4096:
-            raise RuntimeError(f"Unexpected output for {slug}: {w}x{h}, {size} bytes")
-        print(f"  OK {png_path.name:30s} {w}x{h}  ({size:,} bytes)")
+        if (w, h) != (exp_w, exp_h) or size < 4096:
+            raise RuntimeError(f"Unexpected output for {slug}: {w}x{h} (expected {exp_w}x{exp_h}), {size} bytes")
+        print(f"  OK {png_path.name:38s} {w}x{h}  ({size:,} bytes)")
 
     return 0
 

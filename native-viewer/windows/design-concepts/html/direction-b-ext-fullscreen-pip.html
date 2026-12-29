@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — B Extended: Fullscreen with Optional Draggable Camera PIP</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #101319; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  /* Pure Fullscreen — zero sidebars, zero top bar, zero bottom dock */
+  .fs { width: 1280px; height: 800px; position: relative; display: flex; flex-direction: column; background: #101319; }
+
+  .ruler {
+    height: 26px; background: #151922; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; padding-left: 144px; font-size: 10px; color: #6B7486;
+  }
+  .ruler span { flex: 1; border-left: 1px solid rgba(255,255,255,0.045); padding-left: 6px; }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045); }
+  .lhdr {
+    width: 144px; background: #141820; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: #8F99A8;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.028) 1px, transparent 1px);
+    background-size: 114px 100%;
+  }
+  .clip {
+    position: absolute; top: 9px; bottom: 9px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.1); padding: 6px 10px; font-size: 10px; color: rgba(255,255,255,0.68);
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 560px; width: 1.5px; background: rgba(79,139,255,0.85); }
+
+  /* Subtle top-right exit/PIP whisper pill (auto-fades on idle) */
+  .whisper {
+    position: absolute; top: 14px; right: 16px; height: 30px; padding: 0 11px;
+    border-radius: 999px; background: rgba(18, 21, 28, 0.84);
+    border: 1px solid rgba(255,255,255,0.11);
+    display: flex; align-items: center; gap: 10px; font-size: 11px; color: #B4BCCB;
+  }
+  .w-sep { color: #545D6E; }
+  .w-act { color: #7AA8FF; font-weight: 500; }
+
+  /* Optional Opt-In Draggable / Pinnable Camera PIP */
+  .pip {
+    position: absolute; right: 20px; bottom: 20px; width: 224px; height: 142px;
+    border-radius: 13px; overflow: hidden;
+    background: #1B212D; border: 1px solid rgba(79,139,255,0.52);
+    box-shadow: 0 18px 44px rgba(0,0,0,0.62);
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .pip-art { position: absolute; inset: 0; }
+  .pip-top {
+    position: absolute; top: 8px; left: 8px; right: 8px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .pip-handle {
+    padding: 2px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.78); border: 1px solid rgba(255,255,255,0.12);
+    font-size: 9.5px; color: #C5CDD9; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pip-btns { display: flex; gap: 4px; }
+  .pip-b {
+    width: 22px; height: 22px; border-radius: 999px;
+    background: rgba(14,16,21,0.78); border: 1px solid rgba(255,255,255,0.12);
+    display: flex; align-items: center; justify-content: center; color: #D4DBE6; font-size: 11px;
+  }
+  .pip-b.pinned { background: rgba(79,139,255,0.34); border-color: rgba(79,139,255,0.7); color: #FFFFFF; }
+  .pip-foot {
+    position: relative; z-index: 2; padding: 7px 10px;
+    background: linear-gradient(180deg, transparent 0%, rgba(12,14,19,0.9) 100%);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .pip-name { font-size: 11.5px; font-weight: 500; }
+  .pip-mic {
+    font-size: 10px; padding: 2px 7px; border-radius: 999px;
+    background: rgba(48,209,88,0.2); color: #86EFAC;
+  }
+
+  .concept-tag {
+    position: absolute; bottom: 16px; left: 16px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(14,16,21,0.72); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 9.5px; letter-spacing: 0.06em; color: #7C8596;
+  }
+</style>
+</head>
+<body>
+<div class="fs">
+  <div class="ruler mono"><span>1</span><span>5</span><span>9</span><span>13</span><span>17</span><span>21</span><span>25</span><span>29</span><span>33</span></div>
+  <div class="lanes">
+    <div class="lane"><div class="lhdr"><span>01 Drums</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:22px;width:360px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Kit Groove A</div><div class="clip" style="left:402px;width:480px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Chorus Kit</div></div></div>
+    <div class="lane"><div class="lhdr"><span>02 Bass</span><span class="mono">MN</span></div><div class="lgrid"><div class="clip" style="left:140px;width:680px;background:rgba(48,209,88,0.11);border-color:rgba(48,209,88,0.28)">Synth Bass Line</div></div></div>
+    <div class="lane"><div class="lhdr"><span>03 Piano</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:22px;width:520px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Felt Piano Chords</div><div class="clip" style="left:564px;width:410px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Bridge Arp</div></div></div>
+    <div class="lane"><div class="lhdr"><span>04 Guitar</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:260px;width:440px;background:rgba(46,196,182,0.11);border-color:rgba(46,196,182,0.26)">Clean Stereo DI</div></div></div>
+    <div class="lane"><div class="lhdr"><span>05 Strings</span><span class="mono">ST</span></div><div class="lgrid"><div class="clip" style="left:190px;width:620px;background:rgba(255,214,10,0.09);border-color:rgba(255,214,10,0.22)">Chamber Pad</div></div></div>
+    <div class="lane"><div class="lhdr"><span>06 Vocals</span><span class="mono">COMP</span></div><div class="lgrid"><div class="clip" style="left:410px;width:380px;background:rgba(244,114,182,0.11);border-color:rgba(244,114,182,0.26)">Lead Vocal Comp</div></div></div>
+    <div class="lane"><div class="lhdr"><span>07 Master</span><span class="mono">OUT</span></div><div class="lgrid"></div></div>
+    <div class="playhead"></div>
+  </div>
+
+  <!-- Minimal Whisper Bar -->
+  <div class="whisper">
+    <span class="mono">48 kHz · 24-bit PCM</span>
+    <span class="w-sep">·</span>
+    <span class="w-act">Camera PIP: Pinned (P to hide)</span>
+    <span class="w-sep">·</span>
+    <span>Esc to exit</span>
+  </div>
+
+  <!-- Opt-In Draggable / Pinned Camera PIP -->
+  <aside class="pip">
+    <svg class="pip-art" viewBox="0 0 224 142" preserveAspectRatio="xMidYMid slice">
+      <defs><linearGradient id="pg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1E283A"/><stop offset="100%" stop-color="#141822"/></linearGradient></defs>
+      <rect width="224" height="142" fill="url(#pg)"/>
+      <circle cx="112" cy="56" r="21" fill="#2A3548"/>
+      <path d="M68 128 C71 94, 89 86, 112 86 C135 86, 153 94, 156 128 Z" fill="#242E40"/>
+      <path d="M90 54 C90 39, 134 39, 134 54" fill="none" stroke="#4F8BFF" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>
+    <div class="pip-top">
+      <span class="pip-handle">⋮⋮ Drag PIP</span>
+      <div class="pip-btns">
+        <span class="pip-b pinned" title="Unpin PIP">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg>
+        </span>
+        <span class="pip-b" title="Hide PIP">×</span>
+      </div>
+    </div>
+    <div class="pip-foot">
+      <span class="pip-name">Collaborator A (Ex.)</span>
+      <span class="pip-mic mono">360p</span>
+    </div>
+  </aside>
+
+  <div class="concept-tag mono">CONCEPT · FULLSCREEN + OPT-IN CAMERA PIP</div>
+</div>
+</body>
+</html>
