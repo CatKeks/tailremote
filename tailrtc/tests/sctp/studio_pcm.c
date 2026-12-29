@@ -469,3 +469,47 @@ void test_studio_pcm_session_queue_permission(void)
     tailrtc_destroy(rtc);
     printf("Studio session queue permission: pre-negotiation, invalid config, revoke: PASS\n");
 }
+
+void test_studio_native_float_source(void)
+{
+    tailrtc_config_t cfg;
+    memset(&cfg,0,sizeof(cfg));
+    cfg.studio_pcm_tx_enabled=1;
+    cfg.studio_pcm_tx_rate=48000u;
+    cfg.studio_pcm_tx_bits=24u;
+    tailrtc_t *rtc=tailrtc_create(&cfg);
+    CHECK(rtc && !tailrtc_studio_source_create(rtc,48000u,24u)); /* not ready */
+    /* Synthetic test authorizes queue without starting a network peer; check
+     * the source bridge/packetizer independently from verified duplex tests. */
+    atomic_store(&rtc->connected,1);
+    tailrtc_sctp_studio_tx_state_cb(rtc,1);
+    CHECK(!tailrtc_studio_source_create(rtc,44100u,24u));
+    tailrtc_studio_source_t *source=tailrtc_studio_source_create(rtc,48000u,24u);
+    CHECK(source);
+    float left[TR_PCM_FRAMES]={0},right[TR_PCM_FRAMES]={0},interleaved[TR_PCM_SAMPLES]={0};
+    left[0]=1.0f/8388608.0f;
+    right[0]=-1.0f;
+    interleaved[0]=-1.0f/8388608.0f;
+    interleaved[1]=0.99999988f;
+    CHECK(tailrtc_studio_source_push_float(source,left,right,37u,48000u)==0);
+    CHECK(tailrtc_studio_source_push_float(source,left+37u,right+37u,83u,48000u)==0);
+    CHECK(tailrtc_studio_source_push_float(source,interleaved,NULL,120u,44100u)==-1);
+    CHECK(tailrtc_studio_source_push_float(source,interleaved,NULL,120u,48000u)==0);
+    tr_pcm_format format={48000u,24u};
+    uint8_t packet[TR_PCM_MAX_PACKET];
+    int32_t out[TR_PCM_SAMPLES];
+    tr_pcm_position pos;
+    for(unsigned i=0;i<2u;++i) {
+        int n=tr_pcm_spsc_pop(rtc->studio_pcm_tx_queue,tailrtc_now_us(),1000000u,packet,sizeof(packet),NULL);
+        CHECK(n==(int)sizeof(packet));
+        CHECK(tr_pcm_decode(packet,(size_t)n,format,&pos,out,TR_PCM_SAMPLES));
+        CHECK(pos.sequence==i && pos.frame_start==(uint64_t)i*120u);
+        CHECK(out[0]==(i? -1:1));
+        CHECK(out[1]==(i?8388607:-8388608));
+    }
+    tailrtc_studio_source_destroy(source);
+    CHECK(!tailrtc_studio_pcm_tx_ready(rtc));
+    CHECK(!tailrtc_studio_source_create(rtc,48000u,24u));
+    tailrtc_destroy(rtc);
+    puts("Studio native float source adapter: planar/interleaved exact S24 and revoke: PASS");
+}

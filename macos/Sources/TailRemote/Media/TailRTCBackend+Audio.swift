@@ -189,10 +189,14 @@ final class AudioToolboxOpusEncoder {
 
 final class TailRTCSystemAudioOutput: NSObject, SCStreamOutput {
     let queue = DispatchQueue(label: "tailremote.tailrtc-system-audio", qos: .userInitiated)
+    typealias NativeFloatTap = (UnsafePointer<Float>, UnsafePointer<Float>?, Int, UInt64) -> Void
+    private let onNativeFloat: NativeFloatTap?
     private let onPCM: (UnsafeBufferPointer<Int16>, UInt64) -> Void
     private var scratch: [Int16] = [Int16](repeating: 0, count: 2048)
 
-    init(onPCM: @escaping (UnsafeBufferPointer<Int16>, UInt64) -> Void) {
+    init(onNativeFloat: NativeFloatTap? = nil,
+         onPCM: @escaping (UnsafeBufferPointer<Int16>, UInt64) -> Void) {
+        self.onNativeFloat = onNativeFloat
         self.onPCM = onPCM
     }
 
@@ -215,9 +219,15 @@ final class TailRTCSystemAudioOutput: NSObject, SCStreamOutput {
         try? sampleBuffer.withAudioBufferList { channels, _ in
             let planar = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
             guard channels.count == (planar ? 2 : 1) else { return }
+            let pts = CMTimeConvertScale(sampleBuffer.presentationTimeStamp, timescale: 1_000_000_000, method: .default)
+            let hostTime = UInt64(max(0, pts.value))
             if planar {
-                guard let lp = channels[0].mData?.assumingMemoryBound(to: Float.self),
+                guard Int(channels[0].mDataByteSize) >= frames * MemoryLayout<Float>.size,
+                      Int(channels[1].mDataByteSize) >= frames * MemoryLayout<Float>.size,
+                      let lp = channels[0].mData?.assumingMemoryBound(to: Float.self),
                       let rp = channels[1].mData?.assumingMemoryBound(to: Float.self) else { return }
+                // Real native floats, before the existing S16 Opus conversion.
+                onNativeFloat?(UnsafePointer(lp), UnsafePointer(rp), frames, hostTime)
                 for i in 0..<frames {
                     let l = max(-1.0, min(1.0, lp[i]))
                     let r = max(-1.0, min(1.0, rp[i]))
@@ -225,15 +235,16 @@ final class TailRTCSystemAudioOutput: NSObject, SCStreamOutput {
                     scratch[i * 2 + 1] = Int16(r * 32767.0)
                 }
             } else {
-                guard let sp = channels[0].mData?.assumingMemoryBound(to: Float.self) else { return }
+                guard Int(channels[0].mDataByteSize) >= needed * MemoryLayout<Float>.size,
+                      let sp = channels[0].mData?.assumingMemoryBound(to: Float.self) else { return }
+                onNativeFloat?(UnsafePointer(sp), nil, frames, hostTime)
                 for i in 0..<(frames * 2) {
                     let v = max(-1.0, min(1.0, sp[i]))
                     scratch[i] = Int16(v * 32767.0)
                 }
             }
             scratch.withUnsafeBufferPointer { buf in
-                let pts = CMTimeConvertScale(sampleBuffer.presentationTimeStamp, timescale: 1_000_000_000, method: .default)
-                onPCM(UnsafeBufferPointer(start: buf.baseAddress, count: needed), UInt64(max(0, pts.value)))
+                onPCM(UnsafeBufferPointer(start: buf.baseAddress, count: needed), hostTime)
             }
         }
     }
@@ -256,7 +267,15 @@ extension TailRTCSession {
         }
         hasAudio = true
         guard useSystemAudioCapture, systemAudioCaptureTask == nil else { return }
-        let output = TailRTCSystemAudioOutput { [weak self] pcm, hostTime in
+        let studioTap: TailRTCSystemAudioOutput.NativeFloatTap?
+        if studioProfile != nil {
+            studioTap = { [weak self] left, right, frames, hostTime in
+                self?.pushStudioFloat(left: left, right: right, frames: frames, hostTime: hostTime)
+            }
+        } else {
+            studioTap = nil
+        }
+        let output = TailRTCSystemAudioOutput(onNativeFloat: studioTap) { [weak self] pcm, hostTime in
             self?.pushAudioPCM(pcm, hostTime: hostTime)
         }
         systemAudioOutput = output
@@ -312,11 +331,70 @@ extension TailRTCSession {
 
     @MainActor
     func disableAudioPipeline() {
+        stopStudioPCM()
         stopSystemAudioCapture()
         audioLock.withLock {
             opusEncoder = nil
         }
         hasAudio = false
+    }
+
+    // Starts only an explicitly selected pre-Opus tap on the already
+    // permitted system-audio stream. It never calls ScreenCaptureKit to
+    // start an additional capture or opens a microphone.
+    @MainActor
+    func startStudioPCM() -> Bool {
+        guard let profile = studioProfile, MacStudioPCMProfile.hostEnabled,
+              hasAudio, useSystemAudioCapture, systemAudioCaptureTask != nil else { return false }
+        return audioLock.withLock {
+            guard !studioRevoked, let activeRTC = audioRTC else { return false }
+            if studioSource != nil { return true }
+            guard let source = tailrtc_studio_source_create(activeRTC, profile.rate, profile.bits) else { return false }
+            studioSource = source
+            studioExpectedPts = nil
+            return true
+        }
+    }
+
+    @MainActor
+    func stopStudioPCM() {
+        guard studioProfile != nil else { return }
+        audioLock.withLock {
+            studioRevoked = true
+            if let source = studioSource {
+                tailrtc_studio_source_destroy(source)
+                studioSource = nil
+            } else if let activeRTC = audioRTC {
+                tailrtc_studio_pcm_revoke_tx(activeRTC)
+            }
+            studioExpectedPts = nil
+        }
+    }
+
+    func pushStudioFloat(left: UnsafePointer<Float>, right: UnsafePointer<Float>?,
+                         frames: Int, hostTime: UInt64) {
+        let failed = audioLock.withLock {
+            guard let source = studioSource, !studioRevoked else { return false }
+            var discontinuity = false
+            if hostTime > 0, let expected = studioExpectedPts {
+                let difference = hostTime >= expected ? hostTime - expected : expected - hostTime
+                discontinuity = difference > 100_000_000
+            }
+            if frames > 0, hostTime > 0 {
+                studioExpectedPts = hostTime &+ (UInt64(frames) * 1_000_000_000 / 48_000)
+            }
+            if discontinuity || tailrtc_studio_source_push_float(source, left, right, frames, 48_000) != 0 {
+                tailrtc_studio_source_destroy(source)
+                studioSource = nil
+                studioExpectedPts = nil
+                studioRevoked = true
+                return true
+            }
+            return false
+        }
+        if failed {
+            Task { @MainActor [weak self] in _ = self?.sendDataChannelText("studio-pcm-failed") }
+        }
     }
 
     func pushAudioPCM(_ interleavedInt16: UnsafeBufferPointer<Int16>, hostTime: UInt64) {

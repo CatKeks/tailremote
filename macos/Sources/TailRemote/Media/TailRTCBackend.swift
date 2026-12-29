@@ -22,8 +22,8 @@ final class TailRTCBackend {
     }
 
     @MainActor
-    func makeSession() throws -> TailRTCSession {
-        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture)
+    func makeSession(studioProfile: MacStudioPCMProfile? = nil) throws -> TailRTCSession {
+        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture, studioProfile: studioProfile)
     }
 }
 
@@ -46,6 +46,7 @@ final class TailRTCCallbackBox: @unchecked Sendable {
 
 final class TailRTCSession: @unchecked Sendable {
     let useSystemAudioCapture: Bool
+    let studioProfile: MacStudioPCMProfile?
     @MainActor var hasAudio: Bool = false
 
     @MainActor var onConnected: (() -> Void)?
@@ -138,6 +139,10 @@ final class TailRTCSession: @unchecked Sendable {
     var isClosed = false
     var packetizeRTC: OpaquePointer?
     var audioRTC: OpaquePointer?
+    // All Studio source fields are protected by audioLock, including SCStream callback.
+    var studioSource: OpaquePointer?
+    var studioExpectedPts: UInt64?
+    var studioRevoked = false
     var opusEncoder: AudioToolboxOpusEncoder?
     var vtEncoder: OwnedVTEncoder?
     var videoEncoderGeneration: UInt64 = 0
@@ -159,9 +164,15 @@ final class TailRTCSession: @unchecked Sendable {
     var contiguousScratch: [UInt8] = []
 
     @MainActor
-    init(useSystemAudioCapture: Bool = true) throws {
+    init(useSystemAudioCapture: Bool = true, studioProfile: MacStudioPCMProfile? = nil) throws {
         self.useSystemAudioCapture = useSystemAudioCapture
+        self.studioProfile = studioProfile
         var cfg = tailrtc_config_t()
+        if let studioProfile {
+            cfg.studio_pcm_tx_enabled = 1
+            cfg.studio_pcm_tx_rate = studioProfile.rate
+            cfg.studio_pcm_tx_bits = studioProfile.bits
+        }
         let box = TailRTCCallbackBox(session: self)
         let unmanagedBox = Unmanaged.passRetained(box)
         self.callbackBox = box

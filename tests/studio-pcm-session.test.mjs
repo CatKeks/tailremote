@@ -6,13 +6,16 @@ import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
 const profile={rate:48000,bits:24};
 const host={platform:'windows',studioPCMVersion:2};
 const offer={host,audio:true,search:'?studioPCM=48000-24',secureContext:true};
-test('gates require Windows host opt-in, explicit URL choice, audio enabled and secure context',()=>{
+test('gates require host opt-in, exact Windows/Mac profile, explicit URL, audio and secure context',()=>{
   assert.deepEqual(chooseStudioPCM(offer),profile);
   for(const overrides of [
     {host:{platform:'windows'}},{host:{platform:'macos',studioPCMVersion:2}},
     {host:{platform:'windows',studioPCMVersion:1}},{audio:false},{secureContext:false},
     {search:''},{search:'?studioPCM=96000-24'},{search:'?studioPCM=48000-32'},
   ]) assert.equal(chooseStudioPCM({...offer,...overrides}),null);
+  const mac={platform:'macos',studioPCMVersion:2,studioPCMRates:[48000]};
+  assert.deepEqual(chooseStudioPCM({...offer,host:mac}),profile);
+  assert.equal(chooseStudioPCM({...offer,host:mac,search:'?studioPCM=44100-24'}),null);
 });
 
 function fakeEnvironment({startFails=false,stopFails=false}={}) {

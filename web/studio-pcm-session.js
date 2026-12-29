@@ -1,14 +1,19 @@
-// Gated Windows output-only Studio PCM viewer path. Production default is
+// Gated Windows/Mac output-only Studio PCM viewer path. Production default is
 // existing Opus. No microphone/source selection or capture is done here.
 import {PCM_VERSION, isPCMFormat, samePCMFormat} from './pcm-audio-wire.js';
 import {openStudioPCMChannel} from './studio-pcm-channel.js';
 
 export function chooseStudioPCM({host, audio, search, secureContext}) {
-  if (secureContext !== true || audio !== true || host?.platform !== 'windows' ||
+  if (secureContext !== true || audio !== true ||
+      (host?.platform !== 'windows' && host?.platform !== 'macos') ||
       host.studioPCMVersion !== PCM_VERSION) return null;
   const text = new URLSearchParams(search ?? '').get('studioPCM');
   const match = /^(44100|48000)-(16|24)$/.exec(text ?? '');
-  return match ? {rate:Number(match[1]),bits:Number(match[2])} : null;
+  if (!match) return null;
+  const rate = Number(match[1]);
+  if (host.platform === 'macos' &&
+      (!Array.isArray(host.studioPCMRates) || !host.studioPCMRates.includes(rate))) return null;
+  return {rate,bits:Number(match[2])};
 }
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 async function timeout(promise, ms) {

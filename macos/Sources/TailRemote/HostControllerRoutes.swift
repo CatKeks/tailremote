@@ -77,6 +77,10 @@ extension HostController {
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
+        if MacStudioPCMProfile.hostEnabled && system.screenRecording {
+            status["studioPCMVersion"] = 2
+            status["studioPCMRates"] = [48_000]
+        }
         if let deviceId = Self.localDeviceID {
             status["deviceId"] = deviceId
         }
@@ -148,6 +152,7 @@ extension HostController {
         let display: CGDirectDisplayID
         let fps: Int
         let audio: Bool
+        let studioProfile: MacStudioPCMProfile?
         let maxBitrateMbps: Int?
         let showCursor: Bool
         let codec: String?
@@ -197,6 +202,8 @@ extension HostController {
         let clientID: String? = rawClientID.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
         return ParsedOffer(
             sdp: sdp, display: display, fps: fps, audio: audio,
+            studioProfile: MacStudioPCMProfile.select(hostEnabled: MacStudioPCMProfile.hostEnabled,
+                                                       audio: audio, offer: o["studioPCM"] as? [String: Any]),
             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
             codec: codec, preferredCodec: preferredCodec, hdr: hdr, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection,
@@ -243,9 +250,14 @@ extension HostController {
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace,
+                studioProfile: parsed.studioProfile
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp]
+            var response: [String: Any] = ["sessionID": result.sessionID, "sdp": result.sdp]
+            if let profile = parsed.studioProfile {
+                response["studioPCM"] = ["version": 2, "rate": Int(profile.rate), "bits": Int(profile.bits)]
+            }
+            return response
         } catch {
             media.lastSessionError = error.localizedDescription
             throw error
@@ -258,11 +270,24 @@ extension HostController {
         guard parts.count == 4 else { throw PlatformError("Unknown endpoint.", status: 404) }
         let sessionID = String(parts[2])
         let action = parts[3]
-        guard action == "audio" || action == "stream" || action == "display" else {
+        guard action == "audio" || action == "stream" || action == "display" || action == "studio" else {
             throw PlatformError("Unknown endpoint.", status: 404)
         }
         try authorizeSessionAccess(req, sessionID: sessionID)
         let body = try JSONObject.decode(req.body)
+        if action == "studio" {
+            guard let start = JSONObject.bool(body, "start") else {
+                throw PlatformError("Expected a Studio start boolean.", status: 400)
+            }
+            if start {
+                guard media.startStudioPCM(sessionID: sessionID) else {
+                    throw PlatformError("Studio PCM capture unavailable; use Opus.", status: 409)
+                }
+                return ["active": true]
+            }
+            media.stopStudioPCM(sessionID: sessionID)
+            return ["active": false]
+        }
         if action == "audio" {
             guard let sdp = body["sdp"] as? String else {
                 throw PlatformError("Invalid audio offer.", status: 400)

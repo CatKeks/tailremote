@@ -190,6 +190,19 @@ typedef struct tailrtc_studio_pcm_stats_s {
 } tailrtc_studio_pcm_stats_t;
 void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats_t *out);
 
+/* Optional opaque source adapter for Swift/C native capture. Create only after
+ * explicit negotiated TX readiness; same rate float32 input (not wire float).
+ * right == NULL means interleaved stereo in left; otherwise planar L/R.
+ * One producer, <=8192 frames per callback, no allocation during push.
+ * Caller stops/joins capture before destroy and before destroying tailrtc_t.
+ * A source destroy revokes this session's TX; new session required to restart.
+ */
+typedef struct tailrtc_studio_source_s tailrtc_studio_source_t;
+tailrtc_studio_source_t *tailrtc_studio_source_create(tailrtc_t *rtc, uint32_t rate, uint8_t bits);
+int tailrtc_studio_source_push_float(tailrtc_studio_source_t *source, const float *left,
+                                    const float *right, size_t frames, uint32_t actual_rate);
+void tailrtc_studio_source_destroy(tailrtc_studio_source_t *source);
+
 #define TAILRTC_AUDIO_MAX_PAYLOAD 1200u
 
 /* Sets the shared nanosecond capture clock before media transmission. */

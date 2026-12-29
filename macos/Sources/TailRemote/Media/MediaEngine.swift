@@ -218,9 +218,10 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false,
+                studioProfile: MacStudioPCMProfile? = nil) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
-        let transport = try backend.makeSession()
+        let transport = try backend.makeSession(studioProfile: studioProfile)
         let capture = MediaCapture(transport: transport)
         #if !TAILREMOTE_RELEASE_APP
         if trace, FrameTrace.directory != nil {
@@ -348,6 +349,14 @@ final class MediaEngine {
         for session in sessions.values {
             session.sendBinary(data)
         }
+    }
+
+    func startStudioPCM(sessionID: String) -> Bool {
+        sessions[sessionID]?.transport.startStudioPCM() ?? false
+    }
+
+    func stopStudioPCM(sessionID: String) {
+        sessions[sessionID]?.transport.stopStudioPCM()
     }
 
     func enableAudio(sessionID: String, sdp: String) async throws -> String? {

@@ -1,4 +1,6 @@
 #include "tailrtc_internal.h"
+#include "../../shared/pcm_capture.h"
+#include <stdlib.h>
 
 #include <string.h>
 #if defined(__APPLE__)
@@ -297,6 +299,72 @@ void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats
     out->stale_drops = atomic_load_explicit(&rtc->studio_pcm_tx_queue->stale_drops, memory_order_relaxed);
     out->transport_drops = atomic_load_explicit(&rtc->studio_pcm_tx_transport_drops, memory_order_relaxed);
     out->revoked_drops = atomic_load_explicit(&rtc->studio_pcm_tx_revoked_drops, memory_order_relaxed);
+}
+
+struct tailrtc_studio_source_s {
+    tailrtc_t *rtc;
+    tr_pcm_capture packetizer;
+    uint64_t next_frame;
+    float planar_scratch[2048];
+};
+
+static int studio_source_emit(void *opaque, const uint8_t *packet, size_t len)
+{
+    tailrtc_studio_source_t *source = (tailrtc_studio_source_t *)opaque;
+    return tailrtc_studio_pcm_enqueue(source->rtc, packet, len) == 0;
+}
+
+tailrtc_studio_source_t *tailrtc_studio_source_create(tailrtc_t *rtc, uint32_t rate, uint8_t bits)
+{
+    if (!tailrtc_studio_pcm_tx_ready(rtc) || rtc->config.studio_pcm_tx_rate != rate ||
+        rtc->config.studio_pcm_tx_bits != bits) return NULL;
+    tailrtc_studio_source_t *source = (tailrtc_studio_source_t *)calloc(1, sizeof(*source));
+    if (!source) return NULL;
+    source->rtc = rtc;
+    tr_pcm_format format = {rate, bits};
+    tr_pcm_position start = {0u,0u};
+    if (!tr_pcm_capture_init(&source->packetizer, format, start, studio_source_emit, source)) {
+        free(source);
+        return NULL;
+    }
+    return source;
+}
+
+int tailrtc_studio_source_push_float(tailrtc_studio_source_t *source, const float *left,
+                                    const float *right, size_t frames, uint32_t actual_rate)
+{
+    if (!source || !left || frames > TR_PCM_CAPTURE_MAX_FRAMES ||
+        actual_rate != source->packetizer.format.rate || !tailrtc_studio_pcm_tx_ready(source->rtc)) return -1;
+    if (!right) {
+        int rc = tr_pcm_capture_push(&source->packetizer, TR_PCM_CAPTURE_FLOAT32, left,
+                                      frames, actual_rate, source->next_frame);
+        if (rc == 0) source->next_frame += frames;
+        return rc;
+    }
+    /* Validate the entire planar callback before emitting any packet. */
+    for (size_t i = 0; i < frames; ++i)
+        if (!isfinite(left[i]) || !isfinite(right[i])) return -1;
+    for (size_t off = 0; off < frames;) {
+        size_t n = frames - off;
+        if (n > 1024u) n = 1024u;
+        for (size_t i = 0; i < n; ++i) {
+            source->planar_scratch[i * 2u] = left[off + i];
+            source->planar_scratch[i * 2u + 1u] = right[off + i];
+        }
+        int rc = tr_pcm_capture_push(&source->packetizer, TR_PCM_CAPTURE_FLOAT32,
+                    source->planar_scratch, n, actual_rate, source->next_frame);
+        if (rc != 0) return rc;
+        source->next_frame += n;
+        off += n;
+    }
+    return 0;
+}
+
+void tailrtc_studio_source_destroy(tailrtc_studio_source_t *source)
+{
+    if (!source) return;
+    tailrtc_studio_pcm_revoke_tx(source->rtc);
+    free(source);
 }
 
 static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len, bool is_binary)
