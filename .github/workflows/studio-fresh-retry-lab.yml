@@ -22,9 +22,9 @@ jobs:
           persist-credentials: false
       - name: Build exact baseline and bounded lab candidate
         run: |
-          cmake -S tailrtc -B "$RUNNER_TEMP/base" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake -S tailrtc -B "$RUNNER_TEMP/base" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_AGE_METRICS=ON -DCMAKE_BUILD_TYPE=Debug
           cmake --build "$RUNNER_TEMP/base" -j2
-          cmake -S tailrtc -B "$RUNNER_TEMP/candidate" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake -S tailrtc -B "$RUNNER_TEMP/candidate" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_AGE_METRICS=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY=ON -DCMAKE_BUILD_TYPE=Debug
           cmake --build "$RUNNER_TEMP/candidate" -j2
       - name: SCTP regression and held-head queue safety
         run: |

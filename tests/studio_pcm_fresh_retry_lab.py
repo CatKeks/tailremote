@@ -96,7 +96,7 @@ class LabServer(base.Server):
             if p.returncode!=0 or out.strip()!=b"PASS":
                 raise RuntimeError(f"Native fixture failed ({p.returncode}): "+"\n".join(lines[-20:]))
             result=[]
-            for prefix in ("load_metrics ","load_media ","retry_metrics "):
+            for prefix in ("load_metrics ","load_media ","retry_metrics ","age_metrics "):
                 line=next((x for x in lines if x.startswith(prefix)),None)
                 if line is None:raise RuntimeError("missing "+prefix)
                 result.append({k:int(v) for k,v in re.findall(r"(\w+)=(\d+)",line)})
@@ -122,6 +122,11 @@ def summarize(rows):
                 "flightDrops":median(lambda x:x["native"]["flight_drop"]),
                 "queueFullDrops":median(lambda x:x["native"]["full_drop"]),
                 "queueStaleDrops":median(lambda x:x["native"]["stale_drop"]),
+                "totalBeforeWireDrops":median(lambda x:sum(x["native"][k] for k in ("full_drop","stale_drop","transport_drop","revoked_drop"))),
+                "queueHighWater":max(x["age"]["queue_high_water"] for x in subset),
+                "preAgeMaxUs":max(x["age"]["pre_age_max_us"] for x in subset),
+                "handoffAgeMaxUs":max(x["age"]["handoff_age_max_us"] for x in subset),
+                "handoffAgeP95UpperUs":median(lambda x:x["age"]["handoff_age_p95_upper_us"]),
                 "retryRecovered":median(lambda x:x["retry"]["recovered"]),
                 "retryDeferrals":median(lambda x:x["retry"]["deferrals"]),
                 "retryMaxAgeUs":max(x["retry"]["max_age_us"] for x in subset),
@@ -186,10 +191,10 @@ def main():
                                 server.host=hosts[variant]
                                 base.Proxy=lambda *a,**kw:LabProxy(*a,config=config,**kw)
                                 browser=cdp.evaluate(f"({JS})({json.dumps(config)})",sid,timeout=60)
-                                native,host_media,retry=server.finish()
+                                native,host_media,retry,age=server.finish()
                                 proxy=server.close_proxy()
                                 row=dict(scenario=config,round=round_no,variant=variant,native=native,media=host_media,
-                                         retry=retry,browser=browser,proxy=proxy)
+                                         retry=retry,age=age,browser=browser,proxy=proxy)
                                 print("Fresh retry A/B:",json.dumps(row),flush=True)
                                 rows.append(row)
                                 args.report.write_text(json.dumps({"rows":rows},indent=2))
@@ -197,6 +202,8 @@ def main():
                                 assert retry["variant"]==(variant=="candidate")
                                 assert retry["max_age_us"]<=20000 and retry["recovered"]<=retry["deferrals"]
                                 assert retry["expired"]<=retry["deferrals"]
+                                assert age["queue_high_water"]<=8 and age["handoff_age_p95_upper_us"]<=age["handoff_age_max_us"]
+                                assert age["pre_age_max_us"]<=20000
                                 assert native["generated"]*config["frames"]==rate*8
                                 assert native["admitted"]==native["handed"]+native["transport_drop"]+native["stale_drop"]+native["revoked_drop"]
                                 assert 0<browser["received"]<=native["handed"]<=native["generated"]

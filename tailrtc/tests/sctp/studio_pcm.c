@@ -575,6 +575,62 @@ void test_studio_pcm_session_queue_permission(void)
     printf("Studio session queue permission: pre-negotiation, invalid config, revoke: PASS\n");
 }
 
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+/* Exercise exact consumer and permanent revocation using deterministic mock
+ * SCTP wire. No native capture/start thread; no socket data transmitted. */
+void test_studio_deferred_revoke(void)
+{
+    sctp_ep_t ep;
+    make_studio_tx_peer(&ep,1);
+    uint32_t vtag=0u,sender_tsn=0u,peer_tsn=9000u;
+    uint64_t now=20000u;
+    tx_handshake(&ep,1,peer_tsn,now,&vtag,&sender_tsn);
+    uint8_t open[80];
+    size_t olen=make_open(open,"studio-pcm-v2",0x81u,0u);
+    feed_studio_data(&ep,vtag,peer_tsn++,4u,0u,50u,3u,open,olen,now);
+    CHECK(ep.sctp->studio_pcm_stream_id==4u);
+    tx_sack(&ep,vtag,sender_tsn,262144u,0u,++now);
+    ep.wire->tail=ep.wire->head;
+    ep.sctp->cwnd=SCTP_STUDIO_CONTROL_RESERVE;
+    uint32_t before=ep.sctp->next_tsn;
+
+    tailrtc_config_t cfg={0};
+    cfg.studio_pcm_tx_enabled=1;
+    cfg.studio_pcm_tx_rate=48000u;cfg.studio_pcm_tx_bits=24u;
+    cfg.studio_pcm_tx_queue_packets=8u;
+    tailrtc_t *rtc=tailrtc_create(&cfg);CHECK(rtc&&rtc->studio_pcm_tx_queue);
+    rtc->sctp=ep.sctp;
+    atomic_store(&rtc->connected,1);
+    tailrtc_sctp_studio_tx_state_cb(rtc,1);
+    CHECK(tailrtc_studio_pcm_tx_ready(rtc));
+    tr_pcm_format fmt={48000u,24u};
+    tr_pcm_position pos={0u,0u};
+    int32_t samples[TR_PCM_SAMPLES]={0};
+    uint8_t packet[TR_PCM_MAX_PACKET];
+    size_t len=tr_pcm_encode(packet,sizeof(packet),fmt,pos,samples,TR_PCM_SAMPLES);
+    CHECK(len==sizeof(packet)&&tailrtc_studio_pcm_enqueue(rtc,packet,len)==0);
+    tailrtc_test_drain_studio_pcm(rtc);
+    CHECK(rtc->studio_pcm_retry_due_us&&atomic_load(&rtc->studio_pcm_retry_deferrals)==1u);
+    CHECK(ep.sctp->next_tsn==before&&ep.wire->head==ep.wire->tail);
+    CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)-atomic_load(&rtc->studio_pcm_tx_queue->tail)==1u);
+    // Revocation overrides the future retry deadline. Late readiness callback
+    // cannot resurrect a held packet or assign any TSN.
+    tailrtc_studio_pcm_revoke_tx(rtc);
+    tailrtc_sctp_studio_tx_state_cb(rtc,1);
+    tailrtc_test_drain_studio_pcm(rtc);
+    CHECK(!tailrtc_studio_pcm_tx_ready(rtc)&&!rtc->studio_pcm_retry_due_us);
+    CHECK(ep.sctp->next_tsn==before&&ep.wire->head==ep.wire->tail);
+    CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)==atomic_load(&rtc->studio_pcm_tx_queue->tail));
+    tailrtc_studio_pcm_stats_t stats;
+    tailrtc_studio_pcm_get_stats(rtc,&stats);
+    CHECK(stats.queued==1u&&stats.revoked_drops==1u&&stats.handed_to_dtls==0u&&stats.retry_recovered==0u);
+    rtc->sctp=NULL;
+    tailrtc_destroy(rtc);
+    sctp_ep_destroy(&ep);
+    puts("Fresh retry: deferred packet revoked with no TSN, no handoff: PASS");
+}
+#endif
+
 void test_studio_native_float_source(void)
 {
     tailrtc_config_t cfg;

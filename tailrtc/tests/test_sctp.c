@@ -8,6 +8,9 @@ void test_abort_vtag_validation(void);
 void test_studio_pcm_receive_isolation(void);
 void test_studio_pcm_transmit_policy(void);
 void test_studio_pcm_session_queue_permission(void);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+void test_studio_deferred_revoke(void);
+#endif
 void test_studio_native_float_source(void);
 void test_studio_rx_explicit_activation_and_revoke(void);
 void test_pr_sctp_and_dual_channel(void);
@@ -680,6 +683,9 @@ int main(void)
     test_studio_pcm_receive_isolation();
     test_studio_pcm_transmit_policy();
     test_studio_pcm_session_queue_permission();
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    test_studio_deferred_revoke();
+#endif
     test_studio_native_float_source();
     test_studio_rx_explicit_activation_and_revoke();
 

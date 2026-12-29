@@ -21,6 +21,9 @@ typedef struct {
     _Atomic(uint32_t) tail;
     _Atomic(uint32_t) full_drops;
     _Atomic(uint32_t) stale_drops;
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    _Atomic(uint32_t) high_water;
+#endif
     tr_pcm_spsc_item items[TR_PCM_SPSC_MAX_CAPACITY];
 } tr_pcm_spsc;
 
@@ -37,6 +40,9 @@ static inline int tr_pcm_spsc_init_version(tr_pcm_spsc *q, uint32_t capacity,uns
     atomic_init(&q->tail, 0u);
     atomic_init(&q->full_drops, 0u);
     atomic_init(&q->stale_drops, 0u);
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    atomic_init(&q->high_water,0u);
+#endif
     int lock_free = atomic_is_lock_free(&q->head) && atomic_is_lock_free(&q->tail) &&
         atomic_is_lock_free(&q->full_drops) && atomic_is_lock_free(&q->stale_drops);
     if (!lock_free) q->capacity = 0u;
@@ -64,6 +70,13 @@ static inline int tr_pcm_spsc_push(tr_pcm_spsc *q, const uint8_t *packet, size_t
     item->len = len;
     item->enqueue_us = enqueue_us;
     memcpy(item->payload, packet, len);
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    // Producer's observed occupancy at publication, using original capacity.
+    // Consumer may have advanced tail concurrently: this is a bounded high-water estimate.
+    uint32_t occupancy=head-tail+1u;
+    if(occupancy>atomic_load_explicit(&q->high_water,memory_order_relaxed))
+        atomic_store_explicit(&q->high_water,occupancy,memory_order_relaxed);
+#endif
     atomic_store_explicit(&q->head, head + 1u, memory_order_release);
     return 1;
 }

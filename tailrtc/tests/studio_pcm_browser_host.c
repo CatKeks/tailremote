@@ -208,6 +208,13 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx,const char *media_path)
             generated,(unsigned long long)generated_us,admitted,stats.handed_to_dtls,stats.full_drops,
             stats.stale_drops,stats.transport_drops,stats.revoked_drops,stats.cwnd_drops,stats.flight_drops,
             stats.peer_drops,stats.control_drops,stats.dtls_drops,stats.other_drops,atomic_load(&fx->probes));
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    fprintf(stderr,"age_metrics queue_high_water=%u pre_age_max_us=%u handoff_age_max_us=%u handoff_age_p95_upper_us=%u\n",
+            stats.queue_high_water,stats.pre_age_max_us,stats.handoff_age_max_us,stats.handoff_age_p95_upper_us);
+    CHECK(stats.queue_high_water<=8u&&stats.handoff_age_p95_upper_us<=stats.handoff_age_max_us);
+#else
+    fprintf(stderr,"age_metrics queue_high_water=0 pre_age_max_us=0 handoff_age_max_us=0 handoff_age_p95_upper_us=0\n");
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
     fprintf(stderr,"retry_metrics variant=1 deferrals=%u attempts=%u recovered=%u expired=%u max_age_us=%u\n",
             stats.retry_deferrals,stats.retry_attempts,stats.retry_recovered,stats.retry_expired,stats.retry_max_age_us);

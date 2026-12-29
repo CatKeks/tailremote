@@ -208,6 +208,9 @@ typedef struct tailrtc_studio_pcm_stats_s {
     uint32_t control_drops;
     uint32_t dtls_drops;
     uint32_t other_drops;
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    uint32_t queue_high_water,pre_age_max_us,handoff_age_max_us,handoff_age_p95_upper_us;
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
     uint32_t retry_deferrals, retry_attempts, retry_recovered, retry_expired, retry_max_age_us;
 #endif

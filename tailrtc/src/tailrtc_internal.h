@@ -587,6 +587,10 @@ struct tailrtc_s {
     _Atomic uint32_t studio_pcm_tx_transport_drops;
     _Atomic uint32_t studio_pcm_tx_revoked_drops;
     _Atomic uint32_t studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_COUNT];
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    _Atomic uint32_t studio_pcm_pre_age_max_us,studio_pcm_handoff_age_max_us;
+    _Atomic uint32_t studio_pcm_handoff_age_hist[22]; // 1ms bins, bin21 >=21ms
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
     /* Consumer-only retry deadline; metrics read atomically by lab fixture. */
     uint64_t studio_pcm_retry_due_us;
@@ -710,6 +714,9 @@ void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                             const uint8_t *data, size_t len);
 void tailrtc_sctp_studio_rx_state_cb(void *ctx, int ready);
 void tailrtc_sctp_studio_tx_state_cb(void *ctx, int ready);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+void tailrtc_test_drain_studio_pcm(tailrtc_t *rtc);
+#endif
 void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                                     const uint8_t *data, size_t len);
 void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps);

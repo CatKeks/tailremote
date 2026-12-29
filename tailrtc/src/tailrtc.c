@@ -251,6 +251,11 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->studio_pcm_tx_transport_drops, 0u);
     atomic_init(&rtc->studio_pcm_tx_revoked_drops, 0u);
     for(unsigned i=0;i<TAILRTC_STUDIO_ADMIT_COUNT;i++)atomic_init(&rtc->studio_pcm_tx_admission_drops[i],0u);
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    atomic_init(&rtc->studio_pcm_pre_age_max_us,0u);
+    atomic_init(&rtc->studio_pcm_handoff_age_max_us,0u);
+    for(unsigned i=0;i<22u;i++)atomic_init(&rtc->studio_pcm_handoff_age_hist[i],0u);
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
     rtc->studio_pcm_retry_due_us=0u;
     atomic_init(&rtc->studio_pcm_retry_deferrals,0u);

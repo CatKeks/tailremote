@@ -329,6 +329,20 @@ void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats
     out->control_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_CONTROL],memory_order_relaxed);
     out->dtls_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_DTLS],memory_order_relaxed);
     out->other_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_OTHER],memory_order_relaxed);
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+    out->queue_high_water=atomic_load_explicit(&rtc->studio_pcm_tx_queue->high_water,memory_order_relaxed);
+    out->pre_age_max_us=atomic_load_explicit(&rtc->studio_pcm_pre_age_max_us,memory_order_relaxed);
+    out->handoff_age_max_us=atomic_load_explicit(&rtc->studio_pcm_handoff_age_max_us,memory_order_relaxed);
+    uint32_t wanted=(out->handed_to_dtls*95u+99u)/100u,cumulative=0;
+    for(unsigned i=0;i<22u&&wanted;i++){
+        cumulative+=atomic_load_explicit(&rtc->studio_pcm_handoff_age_hist[i],memory_order_relaxed);
+        if(cumulative>=wanted){
+            uint32_t upper=i==21u?out->handoff_age_max_us:(i+1u)*1000u;
+            out->handoff_age_p95_upper_us=upper<out->handoff_age_max_us?upper:out->handoff_age_max_us;
+            break;
+        }
+    }
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
     out->retry_deferrals=atomic_load_explicit(&rtc->studio_pcm_retry_deferrals,memory_order_relaxed);
     out->retry_attempts=atomic_load_explicit(&rtc->studio_pcm_retry_attempts,memory_order_relaxed);

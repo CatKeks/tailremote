@@ -259,6 +259,21 @@ static int studio_pcm_pending(const tailrtc_t *rtc)
 
 /* I/O worker only: bounded per-iteration drain, control SCTP already ticked.
  * Dropped or rejected PCM is not retried through the reliable data queue. */
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+/* Actual DTLS handoff completion age includes any control queue drain/flush.
+ * Only lab counters; no packet/sample data or hot-path allocation. */
+static void studio_note_handoff_age(tailrtc_t *rtc,uint64_t enqueue_us,uint64_t pre_us)
+{
+    uint64_t after=tailrtc_now_us();
+    uint32_t pre=(uint32_t)(pre_us-enqueue_us),age=(uint32_t)(after-enqueue_us);
+    uint32_t old=atomic_load_explicit(&rtc->studio_pcm_pre_age_max_us,memory_order_relaxed);
+    if(pre>old)atomic_store_explicit(&rtc->studio_pcm_pre_age_max_us,pre,memory_order_relaxed);
+    old=atomic_load_explicit(&rtc->studio_pcm_handoff_age_max_us,memory_order_relaxed);
+    if(age>old)atomic_store_explicit(&rtc->studio_pcm_handoff_age_max_us,age,memory_order_relaxed);
+    unsigned bin=age/1000u;if(bin>21u)bin=21u;
+    atomic_fetch_add_explicit(&rtc->studio_pcm_handoff_age_hist[bin],1u,memory_order_relaxed);
+}
+#endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
 #define STUDIO_FRESH_RETRY_INTERVAL_US 2000u
 /*
@@ -295,9 +310,22 @@ static void drain_studio_pcm(tailrtc_t *rtc)
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops,1u,memory_order_relaxed);
             continue;
         }
+        // Recheck the original enqueue stamp immediately before an attempt.
+        // A delayed thread does not earn a new 20ms window.
+        now=tailrtc_now_us();
+        if(now<enqueue_us||now-enqueue_us>rtc->studio_pcm_tx_max_age_us){
+            tr_pcm_spsc_consume_peeked(q);
+            rtc->studio_pcm_retry_due_us=0;
+            atomic_fetch_add_explicit(&q->stale_drops,1u,memory_order_relaxed);
+            if(was_retry)atomic_fetch_add_explicit(&rtc->studio_pcm_retry_expired,1u,memory_order_relaxed);
+            continue;
+        }
         tailrtc_studio_admit_reason_t reason=TAILRTC_STUDIO_ADMIT_OTHER;
         if(was_retry)atomic_fetch_add_explicit(&rtc->studio_pcm_retry_attempts,1u,memory_order_relaxed);
         if(tailrtc_sctp_try_send_studio_pcm_reason(rtc->sctp,packet,(size_t)n,tailrtc_now_ms(),&reason)==0){
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+            studio_note_handoff_age(rtc,enqueue_us,now);
+#endif
             tr_pcm_spsc_consume_peeked(q);
             rtc->studio_pcm_retry_due_us=0;
             if(was_retry){
@@ -323,6 +351,8 @@ static void drain_studio_pcm(tailrtc_t *rtc)
         atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops,1u,memory_order_relaxed);
     }
 }
+/* Direct deterministic unit-test entry point; no production exported API. */
+void tailrtc_test_drain_studio_pcm(tailrtc_t *rtc){drain_studio_pcm(rtc);}
 #else
 static void drain_studio_pcm(tailrtc_t *rtc)
 {
@@ -330,17 +360,26 @@ static void drain_studio_pcm(tailrtc_t *rtc)
     if (!q) return;
     uint8_t packet[TR_PCM_TX_MAX_PACKET];
     for (unsigned i = 0; i < 4u; ++i) {
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+        uint64_t enqueue_us=0,pre_us=tailrtc_now_us();
+        int n = tr_pcm_spsc_pop(q, pre_us, rtc->studio_pcm_tx_max_age_us,
+                                 packet, sizeof(packet), &enqueue_us);
+#else
         int n = tr_pcm_spsc_pop(q, tailrtc_now_us(), rtc->studio_pcm_tx_max_age_us,
                                  packet, sizeof(packet), NULL);
+#endif
         if (n <= 0) break;
         if (!tailrtc_studio_pcm_tx_ready(rtc) || !rtc->sctp) {
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops, 1u, memory_order_relaxed);
             continue;
         }
         tailrtc_studio_admit_reason_t reason=TAILRTC_STUDIO_ADMIT_OTHER;
-        if (tailrtc_sctp_try_send_studio_pcm_reason(rtc->sctp,packet,(size_t)n,tailrtc_now_ms(),&reason)==0)
+        if (tailrtc_sctp_try_send_studio_pcm_reason(rtc->sctp,packet,(size_t)n,tailrtc_now_ms(),&reason)==0) {
+#ifdef TAILRTC_TEST_STUDIO_AGE_METRICS
+            studio_note_handoff_age(rtc,enqueue_us,pre_us);
+#endif
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_handed,1u,memory_order_relaxed);
-        else {
+        } else {
             if(reason<=TAILRTC_STUDIO_ADMIT_OK||reason>=TAILRTC_STUDIO_ADMIT_COUNT)
                 reason=TAILRTC_STUDIO_ADMIT_OTHER;
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_admission_drops[reason],1u,memory_order_relaxed);
