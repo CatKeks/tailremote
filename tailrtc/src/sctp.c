@@ -543,7 +543,8 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
             sctp->cwnd = 4u * SCTP_MAX_CHUNK_PAYLOAD;
 
             int rtx_budget = 16;
-            for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
+            for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send &&
+                 (rtx_budget > 0 || sctp->cfg.studio_pcm_tx_enabled); idx++) {
                 sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
                 if (c->pr_studio) {
                     sctp_abandon_studio(sctp, c);

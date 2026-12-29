@@ -47,6 +47,7 @@ jobs:
       - name: Configure OpenSSL transport tests with sanitizers
         run: cmake -S tailrtc -B "$RUNNER_TEMP/studio-tailrtc" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
       - name: Build transport and tests
+        id: transport_build
         run: cmake --build "$RUNNER_TEMP/studio-tailrtc" --parallel 2
       - name: Native transport regression and Studio receive gate
         env:
@@ -55,6 +56,7 @@ jobs:
         run: ctest --test-dir "$RUNNER_TEMP/studio-tailrtc" --output-on-failure --timeout 240
 
       - name: Actual Chromium/native Studio PCM synthetic duplex transport
+        if: always() && steps.transport_build.outcome == 'success'
         env:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1

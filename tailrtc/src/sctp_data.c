@@ -179,7 +179,7 @@ void sctp_abandon_studio(tailrtc_sctp_t *sctp, sctp_tx_chunk_t *c)
  * its slots. Retry the skip, not the stale audio. */
 void sctp_maybe_forward_studio(tailrtc_sctp_t *sctp, uint64_t now_ms)
 {
-    if (!sctp->peer_pr_sctp || sctp->state != SCTP_STATE_ESTABLISHED) return;
+    if (!sctp->cfg.studio_pcm_tx_enabled || !sctp->peer_pr_sctp || sctp->state != SCTP_STATE_ESTABLISHED) return;
     int have = 0;
     uint32_t forward = 0u;
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
