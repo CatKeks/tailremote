@@ -613,6 +613,24 @@ void test_studio_deferred_revoke(void)
     CHECK(rtc->studio_pcm_retry_due_us&&atomic_load(&rtc->studio_pcm_retry_deferrals)==1u);
     CHECK(ep.sctp->next_tsn==before&&ep.wire->head==ep.wire->tail);
     CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)-atomic_load(&rtc->studio_pcm_tx_queue->tail)==1u);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+    // Time the second attempt as due. Same CWND rejection must consume,
+    // not schedule a third attempt or assign a TSN.
+    rtc->studio_pcm_retry_due_us=tailrtc_now_us();
+    tailrtc_test_drain_studio_pcm(rtc);
+    CHECK(!rtc->studio_pcm_retry_due_us&&atomic_load(&rtc->studio_pcm_retry_attempts)==1u);
+    CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)==atomic_load(&rtc->studio_pcm_tx_queue->tail));
+    CHECK(atomic_load(&rtc->studio_pcm_tx_transport_drops)==1u&&ep.sctp->next_tsn==before);
+    CHECK(tailrtc_studio_pcm_enqueue(rtc,packet,len)==0);
+    tailrtc_test_drain_studio_pcm(rtc);CHECK(rtc->studio_pcm_retry_due_us);
+    CHECK(tailrtc_studio_pcm_enqueue(rtc,packet,len)==0);
+    CHECK(tailrtc_studio_pcm_enqueue(rtc,packet,len)==0);
+    // Occupancy grew to 3: release the held head immediately, even
+    // before its retry timer. A following head may be newly deferred.
+    tailrtc_test_drain_studio_pcm(rtc);
+    CHECK(atomic_load(&rtc->studio_pcm_retry_growth_drops)==1u&&rtc->studio_pcm_retry_due_us);
+    CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)-atomic_load(&rtc->studio_pcm_tx_queue->tail)==2u);
+#endif
     // Revocation overrides the future retry deadline. Late readiness callback
     // cannot resurrect a held packet or assign any TSN.
     tailrtc_studio_pcm_revoke_tx(rtc);
@@ -623,7 +641,11 @@ void test_studio_deferred_revoke(void)
     CHECK(atomic_load(&rtc->studio_pcm_tx_queue->head)==atomic_load(&rtc->studio_pcm_tx_queue->tail));
     tailrtc_studio_pcm_stats_t stats;
     tailrtc_studio_pcm_get_stats(rtc,&stats);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+    CHECK(stats.queued==4u&&stats.revoked_drops==2u&&stats.transport_drops==2u&&stats.handed_to_dtls==0u&&stats.retry_recovered==0u);
+#else
     CHECK(stats.queued==1u&&stats.revoked_drops==1u&&stats.handed_to_dtls==0u&&stats.retry_recovered==0u);
+#endif
     rtc->sctp=NULL;
     tailrtc_destroy(rtc);
     sctp_ep_destroy(&ep);

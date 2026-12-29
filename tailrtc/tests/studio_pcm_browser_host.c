@@ -216,12 +216,12 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx,const char *media_path)
     fprintf(stderr,"age_metrics queue_high_water=0 pre_age_max_us=0 handoff_age_max_us=0 handoff_age_p95_upper_us=0\n");
 #endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
-    fprintf(stderr,"retry_metrics variant=1 deferrals=%u attempts=%u recovered=%u expired=%u max_age_us=%u\n",
-            stats.retry_deferrals,stats.retry_attempts,stats.retry_recovered,stats.retry_expired,stats.retry_max_age_us);
+    fprintf(stderr,"retry_metrics variant=1 deferrals=%u attempts=%u recovered=%u expired=%u max_age_us=%u growth_drops=%u\n",
+            stats.retry_deferrals,stats.retry_attempts,stats.retry_recovered,stats.retry_expired,stats.retry_max_age_us,stats.retry_growth_drops);
     CHECK(stats.retry_recovered<=stats.retry_deferrals && stats.retry_expired<=stats.retry_deferrals &&
           stats.retry_max_age_us<=20000u);
 #else
-    fprintf(stderr,"retry_metrics variant=0 deferrals=0 attempts=0 recovered=0 expired=0 max_age_us=0\n");
+    fprintf(stderr,"retry_metrics variant=0 deferrals=0 attempts=0 recovered=0 expired=0 max_age_us=0 growth_drops=0\n");
 #endif
     tailrtc_stats_t media_stats;
     tailrtc_get_stats(rtc,&media_stats);

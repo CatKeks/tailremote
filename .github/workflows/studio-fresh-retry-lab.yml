@@ -1,7 +1,7 @@
-name: Studio PCM fresh admission A/B (lab only)
+name: Studio PCM one-shot CWND admission A/B (lab only)
 on:
   push:
-    branches: [studio-pcm-fresh-retry-lab]
+    branches: [studio-pcm-one-shot-retry-lab]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
         run: |
           cmake -S tailrtc -B "$RUNNER_TEMP/base" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_AGE_METRICS=ON -DCMAKE_BUILD_TYPE=Debug
           cmake --build "$RUNNER_TEMP/base" -j2
-          cmake -S tailrtc -B "$RUNNER_TEMP/candidate" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_AGE_METRICS=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake -S tailrtc -B "$RUNNER_TEMP/candidate" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_AGE_METRICS=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE=ON -DCMAKE_BUILD_TYPE=Debug
           cmake --build "$RUNNER_TEMP/candidate" -j2
       - name: SCTP regression and held-head queue safety
         run: |
@@ -40,6 +40,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: fresh-retry-metrics-${{ matrix.bits }}-${{ github.sha }}
+          name: one-shot-retry-metrics-${{ matrix.bits }}-${{ github.sha }}
           path: ${{ runner.temp }}/fresh-retry-${{ matrix.bits }}.json
           if-no-files-found: warn

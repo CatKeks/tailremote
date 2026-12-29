@@ -276,6 +276,12 @@ static void studio_note_handoff_age(tailrtc_t *rtc,uint64_t enqueue_us,uint64_t 
 #endif
 #ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
 #define STUDIO_FRESH_RETRY_INTERVAL_US 2000u
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+static unsigned studio_pcm_occupancy(const tr_pcm_spsc *q)
+{
+    return atomic_load_explicit(&q->head,memory_order_acquire)-atomic_load_explicit(&q->tail,memory_order_relaxed);
+}
+#endif
 /*
  * Lab-only admission retry. No TSN has been allocated for CWND/flight
  * rejection. The fresh SPSC head remains in its existing slot, so neither
@@ -289,7 +295,11 @@ static void drain_studio_pcm(tailrtc_t *rtc)
     tr_pcm_spsc *q=rtc->studio_pcm_tx_queue;
     if(!q)return;
     if(rtc->studio_pcm_retry_due_us && tailrtc_studio_pcm_tx_ready(rtc) &&
-       tailrtc_now_us()<rtc->studio_pcm_retry_due_us)return;
+       tailrtc_now_us()<rtc->studio_pcm_retry_due_us
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+       &&studio_pcm_occupancy(q)<=2u
+#endif
+       )return;
     uint8_t packet[TR_PCM_TX_MAX_PACKET];
     for(unsigned i=0;i<4u;i++){
         uint64_t now=tailrtc_now_us(),enqueue_us=0;
@@ -310,6 +320,18 @@ static void drain_studio_pcm(tailrtc_t *rtc)
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops,1u,memory_order_relaxed);
             continue;
         }
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+        // New capture arrived while waiting: old media must not hold up the
+        // queue even for the full 2ms. This is still the original CWND loss.
+        if(was_retry&&studio_pcm_occupancy(q)>2u){
+            tr_pcm_spsc_consume_peeked(q);
+            rtc->studio_pcm_retry_due_us=0;
+            atomic_fetch_add_explicit(&rtc->studio_pcm_retry_growth_drops,1u,memory_order_relaxed);
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_CWND],1u,memory_order_relaxed);
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops,1u,memory_order_relaxed);
+            continue;
+        }
+#endif
         // Recheck the original enqueue stamp immediately before an attempt.
         // A delayed thread does not earn a new 20ms window.
         now=tailrtc_now_us();
@@ -338,7 +360,11 @@ static void drain_studio_pcm(tailrtc_t *rtc)
             continue;
         }
         const uint64_t after=tailrtc_now_us();
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+        if(reason==TAILRTC_STUDIO_ADMIT_CWND&&!was_retry&&studio_pcm_occupancy(q)<=2u&&
+#else
         if((reason==TAILRTC_STUDIO_ADMIT_CWND||reason==TAILRTC_STUDIO_ADMIT_FLIGHT)&&
+#endif
            after>=enqueue_us && after-enqueue_us+STUDIO_FRESH_RETRY_INTERVAL_US<=rtc->studio_pcm_tx_max_age_us){
             if(!was_retry)atomic_fetch_add_explicit(&rtc->studio_pcm_retry_deferrals,1u,memory_order_relaxed);
             rtc->studio_pcm_retry_due_us=after+STUDIO_FRESH_RETRY_INTERVAL_US;
@@ -602,7 +628,11 @@ static uint64_t compute_io_wait_us(const tailrtc_t *rtc, int tx_backpressure)
     uint64_t retry_wait_us=0u;
     if(studio_pcm_pending(rtc)){
         const uint64_t now=tailrtc_now_us();
-        if(!tailrtc_studio_pcm_tx_ready(rtc)||rtc->studio_pcm_retry_due_us<=now)return 0u;
+        if(!tailrtc_studio_pcm_tx_ready(rtc)||rtc->studio_pcm_retry_due_us<=now
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY_ONCE
+           ||studio_pcm_occupancy(rtc->studio_pcm_tx_queue)>2u
+#endif
+           )return 0u;
         retry_wait_us=rtc->studio_pcm_retry_due_us-now;
     }
 #else

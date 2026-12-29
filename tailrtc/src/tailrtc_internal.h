@@ -599,6 +599,7 @@ struct tailrtc_s {
     _Atomic uint32_t studio_pcm_retry_recovered;
     _Atomic uint32_t studio_pcm_retry_expired;
     _Atomic uint32_t studio_pcm_retry_max_age_us;
+    _Atomic uint32_t studio_pcm_retry_growth_drops;
 #endif
 
     tailrtc_rtp_sender_t rtp_sender;

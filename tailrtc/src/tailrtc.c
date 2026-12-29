@@ -263,6 +263,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->studio_pcm_retry_recovered,0u);
     atomic_init(&rtc->studio_pcm_retry_expired,0u);
     atomic_init(&rtc->studio_pcm_retry_max_age_us,0u);
+    atomic_init(&rtc->studio_pcm_retry_growth_drops,0u);
 #endif
     tr_pcm_format tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
     if (rtc->config.studio_pcm_tx_enabled && tr_pcm_tx_profile_valid(tx_format,rtc->config.studio_pcm_tx_version,rtc->config.studio_pcm_tx_frames) &&

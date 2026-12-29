@@ -23,6 +23,7 @@ class LabProxy(base.Proxy):
         self.config=config
         self.armed=None
         self.burst_drops=0
+        self.microburst_drops=0
         self.outage_drops=0
         super().__init__(*args,**kwargs)
         self.rng.seed(config.get("seed",137))
@@ -40,6 +41,12 @@ class LabProxy(base.Proxy):
             if self.config.get("outage") and 3.2<=elapsed<3.7:
                 self.outage_drops+=1
                 return
+            # Mild downstream-only shock: 2 short 10ms encrypted-app
+            # interruptions on the otherwise usable 50–100ms RTT path.
+            if (self.config.get("microburst") and s is self.front and data and data[0]==23 and
+                any(lo<=elapsed<hi for lo,hi in ((1.5,1.51),(4.5,4.51)))):
+                self.microburst_drops+=1
+                return
             # Three reproducible short application-record burst losses.
             # Do not infer the contents of encrypted DTLS records.
             if (self.config.get("burst") and data and data[0]==23 and
@@ -50,11 +57,17 @@ class LabProxy(base.Proxy):
 
     def close(self):
         out=super().close()
-        out.update(burstDrops=self.burst_drops,outageDrops=self.outage_drops)
+        out.update(burstDrops=self.burst_drops,outageDrops=self.outage_drops,microburstDrops=self.microburst_drops)
         return out
 
 
 class LabHandler(base.Handler):
+    def do_GET(self):
+        if self.path=="/web/studio-pcm-playout-worklet.js":
+            self.reply((base.ROOT/self.path.lstrip("/")).read_bytes(),"text/javascript")
+        else:
+            super().do_GET()
+
     def do_POST(self):
         if self.path=="/arm":
             if self.server.proxy is None:
@@ -78,7 +91,30 @@ JS=base.JS.replace(
     for(let i=0;i<Math.floor(rate*8/frames);i++){
       missing=seen.has(i)?0:missing+1;longestMissing=Math.max(longestMissing,missing);
     }
-    return {longestMissingRun:longestMissing,received:seen.size,receivedFrames:"""
+    // Offline render of actual arrival trace through the unchanged production
+    // jitter/re-anchor algorithm at fixed 128-frame quantum. Synthetic samples
+    // recreated by sequence, no additional recording. Stop at last arrival
+    // (not end-of-stream silence), no actual AudioContext/device claim.
+    const {StudioPCMPlayout}=await import('/web/studio-pcm-playout-worklet.js');
+    const format={version,rate,bits,frames},scale=120/frames;
+    const replay=new StudioPCMPlayout({format,renderRate:rate,authorized:true,
+      target:Math.ceil(40*scale),maxTarget:Math.ceil(56*scale),
+      capacity:2**Math.ceil(Math.log2(128*scale)),adaptiveStep:Math.ceil(4*scale)});
+    const sequences=[...seen],left=new Float32Array(128),right=new Float32Array(128);
+    let rendered=0;
+    for(let i=0;i<times.length;i++){
+      const target=Math.round((times[i]-times[0])*rate/1000);
+      while(rendered+128<=target){replay.render(left,right);rendered+=128;}
+      const sequence=sequences[i],samples=new Int32Array(frames*2);
+      for(let j=0;j<samples.length;j++)samples[j]=((sequence*frames*2+j)*31)%10000-5000;
+      replay.push({format,sequence,frameStart:BigInt(sequence)*BigInt(frames),samples});
+    }
+    const p=replay.snapshotStats();
+    const playoutReplay={accepted:p.accepted,gaps:p.gaps,late:p.lateDrops,far:p.farDrops,invalid:p.invalidDrops,
+       reanchors:p.reanchors,underruns:p.underruns,skipped:p.skippedPackets,
+       playedFrames:p.playedPacketFrames,bufferedAfterStart:p.postStartSilenceFrames,renderClockFrames:p.renderClockFrames,
+       queueHighWater:p.highWater,maxArrivalGapFrames:p.maxArrivalGapFrames};
+    return {playoutReplay,longestMissingRun:longestMissing,received:seen.size,receivedFrames:"""
 )
 assert "/arm" in JS and "longestMissingRun" in JS
 
@@ -129,6 +165,13 @@ def summarize(rows):
                 "handoffAgeP95UpperUs":median(lambda x:x["age"]["handoff_age_p95_upper_us"]),
                 "retryRecovered":median(lambda x:x["retry"]["recovered"]),
                 "retryDeferrals":median(lambda x:x["retry"]["deferrals"]),
+                "retryGrowthDrops":median(lambda x:x["retry"]["growth_drops"]),
+                "replayGaps":median(lambda x:x["browser"]["playoutReplay"]["gaps"]),
+                "replayLateDrops":median(lambda x:x["browser"]["playoutReplay"]["late"]),
+                "replayReanchors":median(lambda x:x["browser"]["playoutReplay"]["reanchors"]),
+                "replayUnderruns":median(lambda x:x["browser"]["playoutReplay"]["underruns"]),
+                "replayPlayedFrames":median(lambda x:x["browser"]["playoutReplay"]["playedFrames"]),
+                "replayBufferedAfterStart":median(lambda x:x["browser"]["playoutReplay"]["bufferedAfterStart"]),
                 "retryMaxAgeUs":max(x["retry"]["max_age_us"] for x in subset),
                 "maxGapMs":median(lambda x:x["browser"]["maxGapMs"]),
                 "longestMissingRun":median(lambda x:x["browser"]["longestMissingRun"]),
@@ -156,6 +199,9 @@ def main():
     rate,bits=(44100,16) if args.bits==16 else (48000,24)
     cases=[
         dict(name="stable-50ms",low=23,high=29,ordered=True,rateCap=0),
+        dict(name="mild-ordered-70-90ms",low=35,high=45,ordered=True,rateCap=4200,microburst=True),
+        dict(name="mild-ordered-50-100ms",low=25,high=50,ordered=True,rateCap=4200,microburst=True),
+        dict(name="mild-reordered-80-100ms",low=40,high=50,ordered=False,rateCap=4200,microburst=True),
         dict(name="jitter-50-150ms",low=25,high=75,ordered=False,rateCap=4200),
         dict(name="recurrent-short-loss",low=25,high=75,ordered=False,rateCap=4200,burst=True),
         dict(name="500ms-outage",low=25,high=75,ordered=False,rateCap=4200,outage=True),
@@ -202,6 +248,8 @@ def main():
                                 assert retry["variant"]==(variant=="candidate")
                                 assert retry["max_age_us"]<=20000 and retry["recovered"]<=retry["deferrals"]
                                 assert retry["expired"]<=retry["deferrals"]
+                                assert retry["attempts"]<=retry["deferrals"] and retry["growth_drops"]<=retry["deferrals"]
+                                assert browser["playoutReplay"]["invalid"]==0
                                 assert age["queue_high_water"]<=8 and age["handoff_age_p95_upper_us"]<=age["handoff_age_max_us"]
                                 assert age["pre_age_max_us"]<=20000
                                 assert native["generated"]*config["frames"]==rate*8
@@ -210,6 +258,7 @@ def main():
                                 assert browser["probes"]==native["probes"]==host_media["probe_acks"]==browser["probeAcks"]
                                 assert browser["videoBytes"]>0 and browser["framesDecoded"]>0 and browser["opusBytes"]>0
                                 if case.get("burst"):assert proxy["burstDrops"]>0
+                                # A 10ms window may catch zero application packets; report rather than manufacture a drop.
                                 if case.get("outage"):assert proxy["outageDrops"]>0
                     summary=summarize(rows)
                     args.report.write_text(json.dumps({"rows":rows,"summary":summary},indent=2))

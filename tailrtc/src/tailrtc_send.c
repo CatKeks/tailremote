@@ -349,6 +349,7 @@ void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats
     out->retry_recovered=atomic_load_explicit(&rtc->studio_pcm_retry_recovered,memory_order_relaxed);
     out->retry_expired=atomic_load_explicit(&rtc->studio_pcm_retry_expired,memory_order_relaxed);
     out->retry_max_age_us=atomic_load_explicit(&rtc->studio_pcm_retry_max_age_us,memory_order_relaxed);
+    out->retry_growth_drops=atomic_load_explicit(&rtc->studio_pcm_retry_growth_drops,memory_order_relaxed);
 #endif
 }
 
