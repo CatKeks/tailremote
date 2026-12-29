@@ -16,19 +16,39 @@ use wire::{Kind,Profile,MAX_SECONDS};
 use scheduler::{Scheduler,RateController,PathFeedback,Feedback};
 
 #[derive(Clone,Copy,Debug,Serialize)]
-struct Case{pub name:&'static str,pub profile:Profile,pub path:Path}
+struct Case{pub name:&'static str,pub profile:Profile,pub path:Path,pub reorder_tolerant:bool}
 const fn path(min_ms:u64,max_ms:u64,loss_permille:u32,capacity_bps:u64)->Path{
  Path{min_ms,max_ms,keep_order:min_ms==max_ms,loss_permille,capacity_bps}
 }
-const CASES:[Case;7]=[
- Case{name:"clean-6m",profile:Profile::Pcm4416,path:path(0,0,0,6_000_000)},
- Case{name:"100ms-reorder-6m",profile:Profile::Pcm4416,path:path(25,75,0,6_000_000)},
- Case{name:"100ms-reorder-loss05-6m",profile:Profile::Pcm4416,path:path(25,75,5,6_000_000)},
- Case{name:"100ms-reorder-loss05-2m6",profile:Profile::Pcm4416,path:path(25,75,5,2_600_000)},
- Case{name:"100ms-reorder-loss3-2m6",profile:Profile::Pcm4416,path:path(25,75,30,2_600_000)},
- Case{name:"100ms-reorder-loss3-2m6-lowrate-fixture",profile:Profile::LowRateFixture,path:path(25,75,30,2_600_000)},
- Case{name:"100ms-reorder-loss05-6m-48-24",profile:Profile::Pcm4824,path:path(25,75,5,6_000_000)},
+const CASES:[Case;8]=[
+ Case{name:"clean-6m",profile:Profile::Pcm4416,path:path(0,0,0,6_000_000),reorder_tolerant:false},
+ Case{name:"100ms-reorder-6m-default",profile:Profile::Pcm4416,path:path(25,75,0,6_000_000),reorder_tolerant:false},
+ Case{name:"100ms-reorder-6m",profile:Profile::Pcm4416,path:path(25,75,0,6_000_000),reorder_tolerant:true},
+ Case{name:"100ms-reorder-loss05-6m",profile:Profile::Pcm4416,path:path(25,75,5,6_000_000),reorder_tolerant:true},
+ Case{name:"100ms-reorder-loss05-2m6",profile:Profile::Pcm4416,path:path(25,75,5,2_600_000),reorder_tolerant:true},
+ Case{name:"100ms-reorder-loss3-2m6",profile:Profile::Pcm4416,path:path(25,75,30,2_600_000),reorder_tolerant:true},
+ Case{name:"100ms-reorder-loss3-2m6-lowrate-fixture",profile:Profile::LowRateFixture,path:path(25,75,30,2_600_000),reorder_tolerant:true},
+ Case{name:"100ms-reorder-loss05-6m-48-24",profile:Profile::Pcm4824,path:path(25,75,5,6_000_000),reorder_tolerant:true},
 ];
+#[cfg(windows)]
+struct LabTimer;
+#[cfg(windows)]
+#[link(name="winmm")]
+extern "system"{
+ fn timeBeginPeriod(ms:u32)->u32;
+ fn timeEndPeriod(ms:u32)->u32;
+}
+#[cfg(windows)]
+impl LabTimer{
+ fn request()->Result<Self>{
+  // Scoped CI-lab timer resolution only. Match every successful request
+  // with timeEndPeriod; no persistent change to the user's computer.
+  if unsafe{timeBeginPeriod(1)}!=0{bail!("Windows 1ms lab timer resolution unavailable")}
+  Ok(Self)
+ }
+}
+#[cfg(windows)]
+impl Drop for LabTimer{fn drop(&mut self){unsafe{timeEndPeriod(1);}}}
 #[derive(Serialize)]
 struct Report{
  case:Case,seconds:u32,sender:scheduler::QueueStats,receiver:receiver::RxMetrics,
@@ -40,7 +60,7 @@ struct Report{
 }
 async fn run_case(case:Case,seconds:u32)->Result<Report>{
  let m=auth::Material::new()?;
- let (se,ce)=auth::loop_endpoints(&m)?;
+ let (se,ce)=auth::loop_endpoints(&m,case.reorder_tolerant)?;
  let proxy=proxy::Proxy::new(ce.local_addr()?,se.local_addr()?,case.path).await?;
  let addr=proxy.front();
  let (s,c)=tokio::join!(async{
@@ -128,6 +148,7 @@ fn assert_report(r:&Report)->Result<()>{
 }
 #[tokio::main(flavor="multi_thread",worker_threads=4)]
 async fn main()->Result<()>{
+ #[cfg(windows)] let _timer=LabTimer::request()?;
  let mut seconds=5u32;let mut quick=false;let mut selected=None;
  let mut args=std::env::args().skip(1);
  while let Some(a)=args.next(){match a.as_str(){
@@ -138,7 +159,7 @@ async fn main()->Result<()>{
  if seconds<1||seconds>MAX_SECONDS{bail!("bounded duration 1..8 seconds")}
  let mut count=0;
  for (i,c) in CASES.into_iter().enumerate(){
-  if let Some(ref s)=selected{if s!=c.name{continue}}else if quick&&i!=0&&i!=1&&i!=3{continue}
+  if let Some(ref s)=selected{if s!=c.name{continue}}else if quick&&i!=0&&i!=2&&i!=4{continue}
   count+=1;
   let r=timeout(Duration::from_secs(u64::from(seconds)+18),run_case(c,seconds)).await??;
   println!("{}",serde_json::to_string(&r)?);
