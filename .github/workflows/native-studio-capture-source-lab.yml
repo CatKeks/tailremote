@@ -1,0 +1,53 @@
+name: Native Studio Windows capture-source lab
+on:
+  push:
+    branches: [native-studio-capture-source-lab]
+permissions:
+  contents: read
+concurrency:
+  group: native-studio-capture-source-lab
+  cancel-in-progress: true
+jobs:
+  portable-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Portable source and input grant policy
+        run: |
+          cmake -S experiments/windows-capture-source -B "$RUNNER_TEMP/capture-policy" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/capture-policy" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/capture-policy" --output-on-failure --verbose
+      - name: Address and undefined behavior sanitizers
+        run: |
+          c++ -std=c++20 -pthread -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer experiments/windows-capture-source/source_policy_test.cpp -o "$RUNNER_TEMP/capture-policy-san"
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/capture-policy-san"
+  windows-owned-window:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Scope guard — no desktop enumeration, fallback, input or camera APIs
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -LiteralPath 'experiments/windows-capture-source' -File | Where-Object Extension -in '.h','.cpp'
+          $forbidden = '\b(EnumWindows|EnumChildWindows|EnumDisplayMonitors|FindWindowW|FindWindowA|GetWindowTextW|GetWindowTextA|CreateForMonitor|DuplicateOutput|DuplicateOutput1|GetDesktopWindow|PrintWindow|BitBlt|StretchBlt|SendInput|mouse_event|keybd_event|put_IsBorderRequired|RequestAccessAsync|MediaCapture|socket|connect)\s*\('
+          $hits = Select-String -Path $files.FullName -Pattern $forbidden
+          if ($hits) { $hits; throw 'Scoped synthetic HWND fixture has a forbidden broader capture, control, privacy or network API call.' }
+          Write-Host 'Scoped fixture only; no monitor capture / real app enumeration / camera / input / network calls.'
+      - name: Build standalone test only
+        shell: pwsh
+        run: |
+          cmake -S experiments/windows-capture-source -B "$env:RUNNER_TEMP\capture-source" -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone CMake configure failed' }
+          cmake --build "$env:RUNNER_TEMP\capture-source" --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone Windows test build failed' }
+      - name: Actual Windows own-HWND WGC and source policy (explicit skip if unavailable)
+        shell: pwsh
+        run: |
+          ctest --test-dir "$env:RUNNER_TEMP\capture-source" -C Release --output-on-failure --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Capture source fixture test failed' }
