@@ -1,0 +1,31 @@
+name: Studio synthetic full-rate native/Chromium WAN benchmark
+on:
+  push:
+    branches: [studio-pcm-wan-benchmark]
+permissions:
+  contents: read
+concurrency:
+  group: studio-pcm-wan-benchmark
+  cancel-in-progress: true
+jobs:
+  emulated-wan-load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build actual native transport fixture
+        run: |
+          cmake -S tailrtc -B "$RUNNER_TEMP/studio-wan" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/studio-wan" --target studio_pcm_browser_host --parallel 2
+      - name: Synthetic full-rate PCM and reliable input through deterministic UDP delay proxy
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_wan_benchmark.py --host "$RUNNER_TEMP/studio-wan/studio_pcm_browser_host"
+      - name: Preserve original duplex consent/echo regression
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/studio-wan/studio_pcm_browser_host"

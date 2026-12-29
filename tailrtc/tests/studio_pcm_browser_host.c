@@ -13,6 +13,8 @@ typedef struct {
     _Atomic unsigned valid_mask;
     _Atomic unsigned sent_mask;
     _Atomic unsigned errors;
+    _Atomic unsigned probes;
+    int load_mode;
     tr_pcm_format fmt;
     size_t lengths[3];
     uint8_t packets[3][TR_PCM_MAX_PACKET];
@@ -28,6 +30,9 @@ static void opened(void *opaque, const char *label)
 static void control_message(void *opaque, const uint8_t *data, size_t len)
 {
     fixture_t *fx = (fixture_t *)opaque;
+    if (fx->load_mode && len == 5u && memcmp(data,"probe",5u)==0) {
+        atomic_fetch_add(&fx->probes,1u); return;
+    }
     unsigned old = atomic_load(&fx->control);
     const char *expected = old == 0u ? "control-ping" : "control-done";
     if (old >= 2u || len != strlen(expected) || memcmp(data, expected, len) != 0)
@@ -71,13 +76,67 @@ static void pcm_message(void *opaque, uint32_t seq, uint64_t frame_start,
     atomic_fetch_or_explicit(&fx->valid_mask, bit, memory_order_release);
 }
 
+/* Test-only 8s full-rate program-output producer. No audio device/speaker
+ * or user input, no production transport changes. Emulates batches arriving
+ * each 10ms using the actual selected 120-frame PCM packetizer cadence. */
+static void run_load(tailrtc_t *rtc, fixture_t *fx)
+{
+    uint64_t deadline = tailrtc_now_ms()+15000u;
+    while ((atomic_load(&fx->control)<1u || !tailrtc_studio_pcm_tx_ready(rtc)) &&
+           tailrtc_now_ms()<deadline && !atomic_load(&fx->errors)) test_usleep(1000u);
+    CHECK(atomic_load(&fx->control)==1u && tailrtc_studio_pcm_tx_ready(rtc));
+    CHECK(tailrtc_send_datachannel(rtc,"control-pong",12u)==0);
+    uint64_t start=tailrtc_now_us()+100000u;
+    unsigned generated=0, admitted=0;
+    for (unsigned batch=1u;batch<=800u;batch++) {
+        const uint64_t due=start+(uint64_t)batch*10000u;
+        while (tailrtc_now_us()<due && !atomic_load(&fx->errors)) test_usleep(500u);
+        CHECK(!atomic_load(&fx->errors));
+        // Integer sample accumulation handles 44.1k/48k identically and
+        // advances sequence on every attempt, including queue rejection.
+        const unsigned total=(unsigned)(((uint64_t)batch*fx->fmt.rate/100u)/TR_PCM_FRAMES);
+        while (generated<total) {
+            uint8_t bytes[TR_PCM_MAX_PACKET];
+            int32_t samples[TR_PCM_SAMPLES];
+            for (unsigned j=0;j<TR_PCM_SAMPLES;j++)
+                samples[j]=(int32_t)((generated*17u+j*31u)%10000u)-5000;
+            tr_pcm_position pos={generated,(uint64_t)generated*TR_PCM_FRAMES};
+            size_t len=tr_pcm_encode(bytes,sizeof(bytes),fx->fmt,pos,samples,TR_PCM_SAMPLES);
+            CHECK(len>0u);
+            if(tailrtc_studio_pcm_enqueue(rtc,bytes,len)==0)admitted++;
+            generated++;
+        }
+    }
+    const uint64_t generated_us=tailrtc_now_us()-start;
+    test_usleep(500000u); // bounded queue drained before reporting
+    CHECK(tailrtc_send_datachannel(rtc,"load-done",9u)==0);
+    deadline=tailrtc_now_ms()+15000u;
+    while(atomic_load(&fx->control)<2u && tailrtc_now_ms()<deadline && !atomic_load(&fx->errors))
+        test_usleep(1000u);
+    CHECK(atomic_load(&fx->control)==2u && !atomic_load(&fx->errors));
+    CHECK(tailrtc_send_datachannel(rtc,"done-ack",8u)==0);
+    test_usleep(500000u);
+    tailrtc_studio_pcm_revoke_tx(rtc);
+    tailrtc_studio_pcm_stats_t stats;
+    tailrtc_studio_pcm_get_stats(rtc,&stats);
+    CHECK(stats.queued==admitted);
+    CHECK(stats.queued==stats.handed_to_dtls+stats.transport_drops+stats.stale_drops+stats.revoked_drops);
+    fprintf(stderr,"load_metrics generated=%u elapsed_us=%llu admitted=%u handed=%u full_drop=%u stale_drop=%u transport_drop=%u revoked_drop=%u probes=%u\n",
+            generated,(unsigned long long)generated_us,admitted,stats.handed_to_dtls,stats.full_drops,
+            stats.stale_drops,stats.transport_drops,stats.revoked_drops,atomic_load(&fx->probes));
+    tailrtc_destroy(rtc);
+    puts("PASS");
+}
+
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc == 4 || (argc == 5 && strcmp(argv[4],"load")==0));
+    const int load=argc==5;
     tr_pcm_format fmt = {(uint32_t)strtoul(argv[1], NULL, 10), (uint8_t)strtoul(argv[2], NULL, 10)};
     CHECK(tr_pcm_format_valid(fmt));
     int enabled = strcmp(argv[3], "1") == 0;
     CHECK(enabled || strcmp(argv[3], "0") == 0);
+    CHECK(!load || enabled);
     static char offer[65536];
     static char answer[65536];
     size_t size = fread(offer, 1u, sizeof(offer) - 1u, stdin);
@@ -91,6 +150,8 @@ int main(int argc, char **argv)
     atomic_init(&fx.valid_mask, 0u);
     atomic_init(&fx.sent_mask, 0u);
     atomic_init(&fx.errors, 0u);
+    atomic_init(&fx.probes,0u);
+    fx.load_mode=load;
     fx.fmt = fmt;
     memset(fx.lengths, 0, sizeof(fx.lengths));
     tailrtc_config_t cfg;
@@ -100,9 +161,11 @@ int main(int argc, char **argv)
     cfg.on_datachannel_message = control_message;
     cfg.mtu = 1200u;
     if (enabled) {
-        cfg.studio_pcm_rx_rate = fmt.rate;
-        cfg.studio_pcm_rx_bits = fmt.bits;
-        cfg.on_studio_pcm_packet = pcm_message;
+        if(!load) {
+            cfg.studio_pcm_rx_rate = fmt.rate;
+            cfg.studio_pcm_rx_bits = fmt.bits;
+            cfg.on_studio_pcm_packet = pcm_message;
+        }
         cfg.studio_pcm_tx_enabled = 1;
         cfg.studio_pcm_tx_rate = fmt.rate;
         cfg.studio_pcm_tx_bits = fmt.bits;
@@ -116,6 +179,7 @@ int main(int argc, char **argv)
     printf("%zu\n", answer_size);
     CHECK(fwrite(answer, 1u, answer_size, stdout) == answer_size);
     CHECK(fflush(stdout) == 0);
+    if(load) { run_load(rtc,&fx); return 0; }
 
     unsigned expect_mask = enabled ? STUDIO_TEST_MASK : 0u;
     uint64_t deadline = tailrtc_now_ms() + 15000u;
