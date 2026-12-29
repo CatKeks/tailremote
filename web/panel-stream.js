@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
+import { VIEWER_AUDIO_PROFILES, viewerAudioProfile as effectiveAudioProfile, parseAudioProfile, audioProfileLabel, studioActualAudio, studioReasonText } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -55,6 +56,8 @@ export function renderStreamPanel({
   getCurrent,
   save,
   setDataSaver,
+  selectAudioProfile,
+  startStudioPCM,
   refreshHud,
   subscribeRtcStats,
   getLatestRtcStats,
@@ -77,6 +80,102 @@ export function renderStreamPanel({
     if (modeButtons[1]) modeButtons[1].setAttribute('aria-pressed', String(Boolean(isSaver)));
   };
   content.append(el('p', t('panel.streamModeDesc'), 'sub'));
+  const audioRow=el('div',null,'field');
+  const audioLabel=el('label','Audio mode');
+  audioLabel.htmlFor='studioAudioProfile';
+  const audioSelect=el('select');
+  audioSelect.id='studioAudioProfile';
+  const audioTitle=value=>value==='opus'?'Standard Opus':audioProfileLabel(parseAudioProfile(value)).replace(' · long packets','');
+  for(const value of VIEWER_AUDIO_PROFILES) {
+    const option=el('option',audioTitle(value));
+    option.value=value; audioSelect.append(option);
+  }
+  audioSelect.value=effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile});
+  audioRow.append(audioLabel,audioSelect);
+  content.append(audioRow);
+  const audioStatus=el('p',null,'sub');
+  audioStatus.id='studioAudioStatus';
+  audioStatus.setAttribute('role','status');
+  content.append(audioStatus);
+  const audioHelp=el('p',null,'sub');
+  content.append(audioHelp);
+  const studioStartRow=el('div',null,'modeActions');
+  studioStartRow.hidden=true;
+  const studioStart=el('button','Start PCM','panelActionBtn');
+  studioStart.id='studioAudioAction';
+  studioStart.type='button';
+  studioStartRow.append(studioStart);
+  content.append(studioStartRow);
+  let profilePending=false, actionPending=false, choiceError=false, disposed=false;
+  async function changeAudioProfile(value,retry=false) {
+    if(profilePending||actionPending)return;
+    profilePending=true;choiceError=false;renderStudioControl(getCurrent());
+    try {
+      if(!await selectAudioProfile(value,retry))choiceError=true;
+    } catch { choiceError=true; }
+    finally {
+      profilePending=false;
+      if(!disposed)renderStudioControl(getCurrent());
+    }
+  }
+  audioSelect.onchange=()=>void changeAudioProfile(audioSelect.value);
+  studioStart.onclick=async event=>{
+    const session=getCurrent(),stage=session?.studio?.diagnostics?.().stage;
+    if(!getPrefs()?.audio||profilePending||actionPending||!session)return;
+    actionPending=true;choiceError=false;renderStudioControl(session);
+    try{
+      if(['waiting-connection','starting','awaiting-packets','active'].includes(stage))
+        await session.studio?.stop();
+      else {
+        // startStudioPCM reserves any needed browser activation synchronously
+        // in this click, even when a fresh offer is required. Quality choice,
+        // render ticks and generic reconnects do not authorize PCM.
+        if(!await startStudioPCM(audioSelect.value,event))choiceError=true;
+      }
+    }catch{choiceError=true;}
+    finally{actionPending=false;if(!disposed)renderStudioControl(getCurrent());}
+  };
+  function renderStudioControl(session) {
+    const p=getPrefs();
+    if(!p||disposed)return;
+    const value=effectiveAudioProfile({search:location.search,audioProfile:p.audioProfile});
+    if(!profilePending)audioSelect.value=value;
+    audioSelect.disabled=profilePending||actionPending;
+    audioSelect.setAttribute('aria-busy',String(profilePending||actionPending));
+    const host=getHost();
+    const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
+    const policy=session?.audioPolicySnapshot?.();
+    const stage=d?.stage;
+    const profile=parseAudioProfile(value),longPacket=profile?.version===3;
+    const enabled=host?.studioPCMVersion===2;
+    const supported=host?.platform==='windows';
+    const longSupported=!longPacket||host?.studioPCMLongVersion===3;
+    const selected=audioTitle(value);
+    const interrupted=d?.interrupted===true||Boolean(session?.studioInterruption);
+    const actual=studioActualAudio({wanted:p.audio===true,pcmActive:session?.studio?.active===true,
+      opusEnabled:policy?.opusEnabled,videoMuted:policy?.videoMuted,ready:Boolean(session?.id),
+      interrupted,pcmRequested:value!=='opus',stage});
+    const reason=studioReasonText(d?.reason)||studioReasonText(session?.studioInterruption?.reason);
+    const detail=profilePending?'Applying audio settings…':actionPending?'Audio action in progress…':
+      value!=='opus'&&p.audio&&stage!=='active'&&reason?reason:
+      choiceError?'Could not complete the audio action. Check the host/browser and retry.':'';
+    const status=`Requested: ${selected} · Actual: ${actual}${detail?' · '+detail:''}`;
+    if(audioStatus.textContent!==status)audioStatus.textContent=status;
+    const hint=value==='opus'?
+      (host?.platform==='windows'?'Standard compressed stereo.':'Standard compressed stereo.'):
+      !supported?'This PCM profile is not supported on this host. Opus stays available.':
+      !enabled?'On the remote PC, enable “Allow Studio PCM audio” in the local TailRemote panel, then press Retry PCM once.':
+      !longSupported?'PCM requires a compatible Windows host. Opus stays available.':
+      !p.audio?'Turn Sound on, then explicitly press Start PCM.':
+      'Uncompressed stereo. Opus plays until PCM starts; Stop PCM returns to Opus. Retry PCM is one explicit click.';
+    if(audioHelp.textContent!==hint)audioHelp.textContent=hint;
+    const busy=['waiting-connection','starting','awaiting-packets','active'].includes(stage);
+    const retry=interrupted||stage==='fallback'||stage==='blocked';
+    studioStartRow.hidden=value==='opus';
+    studioStart.textContent=actionPending?'Working…':busy?(stage==='waiting-connection'?'Cancel PCM':'Stop PCM'):retry?'Retry PCM':'Start PCM';
+    studioStart.disabled=profilePending||actionPending||!p.audio||!session||
+      (stage==='waiting-gesture'&&session.pc?.connectionState!=='connected');
+  }
   segmentedField(
     content,
     t('panel.statsHud'),
@@ -261,9 +360,14 @@ export function renderStreamPanel({
     });
   }
 
+  renderStudioControl(getCurrent());
+  const audioTimer=setInterval(()=>{
+    if(panel.open&&audioSelect.isConnected)renderStudioControl(getCurrent());
+  },400);
   return {
     syncDataSaverUi,
     dispose() {
+      disposed=true;clearInterval(audioTimer);
       stopStats?.();
       stopStats = null;
       clearTimeout(relayCopyTimer);

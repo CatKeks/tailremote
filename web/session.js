@@ -12,6 +12,8 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
+import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, viewerAudioProfile, createStudioRetirementGuard } from './studio-pcm-session.js';
+import { samePCMFormat } from './pcm-audio-wire.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
@@ -42,6 +44,18 @@ export function initSession({
   const stage = $('stage');
   const panel = $('panel');
   let current = null;
+  let pendingStudioIntent = null, lastStudioInterruption = null;
+  const studioRetirements=createStudioRetirementGuard(api);
+  // A retired session can have a pending native start or an ambiguous stop,
+  // even when generic video reconnect has already replaced its UI. Hold
+  // every exact old ID until authenticated retirement is confirmed.
+  async function confirmStudioRetryRetired() {
+    await current?.studio?.whenStopped?.();
+    return studioRetirements.confirmAll();
+  }
+  function cancelPendingStudioIntent() {
+    pendingStudioIntent?.cancel();pendingStudioIntent=null;
+  }
   let lastIceState = 'none';
   let lastConnState = 'none';
   let lastRtcStats = null;
@@ -151,6 +165,14 @@ export function initSession({
   function retire(session, { pageExit = false, deleteRemote = true } = {}) {
     if (!session) return;
     const id = session.id;
+    const hadStudioCapture=Boolean(id&&session.studio?.mayHaveCapture);
+    // Record before nulling ID/closing connection, independent of any late
+    // stop callback. For page exit retain keepalive behavior; no new local
+    // capture can be authorized in this departing document.
+    if(hadStudioCapture&&!pageExit)studioRetirements.track(id,deleteRemote);
+    session.retiring=true;
+    session.syncAudioPolicy?.();
+    session.studio?.retire();
     session.id = null;
     session.stopInputRecovery?.();
     session.stopJb?.();
@@ -166,12 +188,13 @@ export function initSession({
       getTransfer?.()?.resetSession?.();
     }
     session.pc.close();
-    if (deleteRemote && id) {
+    if (deleteRemote && id && (!hadStudioCapture||pageExit)) {
       const path = '/api/sessions/' + encodeURIComponent(id);
       fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
     }
   }
   function stopSession({ deleteRemote = true } = {}) {
+    cancelPendingStudioIntent();
     ov()?.clearSlowConnect();
     clearAutoReconnect(true);
     clearFirstFrameWatchdog(current, true);
@@ -189,7 +212,7 @@ export function initSession({
     $('sound').disabled = true;
   }
   const retireOnPageHide = () => {
-    ++version;
+    cancelPendingStudioIntent();++version;
     retire(current, { pageExit: true });
     current = null;
     resetRemoteCursor();
@@ -241,7 +264,8 @@ export function initSession({
   if (viewerHdr?.addEventListener) viewerHdr.addEventListener('change', onHdrChange);
   else viewerHdr?.addListener?.(onHdrChange);
 
-  async function connect(switchDirection = false) {
+  async function connect(switchDirection = false, {studioStartIntent=null}={}) {
+    cancelPendingStudioIntent();pendingStudioIntent=studioStartIntent;
     suppressAutoReconnect = false;
     clearAutoReconnect(false);
     const generation = ++version;
@@ -256,8 +280,9 @@ export function initSession({
     const host = getHost();
     const display = getDisplay();
     const prefs = getPrefs();
-    if (!host || !display || !prefs) return;
+    if (!host || !display || !prefs) {cancelPendingStudioIntent();return;}
     if (typeof window.RTCPeerConnection !== 'function') {
+      cancelPendingStudioIntent();
       suppressAutoReconnect = true;
       clearAutoReconnect(true);
       ov()?.showConnection(t('conn.noWebRTC'), true, {
@@ -345,6 +370,10 @@ export function initSession({
           await getTransfer().handleRemoteMessage(msg);
           return;
         }
+        if (data === 'studio-pcm-failed' || data === 'studio-pcm-host-disabled') {
+          session.studio?.fallback(data === 'studio-pcm-host-disabled'?'host-opt-in-off':'host-capture-failed');
+          return;
+        }
         if (data === 'display-configuration-changed') {
           await onDisplayConfigChanged();
           return;
@@ -353,6 +382,79 @@ export function initSession({
         if (data === 'direction-switched' || data === 'session-replaced') directionSwitched(data === 'session-replaced' ? t('conn.lost') : t('conn.directionSwitched'));
       };
       const stream = new MediaStream();
+      let autoplayBlocked = false;
+      const wantsAudio=()=>current===session&&!session.retiring&&getPrefs()?.audio===true;
+      const syncAudioPolicy=()=>applyAudioLanePolicy({
+        video,tracks:stream.getAudioTracks(),audioWanted:wantsAudio(),
+        pcmActive:session.studio?.active===true,autoplayBlocked,
+      });
+      // Retire always disables old tracks, but an obsolete session must not
+      // mutate the shared current video element during asynchronous cleanup.
+      session.syncAudioPolicy=()=>{
+        if(current===session) syncAudioPolicy();
+        else for(const track of stream.getAudioTracks())track.enabled=false;
+      };
+      session.audioPolicySnapshot=()=>({wanted:wantsAudio(),videoMuted:video.muted,
+        opusEnabled:stream.getAudioTracks().some(t=>t.enabled)});
+      session.setAudioIntent=(enabled)=>{
+        if(current!==session)return;
+        if(!enabled){
+          lastStudioInterruption=null;session.studioInterruption=null;
+          syncAudioPolicy();void session.studio?.stop();
+        } else {
+          autoplayBlocked=false;syncAudioPolicy();
+        }
+      };
+      session.studioPCMStatus = inspectStudioPCM({
+        host:host?.platform==='windows'?host:null, audio:prefs.audio, audioProfile:viewerAudioProfile({audioProfile:prefs.audioProfile}), secureContext:globalThis.isSecureContext,
+        suppressed:studioRetirements.blocked,
+      });
+      const requestedStudio=session.studioPCMStatus.requested;
+      if(!prefs.audio||!samePCMFormat(lastStudioInterruption?.profile,requestedStudio))lastStudioInterruption=null;
+      session.studioInterruption=lastStudioInterruption;
+      const studioProfile = session.studioPCMStatus.stage==='preparing' ? requestedStudio : null;
+      if (studioProfile) {
+        const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
+          bufferMode:'robust',isAudioWanted:wantsAudio,startIntent:studioStartIntent,
+          isCaptureAuthorized:()=>!studioRetirements.blocked,verifyHostReady:host.studioPCMReadyStatus===true,
+          onDiagnostic:status=>{
+            session.studioPCMStatus=status;
+            if(current!==session||session.retiring)return;
+            if(status.stage==='fallback'&&status.interrupted===true){
+              lastStudioInterruption={profile:status.requested,reason:status.reason};
+              session.studioInterruption=lastStudioInterruption;
+            }else if(status.stage==='stopped'&&status.reason==='stopped-by-viewer'){
+              lastStudioInterruption=null;session.studioInterruption=null;
+            }
+          },
+          onActive:active=>{
+            if (current !== session || session.retiring) return;
+            if(active){lastStudioInterruption=null;session.studioInterruption=null;}
+            syncAudioPolicy();
+            refreshSound();
+            if(video.srcObject===stream&&wantsAudio()&&!session.studio?.active)
+              session.resumeVideo?.();
+          },
+          onFallback:({stopFailed})=>{
+            if (current !== session) return;
+            if (stopFailed) {
+              // Cannot confirm capture stop: retire this session and reconnect
+              // without Studio rather than leaving the optional source running.
+              if(session.id)studioRetirements.track(session.id,false);
+              connect();
+            }
+          },
+        });
+        if (generation !== version) { prepared?.retire(); return; }
+        session.studio = prepared;
+      }else studioStartIntent?.cancel();
+      const maybeStartAuthorizedPCM=()=>{
+        // Only this generation, exact acknowledged profile, connected peer,
+        // and the unconsumed pre-resumed user permit can start capture.
+        if(current!==session||generation!==version||session.retiring||!session.id||
+           pc.connectionState!=='connected'||!wantsAudio()||!session.studio?.hasPendingStart)return;
+        void session.studio.startAuthorized(session.id);
+      };
       let firstFrameReady = false;
       const isStreamReady = () => video.srcObject === stream && video.videoWidth > 0 && video.readyState >= 2;
       const markFirstFrameReady = () => {
@@ -460,15 +562,14 @@ export function initSession({
         video.onloadeddata = null;
         markFirstFrameReady();
       };
-      let autoplayBlocked = false;
       const ensureVideoPlaying = () => {
-        if (current !== session || video.srcObject !== stream) return;
-        video.muted = autoplayBlocked || !getPrefs()?.audio;
+        if (current !== session || session.retiring || video.srcObject !== stream) return;
+        syncAudioPolicy();
         refreshSound();
         video.play().catch(() => {
-          if (current === session && !video.muted) {
+          if (current === session && wantsAudio() && !session.studio?.active && !video.muted) {
             autoplayBlocked = true;
-            video.muted = true;
+            syncAudioPolicy();
             refreshSound();
             video.play().catch(() => {});
           }
@@ -476,19 +577,20 @@ export function initSession({
       };
       session.resumeVideo = ensureVideoPlaying;
       session.applyAudio = () => {
+        if(!wantsAudio())void session.studio?.stop();
         autoplayBlocked = false;
         ensureVideoPlaying();
         refreshSound();
       };
       session.tryAutoUnmute = () => {
-        if (!autoplayBlocked || current !== session || !getPrefs()?.audio || !video.muted || !video.srcObject) return;
+        if (!autoplayBlocked || !wantsAudio() || session.studio?.active || !video.muted || !video.srcObject) return;
         autoplayBlocked = false;
-        video.muted = false;
+        syncAudioPolicy();
         refreshSound();
         video.play().catch(() => {
-          if (current === session) {
+          if (current === session && wantsAudio() && !session.studio?.active) {
             autoplayBlocked = true;
-            video.muted = true;
+            syncAudioPolicy();
             refreshSound();
           }
         });
@@ -514,6 +616,7 @@ export function initSession({
       pc.ontrack = ({ track, receiver }) => {
         if (current !== session) return;
         stream.addTrack(track);
+        if (track.kind === 'audio') track.enabled = wantsAudio()&&!session.studio?.active;
         if (track.kind === 'video') {
           jb.setReceiver(receiver);
           video.srcObject = stream;
@@ -532,9 +635,13 @@ export function initSession({
         if (current !== session) return;
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
-        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') ov()?.resetHud();
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          ov()?.resetHud();
+          void session.studio?.connectionLost();
+        }
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
+          maybeStartAuthorizedPCM();
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
           ensureVideoPlaying();
           scheduleFirstFrameWatchdog();
@@ -598,6 +705,7 @@ export function initSession({
         showCursor: false,
         clientId: getClientId(),
       };
+      if (session.studio) request.studioPCM = session.studio.offer;
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (offerMeta.hdr && !prefs.dataSaver) {
@@ -620,8 +728,10 @@ export function initSession({
         retire(session);
         return;
       }
+      session.studio?.confirm(answer);
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
+      maybeStartAuthorizedPCM();
       onSessionReady?.();
       $('sound').disabled = false;
       ensureVideoPlaying();
@@ -657,6 +767,11 @@ export function initSession({
           error: error.detail || error.message || String(error),
         });
       }
+    } finally {
+      // Unclaimed tickets close their silent context. Claimed contexts
+      // belong exclusively to their prepared session's retirement path.
+      studioStartIntent?.cancel();
+      if(pendingStudioIntent===studioStartIntent)pendingStudioIntent=null;
     }
   }
 
@@ -759,6 +874,8 @@ export function initSession({
 
   return {
     get current() { return current; },
+    get generation() {return version;},
+    get studioRetirementPending(){return studioRetirements.blocked;},
     getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
     getRtcStats: () => lastRtcStats,
     snapshotRtcStats,
@@ -772,6 +889,7 @@ export function initSession({
     hdrChanged,
     onHdrChange,
     stopSession,
+    confirmStudioRetryRetired,
     connect,
     retireOnPageHide,
   };
