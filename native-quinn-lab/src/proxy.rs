@@ -31,11 +31,11 @@ impl AtomicStats{fn snapshot(&self)->Stats{
  unexpected:read(&self.unexpected),send_error:read(&self.send_error),peak_pending:read(&self.peak_pending),
  peak_queue_us:read(&self.peak_queue_us),received_bytes:read(&self.received_bytes),forwarded_bytes:read(&self.forwarded_bytes)}
 }}
-struct Pending{due:Instant,serial:u64,bytes:Vec<u8>}
-impl PartialEq for Pending{fn eq(&self,o:&Self)->bool{self.due==o.due&&self.serial==o.serial}}
-impl Eq for Pending{}
-impl Ord for Pending{fn cmp(&self,o:&Self)->Ordering{o.due.cmp(&self.due).then_with(||o.serial.cmp(&self.serial))}}
-impl PartialOrd for Pending{fn partial_cmp(&self,o:&Self)->Option<Ordering>{Some(self.cmp(o))}}
+struct QueuedUdp{due:Instant,serial:u64,bytes:Vec<u8>}
+impl PartialEq for QueuedUdp{fn eq(&self,o:&Self)->bool{self.due==o.due&&self.serial==o.serial}}
+impl Eq for QueuedUdp{}
+impl Ord for QueuedUdp{fn cmp(&self,o:&Self)->Ordering{o.due.cmp(&self.due).then_with(||o.serial.cmp(&self.serial))}}
+impl PartialOrd for QueuedUdp{fn partial_cmp(&self,o:&Self)->Option<Ordering>{Some(self.cmp(o))}}
 pub struct Proxy{front:SocketAddr,loss:Arc<AtomicBool>,s:[Arc<AtomicStats>;2],tasks:[JoinHandle<()>;2]}
 impl Proxy{
  pub async fn new(client:SocketAddr,server:SocketAddr,path:Path)->Result<Self>{
@@ -55,7 +55,7 @@ impl Proxy{
 impl Drop for Proxy{fn drop(&mut self){for t in &self.tasks{t.abort();}}}
 async fn direction(input:Arc<UdpSocket>,output:Arc<UdpSocket>,expected:SocketAddr,dest:SocketAddr,
  p:Path,active:Arc<AtomicBool>,s:Arc<AtomicStats>,seed:u64){
- let mut heap=BinaryHeap::<Pending>::new();let mut buf=[0u8;2049];let mut rng=StdRng::seed_from_u64(seed);
+ let mut heap=BinaryHeap::<QueuedUdp>::new();let mut buf=[0u8;2049];let mut rng=StdRng::seed_from_u64(seed);
  let mut next_depart=Instant::now();let mut last_due=next_depart;let mut serial=0u64;
  loop{
   while heap.peek().is_some_and(|x|x.due<=Instant::now()){
@@ -89,7 +89,7 @@ async fn direction(input:Arc<UdpSocket>,output:Arc<UdpSocket>,expected:SocketAdd
     if p.keep_order&&at<=last_due{at=last_due+Duration::from_micros(1);}
     last_due=at;
     if heap.len()>=1024{s.queue_overflow.fetch_add(1,AOrdering::Relaxed);continue}
-    serial+=1;heap.push(Pending{due:at,serial,bytes:buf[..n].to_vec()});
+    serial+=1;heap.push(QueuedUdp{due:at,serial,bytes:buf[..n].to_vec()});
     s.peak_pending.fetch_max(heap.len() as u64,AOrdering::Relaxed);
    }
   }
