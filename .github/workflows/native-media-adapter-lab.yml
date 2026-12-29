@@ -36,7 +36,7 @@ jobs:
           rustc -Vv
           cargo --version
           cmake --version
-          cargo fetch
+          cargo fetch --locked
           cargo tree --locked --features h264-fixture
           sha256sum Cargo.lock
           echo BEGIN_RESOLVED_CARGO_LOCK
