@@ -2,6 +2,10 @@
 
 **Experimental test builds only**, not an official release or a production install. See [roadmap](STUDIO-ROADMAP.md).
 
+## Current baseline build blocker
+
+The initial [baseline run](https://github.com/CatKeks/tailremote/actions/runs/52489393004) passed Linux web tests but did not produce native artifacts. Both macOS jobs cancelled before setup; Windows timed out before host compilation, at upstream Mbed TLS archive extraction. The build-only correction replaces platform-dependent tar.exe with CMake's bzip2 extraction of the same SHA-256-verified archive and adds a bounded 120-second diagnostic timeout. A small local CMake 3.30.5 archive fixture including paths with spaces passed; Windows-native rerun still required. An Intel-only retry of the original run was requested separately. If manual workflow dispatch is available, choose one platform in the workflow instead of starting unnecessary jobs.
+
 ## Find the correct build
 
 After a successful [Studio development builds workflow](https://github.com/CatKeks/tailremote/actions/workflows/studio-builds.yml?query=branch%3Astudio), open its run page, confirm the branch is `studio`, and download the matching artifact:

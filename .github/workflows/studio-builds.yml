@@ -4,6 +4,13 @@ on:
   push:
     branches: [studio]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Build only the requested platform
+        required: true
+        default: all
+        type: choice
+        options: [all, windows, mac-intel, mac-arm64, web]
 
 permissions:
   contents: read
@@ -14,7 +21,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio'
+    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -28,20 +35,17 @@ jobs:
           npm install -g --ignore-scripts esbuild@0.28.2 terser@5.44.1
       - name: Web and minifier regressions
         run: |
+          python3 tests/studio_cmake_extract.py
           python3 scripts/minify-web.py --check
           node --test tests/*.test.mjs
           python3 tests/web_smoke.py
 
   mac:
-    if: github.ref == 'refs/heads/studio'
+    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'mac-intel' || inputs.platform == 'mac-arm64')
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platform == 'mac-arm64' && '[{"arch":"arm64","runner":"macos-15"}]' || github.event_name == 'workflow_dispatch' && inputs.platform == 'mac-intel' && '[{"arch":"x86_64","runner":"macos-15-intel"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -116,7 +120,7 @@ jobs:
           retention-days: 14
 
   windows:
-    if: github.ref == 'refs/heads/studio'
+    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -135,6 +139,10 @@ jobs:
         with:
           path: tailrtc/.deps/mbedtls-min
           key: studio-mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+      - name: Probe CMake bzip2 archive extraction with path spaces
+        timeout-minutes: 2
+        shell: pwsh
+        run: python tests/studio_cmake_extract.py
       - name: Install pinned web minifiers
         shell: pwsh
         run: |
