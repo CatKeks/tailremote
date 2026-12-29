@@ -7,8 +7,8 @@ use anyhow::{anyhow,bail,Result};use bytes::Bytes;use serde::Serialize;use std::
 use tokio::time::{Instant,Duration,sleep_until,timeout};
 use signal::{Rate,Mode,Signal,ShadowEncoder,FEC_GROUP,PCM_FRAMES};
 use wire::{Kind,Session,MAX_SECONDS};
-use scheduler::{Queue,Controller,PathFeedback,Feedback};
-use proxy::{Path,Blackout};
+use scheduler::{Queue,Controller,PathFeedback,Feedback,AdmissionFeedback};
+use proxy::{Path,Blackout,Transient};
 #[cfg(windows)]struct LabTimer;
 #[cfg(windows)]#[link(name="winmm")]extern "system"{fn timeBeginPeriod(ms:u32)->u32;fn timeEndPeriod(ms:u32)->u32;}
 #[cfg(windows)]impl LabTimer{fn request()->Result<Self>{if unsafe{timeBeginPeriod(1)}!=0{bail!("Windows 1ms lab timer resolution unavailable")}Ok(Self)}}
@@ -18,12 +18,12 @@ struct Case{pub name:&'static str,pub rate:Rate,pub mode:Mode,pub path:Path,pub 
 const NONE:Blackout=Blackout{start_ms:0,duration_ms:0};
 const BURSTS:[Blackout;2]=[Blackout{start_ms:1300,duration_ms:35},Blackout{start_ms:2800,duration_ms:45}];
 const GAP:[Blackout;2]=[Blackout{start_ms:1500,duration_ms:656},NONE];
-const fn p(min:u64,max:u64,loss:u32,cap:u64,blackouts:[Blackout;2])->Path{Path{min_ms:min,max_ms:max,keep_order:min==max,loss_permille:loss,capacity_bps:cap,blackouts}}
+const fn p(min:u64,max:u64,loss:u32,cap:u64,blackouts:[Blackout;2])->Path{Path{min_ms:min,max_ms:max,keep_order:min==max,loss_permille:loss,capacity_bps:cap,blackouts,transient:None}}
 const fn c(name:&'static str,rate:Rate,mode:Mode,path:Path)->Case{Case{name,rate,mode,path,drift_ppm:0,long_seconds:0}}
 const R:Rate=Rate::R48000;const L:Rate=Rate::R44100;
 const P6:Path=p(25,75,5,6_000_000,[NONE;2]);const P26:Path=p(25,75,5,2_600_000,[NONE;2]);
 const P3:Path=p(25,75,30,2_600_000,[NONE;2]);const P63:Path=p(25,75,30,6_000_000,[NONE;2]);
-const CASES:[Case;28]=[
+const CASES:[Case;30]=[
  c("clean-hybrid192",R,Mode::Hybrid192,p(0,0,0,6_000_000,[NONE;2])),
  c("6m-reorder-raw0",R,Mode::Raw,p(25,75,0,6_000_000,[NONE;2])),
  c("6m-loss05-raw",R,Mode::Raw,P6),c("6m-loss05-fec",R,Mode::Fec,P6),
@@ -45,13 +45,17 @@ const CASES:[Case;28]=[
  c("guard-6m-loss3-192",R,Mode::Guard192,P63),
  c("guard-6m-gap656-192",R,Mode::Guard192,p(25,75,0,6_000_000,GAP)),
  c("guard-44-2m6-loss05-128",L,Mode::Guard128,P26),
+ Case{name:"guard-transient-12s-192",rate:R,mode:Mode::Guard192,path:Path{min_ms:25,max_ms:75,keep_order:false,loss_permille:0,
+ capacity_bps:6_000_000,blackouts:[NONE;2],transient:Some(Transient{start_ms:2000,duration_ms:2000,capacity_bps:2_600_000,loss_permille:30})},drift_ppm:0,long_seconds:12},
+ Case{name:"guard-gap656-recover12-192",rate:R,mode:Mode::Guard192,path:p(25,75,0,6_000_000,GAP),drift_ppm:0,long_seconds:12},
+
 ];
 #[derive(Serialize)]
 struct Report{
  case:Case,seconds:u32,libopus:String,lookahead_48k_samples:u32,lookahead_ms:f64,max_encode_us:u128,max_opus_packet_bytes:usize,
  source_clock_delta_ms:f64,pcm_blocks:u32,playout_budget_ms:f64,sender:scheduler::TxStats,receiver:receiver::RxStats,
  control:control::ControlStats,proxy:[proxy::Stats;2],rate_samples:Vec<scheduler::RateSample>,overload_intervals:u64,
- final_video_bps:u64,guard_switches:u64,fallback_intervals:u64,video_frames_generated:u32,body_generated_bps:[u64;4],body_submitted_bps:[u64;4],
+ final_video_bps:u64,guard_switches:u64,fallback_intervals:u64,probe_intervals:u64,probe_failures:u64,full_recoveries:u64,primary_level_final:u8,admitted_per_sec:Vec<u64>,video_frames_generated:u32,body_generated_bps:[u64;4],body_submitted_bps:[u64;4],
  quinn_cwnd:u64,quinn_lost_packets:u64,quinn_rtt_ms:f64,max_tick_late_us:u64,
  exact_fraction:f64,opus_repair_fraction:f64,conceal_fraction:f64,
 }
@@ -79,16 +83,25 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
  let mut pcm_seq=0u32;let mut parity_seq=0u32;let mut opus_seq=0u32;let mut video_seq=0u32;let mut frame_seq=0u32;
  let mut max_encode_us=0u128;let mut max_packet=0usize;let mut max_tick_late=0u64;let mut next_rate=250000u64;let mut next_tick=origin;
  let send_end=u64::from(seconds)*1_000_000;
+ let mut admitted_prefix=Vec::with_capacity(s.count(Kind::Pcm) as usize+1);admitted_prefix.push(0u64);
+ let mut admitted_per_sec=vec![0u64;seconds as usize];
  loop{
   sleep_until(next_tick).await;
   max_tick_late=max_tick_late.max(Instant::now().saturating_duration_since(next_tick).as_micros() as u64);
   let now=origin.elapsed().as_micros() as u64;
   if now>=next_rate&&now<=send_end{
-   let st=server.stats().path;ctl.update(now,PathFeedback{cwnd:st.cwnd,rtt_us:st.rtt.as_micros() as u64,lost:st.lost_packets},*feedback.lock().unwrap(),&queue.stats);
+   let st=server.stats().path;let received=*feedback.lock().unwrap();
+   let through=received.played().min((admitted_prefix.len()-1) as u64) as usize;
+   let a=AdmissionFeedback{next_seq:pcm_seq,total_admitted:*admitted_prefix.last().unwrap(),admitted_through_played:admitted_prefix[through]};
+   ctl.update(now,PathFeedback{cwnd:st.cwnd,rtt_us:st.rtt.as_micros() as u64,lost:st.lost_packets},received,&queue.stats,a);
    queue.set_video(ctl.video_bps);queue.set_primary(ctl.primary_enabled);next_rate=now+250000;
   }
   while pcm_seq<s.count(Kind::Pcm)&&s.stamp(Kind::Pcm,pcm_seq,pcm_seq)<=now{
-   let body=stimulus.pcm(pcm_seq);queue.enqueue_audio(wire::make(s,Kind::Pcm,pcm_seq,pcm_seq,0,1,&body),ctl.primary_enabled);pcm_seq+=1;
+   let body=stimulus.pcm(pcm_seq);let allow=ctl.should_admit(pcm_seq);
+   let count=*admitted_prefix.last().unwrap()+if allow{1}else{0};admitted_prefix.push(count);
+   let sec=((s.rate.pcm_end_us(pcm_seq)/1_000_000) as usize).min(seconds as usize-1);
+   if allow{admitted_per_sec[sec]+=1;}
+   queue.enqueue_audio(wire::make(s,Kind::Pcm,pcm_seq,pcm_seq,0,1,&body),allow);pcm_seq+=1;
   }
   if s.mode.fec(){while parity_seq<s.count(Kind::Parity)&&s.stamp(Kind::Parity,parity_seq,parity_seq)<=now{
    // Equal-size single-erasure parity, computed only when all four source
@@ -134,7 +147,7 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
  Ok(Report{case,seconds,libopus:opus::version().into(),lookahead_48k_samples:lookahead,lookahead_ms:f64::from(lookahead)/48.0,
   max_encode_us,max_opus_packet_bytes:max_packet,source_clock_delta_ms:(signal::capture_wall_us(s.rate.pcm_end_us(count-1),s.drift_ppm) as f64-s.rate.pcm_end_us(count-1) as f64)/1000.0,
   pcm_blocks:count,playout_budget_ms:wire::PLAYOUT_US as f64/1000.0,sender:queue.stats,receiver:r,control,proxy,
-  rate_samples:ctl.samples,overload_intervals:ctl.overloads,final_video_bps:ctl.video_bps,guard_switches:ctl.guard_switches,fallback_intervals:ctl.fallback_intervals,video_frames_generated:frame_seq,
+  rate_samples:ctl.samples,overload_intervals:ctl.overloads,final_video_bps:ctl.video_bps,guard_switches:ctl.guard_switches,fallback_intervals:ctl.fallback_intervals,probe_intervals:ctl.probe_intervals,probe_failures:ctl.probe_failures,full_recoveries:ctl.full_recoveries,primary_level_final:ctl.primary_level,admitted_per_sec,video_frames_generated:frame_seq,
   body_generated_bps,body_submitted_bps,quinn_cwnd:st.cwnd,quinn_lost_packets:st.lost_packets,quinn_rtt_ms:st.rtt.as_secs_f64()*1000.0,
   max_tick_late_us:max_tick_late,exact_fraction,opus_repair_fraction,conceal_fraction})
 }
