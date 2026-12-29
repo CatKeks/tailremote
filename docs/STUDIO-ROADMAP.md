@@ -59,6 +59,13 @@ Host artifacts: separate macOS x86_64/arm64 app ZIPs/DMGs and Windows x64 portab
 - Derive audio media time from sample count and calibrated monotonic time; align with video timestamps and account for clock drift. Studio prioritizes bounded audible delay; AV Sync may add buffer to align picture. Prevent independent audio and video clocks drifting during long sessions.
 
 
+
+### Windows native viewer physical checkpoint (2026-12-29)
+
+- Isolated Antigravity viewer [b8951b7](https://github.com/CatKeks/tailremote/commit/b8951b7cdda15eb5add5df1d0cea8791eeade8d8) passed headless CI but failed local Win32 window creation. Four real offscreen RTX 3090/WASAPI runs confirmed hardware decode and device initialization; 224 frames/4 s, startup/drain underrun accounting needed correction.
+- Fixed [1543a801](https://github.com/CatKeks/tailremote/commit/1543a80199e1662cf273663e79f9a1c3642d3172): HWND lifecycle and windowed CI regression, H.264 synthetic generator drain and separate underrun phase telemetry. [CI successful](https://github.com/CatKeks/tailremote/actions/runs/52581537756), [portable artifact](https://github.com/CatKeks/tailremote/actions/runs/52581537756/artifacts/18171310518). Outer SHA-256 `852f731cbf41240ef7534f266b98f57e06d6b3fa555b7769ea7b0866062b195b` checked before extraction.
+- Physical synthetic 1280×720 @ 60 fps, four 4-second windowed tests on Windows x64, RTX 3090 and real Steinberg UR12 WASAPI shared endpoint. **All four passed with physical_hw_verified=true**, 240 generated/submitted/decoded/rendered frames each, no decoder/queue errors or drops, 59.98–59.99 fps. Hardware decode p50 0.20–0.21 ms, render p50 0.06–0.07 ms; software fallback p50 decode 0.82–0.84 ms, render 2.75 ms. 400/400 audio packets and 176400/192000 rendered frames, no ring drops, zero steady-state audio underruns in all four. One startup event in three profiles (474–480 frames), one EOS-tail event in the fourth (33 frames). Shared device mix format 48 kHz float32, so no bit-perfect DAC claim. Synthetic frame/clock measurements are not network, long-run, subjective listening or Cubase tests. Local reports retained, not published. Next: integrate media module across a stable transport ABI and measure real remote sessions.
+
 ### Studio audio routing (decision 2026-12-29)
 
 - Independent selectors: **Music source**, **Talkback microphone**, **Monitor output**, and **Remote microphone output**. Show friendly names, stable endpoint identifiers and actual active sample format; support explicit device change and safe recovery on unplug/reconnect. Do not silently switch to a microphone or another device on loss. Keep program audio and talkback isolated; mix-minus in rooms.
