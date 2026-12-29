@@ -37,6 +37,7 @@ jobs:
           cargo --version
           if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
           cargo tree --locked
+          echo 'LOCK_BEGIN'; cat Cargo.lock; echo 'LOCK_END'
       - name: Wire, queue priority, adaptation and mutual TLS tests
         run: cargo test --locked --release -- --nocapture
       - name: Actual encrypted UDP, bandwidth limit, jitter, loss and mixed A/V
