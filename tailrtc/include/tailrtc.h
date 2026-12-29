@@ -27,6 +27,18 @@ typedef struct tailrtc_config_s {
     uint32_t min_bitrate_bps;
     uint16_t mtu;
     int tailscale_only; /* 0 = allow any peer (direct/loopback), 1 = Tailscale CGNAT/ULA only */
+    /* Experimental receive-only PCM hook. Disabled when callback is NULL or profile
+     * unsupported. A caller must explicitly authorize reception for this session
+     * and set the negotiated profile before create; a peer cannot enable it via
+     * DCEP. The callback runs on the I/O thread, with ephemeral interleaved
+     * signed-PCM samples (120 stereo frames). Copy before returning, do not block.
+     * This is a packet callback, not a virtual microphone/audio device implementation.
+     * Revoke this experimental permission by destroying the session.
+     */
+    uint32_t studio_pcm_rx_rate;
+    uint8_t studio_pcm_rx_bits;
+    void (*on_studio_pcm_packet)(void *user_data, uint32_t sequence, uint64_t frame_start,
+                                 const int32_t *samples, size_t sample_count);
 } tailrtc_config_t;
 
 typedef struct tailrtc_video_frame_s {

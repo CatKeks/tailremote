@@ -196,6 +196,7 @@ tailrtc_sctp_t *tailrtc_sctp_create(const tailrtc_sctp_config_t *cfg)
     atomic_init(&sctp->established_atomic, 0);
     atomic_init(&sctp->dc_open_atomic, 0);
     atomic_init(&sctp->dc_stream_id_atomic, 0);
+    sctp->studio_pcm_stream_id = UINT16_MAX;
 
     if (sctp_random_bytes((uint8_t *)&sctp->local_vtag, sizeof(sctp->local_vtag)) != 0 ||
         sctp_random_bytes((uint8_t *)&sctp->local_init_tsn, sizeof(sctp->local_init_tsn)) != 0 ||

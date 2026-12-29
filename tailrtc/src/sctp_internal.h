@@ -36,6 +36,8 @@
 /* DCEP message types (RFC 8832) */
 #define DCEP_TYPE_ACK  0x02u
 #define DCEP_TYPE_OPEN 0x03u
+#define DCEP_CHANNEL_PR_REXMIT_UNORDERED 0x81u
+#define SCTP_STUDIO_PCM_LABEL "studio-pcm-v2"
 
 #define SCTP_COOKIE_MAGIC                0x54524331u /* "TRC1" */
 #define SCTP_COOKIE_SIZE                 48u
@@ -135,6 +137,11 @@ struct tailrtc_sctp_s {
     _Atomic int dc_open_atomic;
     _Atomic uint16_t dc_stream_id_atomic;
     uint64_t bulk_streams;
+    /* I/O-thread-only classifications; a reserved PCM stream can never become
+     * the legacy input/default stream within this association. */
+    uint64_t opened_streams;
+    uint64_t studio_reserved_streams;
+    uint16_t studio_pcm_stream_id; /* UINT16_MAX until an opted-in OPEN is accepted */
 
     /* Outbound in-flight chunk ring (I/O-thread-only) */
     sctp_tx_chunk_t tx_chunks[SCTP_TX_WINDOW];

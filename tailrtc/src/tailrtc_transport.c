@@ -1,4 +1,5 @@
 #include "tailrtc_internal.h"
+#include "../../shared/pcm_audio_wire.h"
 
 #include <errno.h>
 #include <string.h>
@@ -228,6 +229,21 @@ void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
         return;
     }
     rtc->config.on_datachannel_message(rtc->config.user_data, data, len);
+}
+
+void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
+                                    const uint8_t *data, size_t len)
+{
+    (void)stream_id;
+    tailrtc_t *rtc = (tailrtc_t *)ctx;
+    if (!rtc || ppid != 53u || !rtc->config.on_studio_pcm_packet ||
+        atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) return;
+    tr_pcm_format expected = {rtc->config.studio_pcm_rx_rate, rtc->config.studio_pcm_rx_bits};
+    tr_pcm_position pos;
+    int32_t samples[TR_PCM_SAMPLES];
+    if (!tr_pcm_decode(data, len, expected, &pos, samples, TR_PCM_SAMPLES)) return;
+    rtc->config.on_studio_pcm_packet(rtc->config.user_data, pos.sequence, pos.frame_start,
+                                    samples, TR_PCM_SAMPLES);
 }
 
 static void fire_cb_void(tailrtc_t *rtc, void (*cb)(void *))

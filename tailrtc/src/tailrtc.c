@@ -1,4 +1,5 @@
 #include "tailrtc_internal.h"
+#include "../../shared/pcm_audio_wire.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -588,6 +589,9 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         scfg.send_cb = tailrtc_sctp_dtls_send_cb;
         scfg.on_dc_open = tailrtc_sctp_dc_open_cb;
         scfg.on_dc_message = tailrtc_sctp_dc_msg_cb;
+        tr_pcm_format studio_format = {rtc->config.studio_pcm_rx_rate, rtc->config.studio_pcm_rx_bits};
+        if (rtc->config.on_studio_pcm_packet && tr_pcm_format_valid(studio_format))
+            scfg.on_studio_pcm_message = tailrtc_sctp_studio_pcm_msg_cb;
         rtc->sctp = tailrtc_sctp_create(&scfg);
         if (!rtc->sctp) {
             return -4;

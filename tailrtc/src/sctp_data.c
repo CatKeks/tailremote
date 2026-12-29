@@ -1,4 +1,5 @@
 #include "sctp_internal.h"
+#include "../../shared/pcm_audio_wire.h"
 
 #include <string.h>
 
@@ -268,18 +269,51 @@ void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
     }
 }
 
+static int sctp_is_studio_reserved(const tailrtc_sctp_t *sctp, uint16_t stream_id)
+{
+    return stream_id < SCTP_MAX_STREAMS &&
+           (sctp->studio_reserved_streams & (UINT64_C(1) << stream_id)) != 0;
+}
+
 static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                                   uint16_t stream_id,
                                   uint32_t ppid,
                                   const uint8_t *data,
                                   size_t len,
+                                  uint8_t message_flags,
                                   uint64_t now_ms)
 {
+    if (stream_id >= SCTP_MAX_STREAMS) return;
+    const uint64_t stream_bit = UINT64_C(1) << stream_id;
     if (ppid == SCTP_PPID_DCEP) {
         if (len >= 12u && data[0] == DCEP_TYPE_OPEN) {
             uint16_t label_len = sctp_rd_be16(data + 8u);
             uint16_t proto_len = sctp_rd_be16(data + 10u);
-            if (12u + (size_t)label_len + (size_t)proto_len <= len) {
+            if (12u + (size_t)label_len <= len) {
+                const size_t studio_label_len = sizeof(SCTP_STUDIO_PCM_LABEL) - 1u;
+                const int studio_family = label_len >= studio_label_len &&
+                    memcmp(data + 12u, SCTP_STUDIO_PCM_LABEL, studio_label_len) == 0;
+                if (studio_family) {
+                    /* Reserve this namespace even for disabled, malformed or
+                     * additional attempts. Never reclassify an existing legacy channel. */
+                    if (sctp->opened_streams & stream_bit) return;
+                    sctp->studio_reserved_streams |= stream_bit;
+                    sctp->bulk_streams |= stream_bit;
+                    if (!sctp->cfg.on_studio_pcm_message ||
+                        label_len != studio_label_len || proto_len != 0u ||
+                        len != 12u + studio_label_len ||
+                        data[1] != DCEP_CHANNEL_PR_REXMIT_UNORDERED ||
+                        sctp_rd_be32(data + 4u) != 0u ||
+                        (sctp->studio_pcm_stream_id != UINT16_MAX &&
+                         sctp->studio_pcm_stream_id != stream_id)) return;
+                    uint8_t ack = DCEP_TYPE_ACK;
+                    if (sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, now_ms) == 0)
+                        sctp->studio_pcm_stream_id = stream_id;
+                    return;
+                }
+                if (sctp_is_studio_reserved(sctp, stream_id) ||
+                    12u + (size_t)label_len + (size_t)proto_len > len) return;
+                sctp->opened_streams |= stream_bit;
                 char label[128];
                 size_t copy_n = label_len < (sizeof(label) - 1u) ? label_len : (sizeof(label) - 1u);
                 memcpy(label, data + 12u, copy_n);
@@ -308,6 +342,8 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                 }
             }
         } else if (len >= 1u && data[0] == DCEP_TYPE_ACK) {
+            if (sctp_is_studio_reserved(sctp, stream_id)) return;
+            sctp->opened_streams |= stream_bit;
             if (!atomic_load_explicit(&sctp->dc_open_atomic, memory_order_acquire)) {
                 atomic_store_explicit(&sctp->dc_stream_id_atomic, stream_id, memory_order_release);
             }
@@ -315,6 +351,23 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
         }
         return;
     }
+
+    const int pcm_magic = len >= 4u && memcmp(data, "TRP2", 4u) == 0;
+    if (sctp_is_studio_reserved(sctp, stream_id)) {
+        /* Only unfragmented, unordered binary PCM on the single accepted
+         * stream enters the separate sink. Invalid traffic is never handed
+         * to the keyboard/mouse/control parser or the default send stream. */
+        if (sctp->studio_pcm_stream_id == stream_id && sctp->cfg.on_studio_pcm_message &&
+            ppid == SCTP_PPID_BINARY && pcm_magic &&
+            (message_flags & 7u) == (SCTP_DATA_FLAG_U | SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E) &&
+            (len == TR_PCM_HEADER + TR_PCM_SAMPLES * 2u || len == TR_PCM_MAX_PACKET)) {
+            sctp->cfg.on_studio_pcm_message(sctp->cfg.cb_ctx, stream_id, ppid, data, len);
+        }
+        return;
+    }
+    /* Unordered data can arrive before its DCEP OPEN. Never allow a Studio
+     * packet on the legacy path even if the stream is not yet classified. */
+    if (pcm_magic) return;
 
     if (ppid == SCTP_PPID_STRING || ppid == SCTP_PPID_BINARY) {
         if (sctp->cfg.on_dc_message) {
@@ -340,12 +393,22 @@ static void sctp_deliver_ordered_chunk(tailrtc_sctp_t *sctp,
     int is_b = (flags & SCTP_DATA_FLAG_B) != 0;
     int is_e = (flags & SCTP_DATA_FLAG_E) != 0;
 
+    if (stream_id >= SCTP_MAX_STREAMS) return;
+    /* A malformed PCM fragment must not interfere with the shared ordered
+     * legacy reassembly buffer. Advance the stream SSN for complete ordered
+     * messages so subsequent valid ordered DCEP does not stall. */
+    if (ppid != SCTP_PPID_DCEP && sctp_is_studio_reserved(sctp, stream_id) &&
+        !(is_u && is_b && is_e)) {
+        if (!is_u && is_b && is_e) sctp_advance_in_ssn(sctp, stream_id, stream_seq);
+        return;
+    }
+
     if (is_b && is_e) {
         /* Fast path: unfragmented single-chunk message */
         if (!is_u) {
             sctp_advance_in_ssn(sctp, stream_id, stream_seq);
         }
-        sctp_dispatch_message(sctp, stream_id, ppid, payload, payload_len, now_ms);
+        sctp_dispatch_message(sctp, stream_id, ppid, payload, payload_len, flags, now_ms);
         return;
     }
 
@@ -382,7 +445,7 @@ static void sctp_deliver_ordered_chunk(tailrtc_sctp_t *sctp,
         if (!is_u) {
             sctp_advance_in_ssn(sctp, sid, sseq);
         }
-        sctp_dispatch_message(sctp, sid, mppid, sctp->rx_msg_buf, total, now_ms);
+        sctp_dispatch_message(sctp, sid, mppid, sctp->rx_msg_buf, total, 0u, now_ms);
     }
 }
 
@@ -421,7 +484,7 @@ static void sctp_release_stream_ooo(tailrtc_sctp_t *sctp, uint16_t stream_id, ui
             (r.flags & 7u) == (SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E)) {
             sctp->in_ssn[stream_id]++;
             sctp->rx_buffered -= r.len;
-            sctp_dispatch_message(sctp, stream_id, r.ppid, sctp->rx_ooo + pos + sizeof(r), r.len, now_ms);
+            sctp_dispatch_message(sctp, stream_id, r.ppid, sctp->rx_ooo + pos + sizeof(r), r.len, r.flags, now_ms);
         } else {
             if (out != pos) memmove(sctp->rx_ooo + out, sctp->rx_ooo + pos, size);
             out += size;
