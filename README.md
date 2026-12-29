@@ -42,6 +42,28 @@
 
 <br />
 
+## Experimental Studio audio (Windows)
+
+This fork's Studio branch is an independent development experiment, not an official TailRemote release. For current verified development builds, see [Studio testing](docs/STUDIO-TESTING.md) and [the roadmap](docs/STUDIO-ROADMAP.md).
+
+**Recommended Cubase/DAW setup for the first studio version:** use open-source FlexASIO with a shared Windows audio endpoint. Ordinary desktop audio does not require FlexASIO.
+
+1. Download FlexASIO from its [official releases](https://github.com/dechamps/FlexASIO/releases), then install it yourself. [Project and source](https://github.com/dechamps/FlexASIO).
+2. In your DAW's audio system settings, select FlexASIO. Choose the **Windows WASAPI** backend and **shared**, not exclusive, mode in your FlexASIO configuration. See the [official configuration guide](https://github.com/dechamps/FlexASIO/blob/master/CONFIGURATION.md). Example minimal output settings in `%USERPROFILE%\FlexASIO.toml` (back up existing settings before editing; preserve your existing device/input configuration):
+
+   ```toml
+   backend = "Windows WASAPI"
+
+   [output]
+   wasapiExclusiveMode = false
+   ```
+
+3. Use your desired Windows playback device for DAW output. Start the experimental host and use the same Windows output endpoint for loopback capture. The current development host follows the default playback device; explicit endpoint selection is planned. Match DAW/device/stream sample rates where practical. Begin with a stable buffer; don't reduce it until local playback is clean. WASAPI Shared can resample or mix, so negotiated PCM transport alone does not guarantee bit-perfect DAW output.
+4. Confirm ordinary stereo playback is audible first, then select an experimental PCM profile in the viewer (44.1/48 kHz, 16/24-bit). Keep Opus as fallback. No additional virtual cable is required simply to monitor the shared DAW output.
+5. For separate reverse microphone routing, [VB-CABLE](https://vb-audio.com/Cable/) is an optional third-party donationware virtual endpoint (not an open-source dependency); install only if needed. A future native DAW Direct VST3 bridge is planned, not required for this first workflow.
+
+No drivers are bundled, silently installed, or automatically reconfigured by Studio Remote.
+
 ## Real-World Benchmark
 
 <div align="center">
