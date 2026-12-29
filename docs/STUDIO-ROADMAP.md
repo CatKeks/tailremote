@@ -91,3 +91,15 @@ Only label a feature working when its relevant native, end-to-end, and real-devi
 ### Future native secure datagram transport (research milestone; no current implementation)
 
 Once current WebRTC/SCTP sender stability and cross-platform native viewers are verified, evaluate a separate secure datagram media lane inspired by general low-latency remote-desktop principles, **not an implementation/copy of proprietary Parsec BUD**. Use authenticated encrypted peer handshake, direct NAT-traversed route with explicit relay fallback, media sequence/timestamps/sample-clock epochs, prioritized pacing/congestion budget that protects reliable input, bounded adaptive reorder/jitter handling, measured drift/clock and A/V sync, optional separately negotiated FEC/recovery and bounded loss concealment. Preserve strict PCM wire option, 44.1/48 kHz at 16/24-bit, and visible fallback/error/latency telemetry. Compare direct/relay, synthetic full-rate and physical Cubase/Mac Intel+ARM/Windows workloads with compatible negotiation; no new native protocol or drivers deployed at this stage.
+
+
+## Product goal: open-source remote studio
+
+Viktor's chosen direction is an open-source remote studio, inspired by Muse's collaborative workflow, Parsec's responsiveness and SonoBus's audio quality, **without mandatory subscription or cloud dependence**. Use these as product principles, not copied proprietary code/protocol/UI. Prefer direct secure connections and optional owner-controlled relay/rendezvous infrastructure.
+
+**Studio Room (later product phase):**
+- Host shares an explicitly selected DAW/application window or the full desktop; camera sharing is separately optional, visibly authorized and local-permission gated.
+- Separate high-quality stereo program audio and per-participant voice/talkback, individual mixer levels, mute/solo and monitoring/mix-minus; avoid accidental feedback or combining program sound with talkback.
+- Multiple authorized participants can listen/view simultaneously; a host-visible, explicitly granted/revoked control token or handoff decides who can operate the DAW. View/listen role alone grants no remote control.
+- Preserve cross-platform Mac Intel, Mac ARM and Windows host/viewer compatibility, private self-hostable connectivity, visible direct/relay and audio health diagnostics, no hidden capture or forced upstream updates.
+- Build order: **first** reliable WebRTC/SCTP program audio and clean PCM/Opus behavior, then independent native viewer and reverse voice, host/window selection, A/V sync and collaborative room. Camera, mixer, room UX and alternate secure datagram transport are subsequent stages; no product-scope expansion until single remote pair performs reliably.
