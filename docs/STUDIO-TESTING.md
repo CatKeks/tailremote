@@ -6,7 +6,7 @@
 
 - **Windows x64: verified CI artifact available.** The [successful Windows-only baseline run](https://github.com/CatKeks/tailremote/actions/runs/52502161044) on branch `studio-build-windows`, commit `36e6c0dea4f26141d6123775ced3e6a3eadaac55`, passed 22/22 native CTest and 36/36 HTTP contract tests, package verification and upload. [Download its unsigned ZIP artifact](https://github.com/CatKeks/tailremote/actions/runs/52502161044/artifacts/18135274266) (GitHub login may be required). It expires **2027-01-12 at 10:39:18 UTC**. Extract the outer ZIP, then the inner `TailRemote-2.0.0-windows-x64.zip`. This is the upstream Opus baseline, not the Studio PCM/microphone implementation.
 - **macOS Intel and ARM: no verified package yet.** The [original baseline run](https://github.com/CatKeks/tailremote/actions/runs/52489393004) did not produce native macOS artifacts. A supported CI build and physical Ventura host test are still required. Intel Macs can be browser viewers without any TailRemote host installation.
-- **Studio PCM feature branch** (`studio-pcm-win-mic`): portable/native transport and browser synthetic CI tests passed; native platform builds and physical endpoint testing are outstanding. Do not confuse those test results with the baseline ZIP.
+- **Windows x64 Studio PCM feature build: verified CI artifact available.** The [successful feature CI run](https://github.com/CatKeks/tailremote/actions/runs/52534748853) built the actual Windows x64 PCM + mic host and passed all four jobs: 24/24 native Windows CTest (two Studio tests have assertions enabled on Release MSVC), 38/38 production raw HTTP contract tests including two new Studio default-deny/endpoint-privacy tests, all three cumulative Linux web/native/synthetic transport jobs, 11/11 ZIP/setup extraction hash matches, and both Studio AudioWorklets present in the real portable package. [Download the unsigned feature artifact](https://github.com/CatKeks/tailremote/actions/runs/52534748853/artifacts/18149939674) (1,278,062 bytes, expires 2027-01-12 13:55:18 UTC, outer SHA-256 `49c64757149220ca658b48272f2de971c486aa13e05c846a2a2e074f3d65acd3`, source commit `7b34b4e854cda3159d8046ebb780a5da036aabdc`). No physical WASAPI capture, virtual cable, Cubase PCM, WAN playout/latency, or native Mac host/viewer has been verified; this is a development build only. Do not confuse it with the original Opus baseline ZIP.
 
 ## Find the correct build
 
@@ -16,7 +16,8 @@ Use the exact successful run and artifact link above for the current Windows bas
 |---|---|
 | Intel Mac (x86_64), macOS Ventura 13.7.x target | `studio-macos-x86_64-adhoc-<commit>` |
 | Apple Silicon Mac | `studio-macos-arm64-adhoc-<commit>` |
-| Windows 10/11 x64 | `studio-windows-x64-unsigned-<commit>` |
+| Windows 10/11 x64, Opus baseline | `studio-windows-x64-unsigned-<commit>` |
+| Windows 10/11 x64, PCM experiment | `studio-windows-pcm-x64-unsigned-<commit>` |
 
 Inspect `SOURCE-COMMIT.txt` and `SHA256SUMS.txt` within the outer downloaded artifact. On macOS run `shasum -a 256 -c SHA256SUMS.txt`. On Windows run `Get-FileHash -Algorithm SHA256 -LiteralPath <path-to-package>` and compare with the manifest. This checks the CI artifact content, not developer identity or notarization.
 
@@ -24,7 +25,7 @@ Do not install an artifact from an unsuccessful job or an unexpected commit. The
 
 ## Windows Studio PCM development artifact
 
-The dedicated build branch is [`studio-build-windows-pcm`](https://github.com/CatKeks/tailremote/tree/studio-build-windows-pcm), based on cumulative `studio-pcm-win-mic`. Its Windows CI builds and tests the actual x64 host, runs native profile/buffer tests, HTTP authorization regressions and package integrity checks; the three portable/synthetic browser/native jobs remain separate. Only select a completed, green run with artifact `studio-windows-pcm-x64-unsigned-<commit>`, full matching `SOURCE-COMMIT.txt`, and verified manifest. The filename of the inner portable ZIP may still say `TailRemote-2.0.0-windows-x64.zip` (upstream version), so use the outer artifact's commit and name to distinguish it from the Opus baseline.
+The dedicated build branch is [`studio-build-windows-pcm`](https://github.com/CatKeks/tailremote/tree/studio-build-windows-pcm), based on cumulative `studio-pcm-win-mic`. Its Windows CI builds and tests the actual x64 host, runs native profile/buffer tests, HTTP authorization regressions and package integrity checks; the three portable/synthetic browser/native jobs remain separate. The current exact successful run and artifact link are above. Only select a completed, green run with artifact `studio-windows-pcm-x64-unsigned-<commit>`, full matching `SOURCE-COMMIT.txt`, and verified manifest. The filename of the inner portable ZIP may still say `TailRemote-2.0.0-windows-x64.zip` (upstream version), so use the outer artifact's commit and name to distinguish it from the Opus baseline.
 
 These are two mutually exclusive, explicit development modes (not full-duplex production functionality):
 - **Program output**: Windows host opt-in `TAILREMOTE_STUDIO_PCM_OUT=1`; compatible authenticated HTTPS browser on Intel Mac/ARM/Windows with exact query `?studioPCM=44100-16`, `44100-24`, `48000-16`, or `48000-24`. Deliberate user gesture and authenticated start required; standard Opus default/fallback. See [output setup](STUDIO-PCM-WINDOWS-OUTPUT.md).
@@ -32,6 +33,29 @@ These are two mutually exclusive, explicit development modes (not full-duplex pr
 - **Limitations**: no simultaneous program PCM and reverse mic, no Mac host package, no native Mac/Windows viewer or synchronized audio/video room. CI verifies native compilation/synthetic data, not physical audio, Cubase, real microphone playback, WAN performance or device compatibility. Keep RustDesk/Parsec available and use headphones.
 
 The test host is unsigned. Use the extracted portable ZIP in an isolated folder, not the installer to replace an existing host. Do not select **Update Host** or install Remote Unlock/virtual hardware on this build. Do not disable system security. Keep the existing baseline available and do not assume two hosts can bind the same port together.
+
+### First controlled test: Windows program PCM output to the Mac browser
+
+This is **not** mic testing. No driver, installer, admin helper or default audio device change is needed.
+
+1. Download the outer feature artifact ZIP, unpack it into a new test directory, and check its `SOURCE-COMMIT.txt` against the exact successful run above. Compare the inner portable ZIP's `Get-FileHash -Algorithm SHA256` output against `SHA256SUMS.txt`. Extract that ZIP into a separate directory; open the nested `TailRemote` folder containing `TailRemote.exe` and `Web`. Keep the old working baseline directory untouched.
+2. Keep RustDesk or Parsec connected as the fallback. Close the old TailRemote browser tab, and exit only old TailRemote from its Windows tray icon. Do not stop Tailscale, disconnect the network, approve Remote Unlock, run the setup EXE, or accept an upstream Update Host prompt.
+3. Open an ordinary non-admin PowerShell window in the new portable folder. Confirm `Test-Path .\TailRemote.exe` is true, then:
+
+```powershell
+Remove-Item Env:TAILREMOTE_STUDIO_MIC_IN,Env:TAILREMOTE_STUDIO_MIC_RENDER_ID,Env:TAILREMOTE_STUDIO_MIC_RENDER_NAME -ErrorAction SilentlyContinue
+$env:TAILREMOTE_STUDIO_PCM_OUT = '1'
+Start-Process -FilePath '.\TailRemote.exe' -WorkingDirectory (Get-Location).Path
+```
+
+This opt-in belongs to the new process only. An already running host will not inherit it. In this experiment the output source is the default Windows WASAPI shared render endpoint; preserve the existing working FlexASIO Shared setup.
+
+4. In Chrome on the Mac, open the exact authenticated HTTPS TailRemote address shown on Windows with `?studioPCM=48000-24` appended (use `&studioPCM=48000-24` if the URL already has a query). If unsupported, try `?studioPCM=48000-16` in a fresh session. Other supported output profiles are `44100-16` and `44100-24`. Never add a mic query.
+5. Turn on the existing **Sound** control if muted, wait for the remote desktop picture, and deliberately click the remote desktop. Play ordinary Windows audio first, then Cubase. An SDP offer or merely opening the page does not authorize PCM capture. Opus stays default/fallback.
+6. Verify activation rather than assuming high-quality sound means PCM: the same private HTTPS host's `/api/status` has `studioPCMVersion: 2` when the host opt-in is active. The viewer has no dedicated PCM-active badge in this build. In Chrome DevTools Network (open before refresh), filter `studio` and look for the authenticated `POST /api/sessions/.../studio` with request `{"start":true}`, HTTP 200 response `{"active":true}`. Chrome `chrome://webrtc-internals` opened before connecting can additionally show `studio-pcm-v2` DataChannel with increasing received messages during playback. These show negotiation/host start and delivery, not proof of bit-perfect hardware output or audible latency. Do not publish complete diagnostics or private address/session IDs. Record actual sound, stutter, sync and direct/relay separately. A failure/start timeout may revert to Opus; reconnect to retest.
+7. For rollback, close the viewer tab and exit only the new TailRemote from Windows tray. In that PowerShell window run `Remove-Item Env:TAILREMOTE_STUDIO_PCM_OUT -ErrorAction SilentlyContinue`. Start the existing baseline from its original directory and use the normal HTTPS viewer URL without Studio parameters.
+
+Reverse mic is a separate later controlled test; the output profile must not be used simultaneously. The exact existing virtual cable, selected capture endpoint and browser permission are required; see the mic-specific guide.
 
 ## Controlled baseline test
 
