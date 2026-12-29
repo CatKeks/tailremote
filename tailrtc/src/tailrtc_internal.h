@@ -441,6 +441,9 @@ typedef struct tailrtc_sctp_config_s {
     tailrtc_sctp_dc_msg_cb_t on_dc_message;
     /* Optional sink for isolated, reserved Studio PCM DataChannel only. */
     tailrtc_sctp_dc_msg_cb_t on_studio_pcm_message;
+    int studio_pcm_tx_enabled; /* explicit internal test opt-in; production remains disabled */
+    uint32_t studio_pcm_tx_rate;
+    uint8_t studio_pcm_tx_bits;
 } tailrtc_sctp_config_t;
 
 uint32_t tailrtc_crc32c(const uint8_t *data, size_t len);
@@ -455,6 +458,11 @@ uint64_t tailrtc_sctp_next_timeout_ms(const tailrtc_sctp_t *sctp, uint64_t now_m
 /* Thread-safe enqueue for user DataChannel messages (drains on I/O thread). */
 int tailrtc_sctp_enqueue_text(tailrtc_sctp_t *sctp, const char *utf8, size_t len);
 int tailrtc_sctp_enqueue_binary(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len);
+
+/* I/O-thread-only best-effort PCM, never queues unsent media in SCTP.
+ * 0 accepted by DTLS, -1 invalid/disabled, -2 dropped for backpressure.
+ * No production session owner enables this while TX is experimental. */
+int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, uint64_t now_ms);
 
 /* Direct I/O-thread send of a message on a specific stream/PPID (used for DCEP & tests). */
 int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,

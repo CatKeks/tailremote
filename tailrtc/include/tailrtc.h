@@ -39,6 +39,12 @@ typedef struct tailrtc_config_s {
     uint8_t studio_pcm_rx_bits;
     void (*on_studio_pcm_packet)(void *user_data, uint32_t sequence, uint64_t frame_start,
                                  const int32_t *samples, size_t sample_count);
+    /* Experimental test-stage TX permission/profile. No capture or production
+     * send API uses this yet. An explicitly authorized session and negotiated
+     * profile are required; unset/invalid leaves native TX disabled. */
+    int studio_pcm_tx_enabled;
+    uint32_t studio_pcm_tx_rate;
+    uint8_t studio_pcm_tx_bits;
 } tailrtc_config_t;
 
 typedef struct tailrtc_video_frame_s {

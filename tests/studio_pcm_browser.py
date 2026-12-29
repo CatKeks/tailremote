@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Synthetic Chromium-to-native Studio PCM receive gate. No media permission.
+"""Synthetic Chromium/native Studio PCM duplex transport. No media permission.
 
 Serves only test modules over ephemeral loopback HTTP. For each profile the
 native test executable answers SDP; actual Chrome uses ICE + DTLS + SCTP.
-This does NOT exercise the production viewer, physical audio or native TX.
+This exercises test-only native TX echo; no production viewer or physical audio.
 """
 from __future__ import annotations
 
@@ -139,9 +139,11 @@ JS = r"""
     const messages = [];
     input.addEventListener('message', e => messages.push(e.data));
     const profile = {rate, bits};
+    const echoed = [];
     const caps = {pcmVersion: PCM_VERSION, enabled: true, formats: [profile]};
     adapter = openStudioPCMChannel(pc, {
-      local: caps, remote: caps, preferred: profile, authorized: true
+      local: caps, remote: caps, preferred: profile, authorized: true,
+      onPacket: p => echoed.push(p)
     });
     check(adapter !== null, 'test negotiation rejected');
     // Chromium can report readyState=open optimistically, before DCEP ACK.
@@ -173,6 +175,7 @@ JS = r"""
       await sleep(100); // allow local DCEP exchange; state alone is not authorization
       check(adapter.send(packet(0)), 'synthetic first send unexpectedly blocked');
       await wait(() => messages.includes('studio-first-ok'), 'native callback acknowledgement');
+      await wait(() => echoed.length >= 1, 'native PCM echo on dedicated channel');
       adapter.channel.send('not input');
       adapter.channel.send(encodePCM(packet(0)).slice(0, -1));
       adapter.channel.send(encodePCM(packet(0, {rate:rate === 44100 ? 48000 : 44100, bits})));
@@ -201,10 +204,21 @@ JS = r"""
         await sleep(40);
       }
     }
+    if (enabled) {
+      await wait(() => echoed.length >= 3, 'all native PCM echoes');
+      check(echoed.length === 3, 'unexpected native echoes');
+      for (const idx of [0, 1, 2]) {
+        const expected = packet(idx);
+        const found = echoed.find(p => p.sequence === expected.sequence);
+        check(found && found.frameStart === expected.frameStart &&
+          found.format.rate === rate && found.format.bits === bits &&
+          found.samples.every((v, i) => v === expected.samples[i]), 'native echo content mismatch ' + idx);
+      }
+    } else check(echoed.length === 0, 'disabled native TX echoed PCM');
     input.send('control-done');
     await wait(() => messages.includes('done-ack'), 'legacy final native reply');
     check(messages.length === (enabled ? 3 : 2), 'unexpected legacy messages: ' + messages);
-    return {rate, bits, enabled, messages, extraSent, disabledSent, state:pc.connectionState};
+    return {rate, bits, enabled, messages, extraSent, disabledSent, echoes:echoed.length, state:pc.connectionState};
   } finally {
     if (adapter) adapter.close();
     pc.close();
@@ -249,7 +263,7 @@ def main() -> int:
                     config = json.dumps({"rate":rate, "bits":bits, "enabled":enabled})
                     result = cdp.evaluate(f"({JS})({config})", sid, timeout=35.0)
                     server.finish_fixture()
-                    print("Browser native receive gate:", result)
+                    print("Browser/native duplex transport:", result)
             finally:
                 if cdp:
                     try:
@@ -271,7 +285,7 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-    print(f"Studio browser/native synthetic receive gate: PASS ({len(scenarios)} sessions)")
+    print(f"Studio browser/native synthetic duplex transport: PASS ({len(scenarios)} sessions)")
     return 0
 
 

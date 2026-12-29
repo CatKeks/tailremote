@@ -592,6 +592,12 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         tr_pcm_format studio_format = {rtc->config.studio_pcm_rx_rate, rtc->config.studio_pcm_rx_bits};
         if (rtc->config.on_studio_pcm_packet && tr_pcm_format_valid(studio_format))
             scfg.on_studio_pcm_message = tailrtc_sctp_studio_pcm_msg_cb;
+        tr_pcm_format studio_tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
+        if (rtc->config.studio_pcm_tx_enabled && tr_pcm_format_valid(studio_tx_format)) {
+            scfg.studio_pcm_tx_enabled = 1;
+            scfg.studio_pcm_tx_rate = studio_tx_format.rate;
+            scfg.studio_pcm_tx_bits = studio_tx_format.bits;
+        }
         rtc->sctp = tailrtc_sctp_create(&scfg);
         if (!rtc->sctp) {
             return -4;

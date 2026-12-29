@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate]
+    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -37,7 +37,7 @@ jobs:
           python3 tests/web_smoke.py
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-rx-gate'
+    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -54,7 +54,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: ctest --test-dir "$RUNNER_TEMP/studio-tailrtc" --output-on-failure --timeout 240
 
-      - name: Actual Chromium to native Studio PCM synthetic receive gate
+      - name: Actual Chromium/native Studio PCM synthetic duplex transport
         env:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1

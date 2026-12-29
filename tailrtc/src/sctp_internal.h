@@ -40,6 +40,7 @@
 #define SCTP_STUDIO_PCM_LABEL "studio-pcm-v2"
 
 #define SCTP_COOKIE_MAGIC                0x54524331u /* "TRC1" */
+#define SCTP_COOKIE_MAGIC_PR             0x54524332u /* "TRC2": peer advertised Forward-TSN */
 #define SCTP_COOKIE_SIZE                 48u
 #define SCTP_PARAM_STATE_COOKIE          0x0007u
 #define SCTP_PARAM_FORWARD_TSN_SUPPORTED 0xC000u
@@ -53,6 +54,8 @@
 #define SCTP_TX_MSG_BUF_CAP    524288u /* 512 KiB zero-alloc message queue */
 #define SCTP_MAX_STREAMS       64u
 #define SCTP_DEFAULT_RWND      262144u
+#define SCTP_STUDIO_MAX_INFLIGHT 64u
+#define SCTP_STUDIO_CONTROL_RESERVE (2u * SCTP_MAX_CHUNK_PAYLOAD)
 
 typedef enum {
     SCTP_STATE_CLOSED = 0,
@@ -72,6 +75,8 @@ typedef struct sctp_tx_chunk_s {
     uint8_t sent;
     uint8_t sacked;
     uint8_t miss_indications;
+    uint8_t pr_studio;
+    uint8_t abandoned;
     uint64_t send_ms;
     uint8_t data[SCTP_MAX_CHUNK_PAYLOAD];
 } sctp_tx_chunk_t;
@@ -103,11 +108,16 @@ struct tailrtc_sctp_s {
     uint32_t next_tsn;
     uint32_t peer_cum_tsn;
     int has_peer_tsn;
+    int peer_pr_sctp;
 
     uint32_t peer_a_rwnd;
     uint32_t cwnd;
     uint32_t ssthresh;
     uint32_t flight_bytes;
+    uint16_t studio_inflight;
+    uint8_t forward_pending;
+    uint32_t forward_tsn;
+    uint64_t forward_due_ms;
 
     uint8_t cookie_secret[32];
     uint8_t peer_cookie[512];
@@ -221,6 +231,8 @@ void sctp_send_sack(tailrtc_sctp_t *sctp);
 void sctp_request_sack(tailrtc_sctp_t *sctp);
 int sctp_send_data_chunk(tailrtc_sctp_t *sctp, const sctp_tx_chunk_t *c);
 void sctp_flush_tx(tailrtc_sctp_t *sctp, uint64_t now_ms);
+void sctp_abandon_studio(tailrtc_sctp_t *sctp, sctp_tx_chunk_t *c);
+void sctp_maybe_forward_studio(tailrtc_sctp_t *sctp, uint64_t now_ms);
 int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
                         uint16_t stream_id,
                         uint32_t ppid,

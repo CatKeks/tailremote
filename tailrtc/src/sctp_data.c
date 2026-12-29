@@ -159,9 +159,99 @@ static sctp_tx_chunk_t *sctp_alloc_tx_chunk(tailrtc_sctp_t *sctp,
     c->sent = 0u;
     c->sacked = 0u;
     c->miss_indications = 0u;
+    c->pr_studio = 0u;
+    c->abandoned = 0u;
     c->send_ms = 0u;
     sctp->tx_head++;
     return c;
+}
+
+void sctp_abandon_studio(tailrtc_sctp_t *sctp, sctp_tx_chunk_t *c)
+{
+    if (!c->pr_studio || c->sacked || c->abandoned) return;
+    c->abandoned = 1u;
+    sctp->flight_bytes = sctp->flight_bytes >= c->len ? sctp->flight_bytes - c->len : 0u;
+}
+
+/* Only advance across a contiguous prefix of abandoned *unordered Studio*
+ * TSNs. Never skip a reliable chunk, including a gap-acked reliable chunk.
+ * The receiver must cumulatively acknowledge that prefix before we reuse
+ * its slots. Retry the skip, not the stale audio. */
+void sctp_maybe_forward_studio(tailrtc_sctp_t *sctp, uint64_t now_ms)
+{
+    if (!sctp->peer_pr_sctp || sctp->state != SCTP_STATE_ESTABLISHED) return;
+    int have = 0;
+    uint32_t forward = 0u;
+    for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
+        const sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
+        if (!c->pr_studio || !c->abandoned) break;
+        have = 1;
+        forward = c->tsn;
+    }
+    if (!have) {
+        sctp->forward_pending = 0u;
+        return;
+    }
+    if (sctp->forward_pending && sctp->forward_tsn == forward && now_ms < sctp->forward_due_ms)
+        return;
+    uint8_t chunk[8] = {SCTP_CHUNK_FORWARD_TSN, 0u, 0u, 8u};
+    sctp_wr_be32(chunk + 4u, forward);
+    int rc = sctp_send_raw_packet(sctp, sctp->peer_vtag, chunk, sizeof(chunk));
+    sctp->forward_pending = 1u;
+    sctp->forward_tsn = forward;
+    sctp->forward_due_ms = now_ms + (rc > 0 ? sctp->rto_ms : 20u);
+}
+
+static int sctp_studio_tx_allowed(const tailrtc_sctp_t *sctp)
+{
+    tr_pcm_format format = {sctp->cfg.studio_pcm_tx_rate, sctp->cfg.studio_pcm_tx_bits};
+    return sctp->cfg.studio_pcm_tx_enabled && sctp->peer_pr_sctp && tr_pcm_format_valid(format);
+}
+
+/* This test-stage primitive is called only on the I/O thread. It does not
+ * populate the reliable control queue and does not assign a TSN unless a
+ * single datagram can be admitted immediately. DTLS may retain its existing
+ * single pending record during WANT_WRITE, but SCTP retains no unsent media. */
+int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, uint64_t now_ms)
+{
+    if (!sctp || !data || !sctp_studio_tx_allowed(sctp) ||
+        sctp->state != SCTP_STATE_ESTABLISHED ||
+        sctp->studio_pcm_stream_id == UINT16_MAX) return -1;
+    tr_pcm_format expected = {sctp->cfg.studio_pcm_tx_rate, sctp->cfg.studio_pcm_tx_bits};
+    tr_pcm_position pos;
+    int32_t samples[TR_PCM_SAMPLES];
+    if (!tr_pcm_decode(data, len, expected, &pos, samples, TR_PCM_SAMPLES)) return -1;
+    sctp_drain_user_queue(sctp, now_ms);
+    sctp_flush_tx(sctp, now_ms);
+    uint32_t limit = sctp->cwnd < sctp->peer_a_rwnd ? sctp->cwnd : sctp->peer_a_rwnd;
+    if (sctp->tx_head != sctp->tx_next_send ||
+        sctp->tx_head - sctp->tx_tail >= SCTP_TX_WINDOW - SCTP_STUDIO_MAX_INFLIGHT ||
+        sctp->studio_inflight >= SCTP_STUDIO_MAX_INFLIGHT ||
+        limit < SCTP_STUDIO_CONTROL_RESERVE ||
+        len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) return -2;
+    tailrtc_mutex_lock(&sctp->tx_msg_lock);
+    int pending = sctp->tx_msg_head != sctp->tx_msg_tail;
+    tailrtc_mutex_unlock(&sctp->tx_msg_lock);
+    if (pending) return -2;
+    sctp_tx_chunk_t *c = sctp_alloc_tx_chunk(sctp, sctp->studio_pcm_stream_id, 0u, SCTP_PPID_BINARY,
+                                           (uint16_t)len, SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E | SCTP_DATA_FLAG_U);
+    c->pr_studio = 1u;
+    memcpy(c->data, data, len);
+    if (sctp_send_data_chunk(sctp, c) <= 0) {
+        sctp->tx_head--;
+        sctp->next_tsn--;
+        return -2;
+    }
+    c->sent = 1u;
+    c->send_ms = now_ms;
+    sctp->flight_bytes += c->len;
+    sctp->studio_inflight++;
+    sctp->tx_next_send++;
+    if (!sctp->t3_active) {
+        sctp->t3_active = 1;
+        sctp->t3_expire_ms = now_ms + sctp->rto_ms;
+    }
+    return 0;
 }
 
 int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
@@ -299,7 +389,8 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                     if (sctp->opened_streams & stream_bit) return;
                     sctp->studio_reserved_streams |= stream_bit;
                     sctp->bulk_streams |= stream_bit;
-                    if (!sctp->cfg.on_studio_pcm_message ||
+                    if ((!sctp->cfg.on_studio_pcm_message &&
+                         !sctp_studio_tx_allowed(sctp)) ||
                         label_len != studio_label_len || proto_len != 0u ||
                         len != 12u + studio_label_len ||
                         data[1] != DCEP_CHANNEL_PR_REXMIT_UNORDERED ||
@@ -682,7 +773,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         if (!sctp_tsn_le(c->tsn, cum_tsn)) {
             break;
         }
-        if (c->sent && !c->sacked) {
+        if (c->sent && !c->sacked && !c->abandoned) {
             if (sctp->flight_bytes >= c->len) {
                 sctp->flight_bytes -= c->len;
             } else {
@@ -690,6 +781,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
             }
             newly_acked_bytes += c->len;
         }
+        if (c->pr_studio) sctp->studio_inflight--;
         sctp->tx_tail++;
         cum_advanced = 1;
     }
@@ -718,7 +810,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         }
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
-            if (sctp_tsn_le(lo, c->tsn) && sctp_tsn_le(c->tsn, hi)) {
+            if (!c->abandoned && sctp_tsn_le(lo, c->tsn) && sctp_tsn_le(c->tsn, hi)) {
                 if (c->sacked == 0u) {
                     if (sctp->flight_bytes >= c->len) {
                         sctp->flight_bytes -= c->len;
@@ -747,16 +839,22 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }
 
+    int studio_fast_loss = 0;
     if (num_gaps > 0) {
         int fast_rtx_budget = 8;
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send && fast_rtx_budget > 0; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
-            if (!c->sacked && sctp_tsn_lt(c->tsn, highest_gap_tsn)) {
+            if (!c->abandoned && !c->sacked && sctp_tsn_lt(c->tsn, highest_gap_tsn)) {
                 c->miss_indications++;
                 if (c->miss_indications == 3u) {
-                    (void)sctp_send_data_chunk(sctp, c);
-                    c->send_ms = now_ms;
-                    fast_rtx_budget--;
+                    if (c->pr_studio) {
+                        sctp_abandon_studio(sctp, c);
+                        studio_fast_loss = 1;
+                    } else {
+                        (void)sctp_send_data_chunk(sctp, c);
+                        c->send_ms = now_ms;
+                        fast_rtx_budget--;
+                    }
                 }
             }
         }
@@ -774,6 +872,12 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         }
     }
 
+    if (studio_fast_loss) {
+        sctp->ssthresh = sctp->cwnd / 2u;
+        if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
+        sctp->cwnd = sctp->ssthresh;
+    }
+
     if (sctp->tx_tail == sctp->tx_next_send) {
         sctp->t3_active = 0;
         sctp->rto_ms = 200ULL;
@@ -783,6 +887,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }
 
+    sctp_maybe_forward_studio(sctp, now_ms);
     sctp_drain_user_queue(sctp, now_ms);
     sctp_flush_tx(sctp, now_ms);
 }

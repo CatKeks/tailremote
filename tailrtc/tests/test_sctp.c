@@ -6,6 +6,7 @@ void test_sctp_input_loss_reorder_soak(void);
 void test_sctp_bidirectional_loss_recovery(void);
 void test_abort_vtag_validation(void);
 void test_studio_pcm_receive_isolation(void);
+void test_studio_pcm_transmit_policy(void);
 void test_pr_sctp_and_dual_channel(void);
 void test_pr_sctp_ooo_and_forward_tsn_edge_cases(void);
 
@@ -674,6 +675,7 @@ int main(void)
     test_pr_sctp_and_dual_channel();
     test_pr_sctp_ooo_and_forward_tsn_edge_cases();
     test_studio_pcm_receive_isolation();
+    test_studio_pcm_transmit_policy();
 
     printf("test_sctp: PASS\n");
     return 0;

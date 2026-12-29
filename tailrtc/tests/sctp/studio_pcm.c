@@ -1,4 +1,5 @@
 #include "support.h"
+#include "../../src/sctp_internal.h"
 #include "../../../shared/pcm_audio_wire.h"
 
 typedef struct {
@@ -85,6 +86,7 @@ static void exercise_studio_peer(int enabled)
     uint8_t media[TR_PCM_MAX_PACKET];
     size_t media_len = tr_pcm_encode(media, sizeof(media), format, pos, samples, TR_PCM_SAMPLES);
     CHECK(media_len == sizeof(media));
+    CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, media, media_len, now) == -1);
 
     /* An unreliable frame may reach the peer before OPEN. No legacy callback. */
     feed_studio_data(&ep, vtag, tsn++, 4u, 0u, 53u, 7u, media, media_len, now);
@@ -217,4 +219,212 @@ void test_studio_pcm_receive_isolation(void)
     exercise_studio_peer(0);
     exercise_studio_peer(1);
     test_session_receive_gate();
+}
+
+/* Native outgoing PCM primitive: no retransmit, conservative FORWARD-TSN,
+ * valid-cookie capability negotiation, bounded admission and control reserve. */
+static void make_studio_tx_peer(sctp_ep_t *ep, int enabled)
+{
+    ep->wire = (wire_queue_t *)calloc(1, sizeof(*ep->wire));
+    ep->ctx = (endpoint_ctx_t *)calloc(1, sizeof(*ep->ctx));
+    CHECK(ep->wire && ep->ctx);
+    ep->ctx->tx_wire = ep->wire;
+    tailrtc_sctp_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.cb_ctx = ep->ctx;
+    cfg.send_cb = wire_send_cb;
+    cfg.on_dc_open = on_dc_open_cb;
+    cfg.on_dc_message = on_dc_msg_cb;
+    cfg.studio_pcm_tx_enabled = enabled;
+    cfg.studio_pcm_tx_rate = 48000u;
+    cfg.studio_pcm_tx_bits = 24u;
+    ep->sctp = tailrtc_sctp_create(&cfg);
+    CHECK(ep->sctp);
+}
+
+static void tx_handshake(sctp_ep_t *ep, int pr, uint32_t initial_tsn, uint64_t now,
+                         uint32_t *vtag, uint32_t *sender_tsn)
+{
+    uint8_t init[24] = {1u};
+    size_t sz = pr ? 24u : 20u;
+    put_be16(init + 2u, (uint16_t)sz);
+    put_be32(init + 4u, 0x12345678u);
+    put_be32(init + 8u, 262144u);
+    put_be16(init + 12u, 64u);
+    put_be16(init + 14u, 64u);
+    put_be32(init + 16u, initial_tsn);
+    put_be16(init + 20u, 0xc000u);
+    put_be16(init + 22u, 4u);
+    uint8_t pkt[256];
+    size_t plen = build_raw_sctp_pkt(pkt, sizeof(pkt), 0u, init, sz);
+    CHECK(tailrtc_sctp_feed_packet(ep->sctp, pkt, plen, now) == 0);
+    CHECK(ep->wire->head - ep->wire->tail == 1u);
+    pkt_slot_t *ack = &ep->wire->pkts[ep->wire->tail++ % WIRE_CAP];
+    CHECK(ack->data[12] == 2u && ack->len >= 12u + 24u + 48u);
+    *vtag = get_be32(ack->data + 16u);
+    *sender_tsn = get_be32(ack->data + 28u);
+    CHECK(get_be32(ack->data + 36u) == (pr ? SCTP_COOKIE_MAGIC_PR : SCTP_COOKIE_MAGIC));
+    uint8_t ce[52] = {10u};
+    put_be16(ce + 2u, sizeof(ce));
+    memcpy(ce + 4u, ack->data + 36u, 48u);
+    plen = build_raw_sctp_pkt(pkt, sizeof(pkt), *vtag, ce, sizeof(ce));
+    CHECK(tailrtc_sctp_feed_packet(ep->sctp, pkt, plen, now + 5u) == 0);
+    CHECK(tailrtc_sctp_is_established(ep->sctp) == 1);
+    CHECK(ep->sctp->peer_pr_sctp == pr);
+    ep->wire->tail = ep->wire->head;
+}
+
+static void tx_sack(sctp_ep_t *ep, uint32_t vtag, uint32_t cum, uint32_t rwnd,
+                    uint16_t gap, uint64_t now)
+{
+    uint8_t chunk[20] = {3u};
+    size_t size = gap ? 20u : 16u;
+    put_be16(chunk + 2u, (uint16_t)size);
+    put_be32(chunk + 4u, cum);
+    put_be32(chunk + 8u, rwnd);
+    if (gap) {
+        put_be16(chunk + 12u, 1u);
+        put_be16(chunk + 16u, gap);
+        put_be16(chunk + 18u, gap);
+    }
+    uint8_t pkt[256];
+    size_t plen = build_raw_sctp_pkt(pkt, sizeof(pkt), vtag, chunk, size);
+    CHECK(tailrtc_sctp_feed_packet(ep->sctp, pkt, plen, now) == 0);
+}
+
+static uint32_t assert_tx_data(sctp_ep_t *ep, uint16_t sid, uint8_t flags,
+                               const uint8_t *data, size_t len)
+{
+    CHECK(ep->wire->tail < ep->wire->head);
+    pkt_slot_t *pkt = &ep->wire->pkts[ep->wire->tail++ % WIRE_CAP];
+    const uint8_t *ch = pkt->data + 12u;
+    CHECK(ch[0] == 0u && ch[1] == flags);
+    CHECK(get_be16(ch + 8u) == sid);
+    CHECK(get_be16(ch + 2u) == 16u + len);
+    CHECK(memcmp(ch + 16u, data, len) == 0);
+    if (sid == 4u) CHECK(get_be32(ch + 12u) == 53u);
+    return get_be32(ch + 4u);
+}
+
+/* While loss is outstanding only expected reliable input DATA or FORWARD-TSN
+ * may be emitted. No SCTP retransmission may contain the stale PCM payload. */
+static void assert_loss_wire(sctp_ep_t *ep, uint32_t control, uint32_t forward,
+                             int expect_control, int expect_forward)
+{
+    unsigned ctrls = 0u, forwards = 0u;
+    while (ep->wire->tail < ep->wire->head) {
+        const uint8_t *ch = ep->wire->pkts[ep->wire->tail++ % WIRE_CAP].data + 12u;
+        if (ch[0] == 0u) {
+            CHECK(get_be16(ch + 8u) == 0u && get_be32(ch + 4u) == control);
+            ctrls++;
+        } else if (ch[0] == 192u) {
+            CHECK(get_be16(ch + 2u) == 8u && get_be32(ch + 4u) == forward);
+            forwards++;
+        } else CHECK(ch[0] == 3u); /* delayed SACK */
+    }
+    CHECK((ctrls != 0u) == expect_control && (forwards != 0u) == expect_forward);
+}
+
+void test_studio_pcm_transmit_policy(void)
+{
+    uint8_t pcm[TR_PCM_MAX_PACKET], open[80];
+    int32_t samples[TR_PCM_SAMPLES] = {0};
+    const tr_pcm_format fmt = {48000u, 24u};
+    const tr_pcm_position pos = {41u, 4920u};
+    size_t pcm_len = tr_pcm_encode(pcm, sizeof(pcm), fmt, pos, samples, TR_PCM_SAMPLES);
+    CHECK(pcm_len == sizeof(pcm));
+    for (int pr = 0; pr <= 1; pr++) {
+        sctp_ep_t ep;
+        make_studio_tx_peer(&ep, 1);
+        /* Force sender TSN wrap within the reliable/PCM loss scenario. */
+        ep.sctp->local_init_tsn = UINT32_MAX - 2u;
+        ep.sctp->next_tsn = ep.sctp->local_init_tsn;
+        uint32_t vtag = 0u, sender_tsn = 0u, peer_tsn = 9000u;
+        uint64_t now = 20000u;
+        tx_handshake(&ep, pr, peer_tsn, now, &vtag, &sender_tsn);
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == -1);
+        size_t n = make_open(open, "studio-pcm-v2", 0x81u, 0u);
+        feed_studio_data(&ep, vtag, peer_tsn++, 4u, 0u, 50u, 3u, open, n, now);
+        CHECK(ep.ctx->dc_open_count == 0);
+        if (!pr) {
+            CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == -1);
+            CHECK(ep.sctp->studio_pcm_stream_id == UINT16_MAX);
+            sctp_ep_destroy(&ep);
+            continue;
+        }
+        CHECK(ep.sctp->studio_pcm_stream_id == 4u);
+        n = make_open(open, "input", 0u, 0u);
+        feed_studio_data(&ep, vtag, peer_tsn++, 0u, 0u, 50u, 3u, open, n, now);
+        CHECK(ep.ctx->dc_open_count == 1);
+        CHECK(ep.sctp->next_tsn == sender_tsn + 2u);
+        ep.wire->tail = ep.wire->head;
+        tx_sack(&ep, vtag, sender_tsn+1u, 262144u, 0u, ++now);
+
+        uint32_t first = ep.sctp->next_tsn;
+        CHECK(first == UINT32_MAX);
+        pcm[12] = 1u;
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == -1);
+        pcm[12] = 2u;
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == 0);
+        CHECK(assert_tx_data(&ep, 4u, 7u, pcm, pcm_len) == first);
+        CHECK(tailrtc_sctp_enqueue_text(ep.sctp, "hold", 4u) == 0);
+        tailrtc_sctp_tick(ep.sctp, now);
+        uint32_t ctrl = assert_tx_data(&ep, 0u, 3u, (const uint8_t *)"hold", 4u);
+        CHECK(ctrl == first+1u);
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == 0);
+        uint32_t last = assert_tx_data(&ep, 4u, 7u, pcm, pcm_len);
+        CHECK(last == ctrl+1u && ep.sctp->studio_inflight == 2u);
+
+        /* Drop both PCM and reliable control. The T3 retry must abandon PCM,
+         * retry control and advance FORWARD-TSN only through first PCM. */
+        now += 201u;
+        tailrtc_sctp_tick(ep.sctp, now);
+        assert_loss_wire(&ep, ctrl, first, 1, 1);
+        CHECK(ep.sctp->flight_bytes == 4u);
+        now += ep.sctp->rto_ms + 1u;
+        tailrtc_sctp_tick(ep.sctp, now);
+        assert_loss_wire(&ep, ctrl, first, 1, 1);
+        /* Acknowledge first skip, but not control: cannot skip last PCM. */
+        tx_sack(&ep, vtag, first, 262144u, 0u, ++now);
+        assert_loss_wire(&ep, ctrl, last, 0, 0);
+        CHECK(ep.sctp->studio_inflight == 1u);
+        tx_sack(&ep, vtag, ctrl, 262144u, 0u, ++now);
+        assert_loss_wire(&ep, ctrl, last, 0, 1);
+        tx_sack(&ep, vtag, last, 262144u, 0u, ++now);
+        CHECK(ep.sctp->studio_inflight == 0u && ep.sctp->flight_bytes == 0u);
+
+        /* Fast-loss detection follows the same no-retransmit rule. */
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == 0);
+        first = assert_tx_data(&ep, 4u, 7u, pcm, pcm_len);
+        CHECK(tailrtc_sctp_enqueue_text(ep.sctp, "fast", 4u) == 0);
+        tailrtc_sctp_tick(ep.sctp, now);
+        ctrl = assert_tx_data(&ep, 0u, 3u, (const uint8_t *)"fast", 4u);
+        for (int i = 0; i < 3; i++)
+            tx_sack(&ep, vtag, first-1u, 262144u, 2u, ++now);
+        assert_loss_wire(&ep, ctrl, first, 0, 1);
+        tx_sack(&ep, vtag, ctrl, 262144u, 0u, ++now);
+        CHECK(ep.sctp->studio_inflight == 0u && ep.sctp->flight_bytes == 0u);
+
+        /* Zero-window and transport WANT_WRITE drop before TSN allocation:
+         * reliable stream remains usable; no stale media queue is created. */
+        tx_sack(&ep, vtag, ctrl, 0u, 0u, ++now);
+        uint32_t next = ep.sctp->next_tsn;
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == -2);
+        CHECK(ep.sctp->next_tsn == next && ep.wire->head == ep.wire->tail);
+        tx_sack(&ep, vtag, ctrl, 262144u, 0u, ++now);
+        ep.wire->want_write_count = 1;
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == -2);
+        CHECK(ep.sctp->next_tsn == next && ep.sctp->tx_head == ep.sctp->tx_next_send);
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == 0);
+        CHECK(assert_tx_data(&ep, 4u, 7u, pcm, pcm_len) == next);
+        tx_sack(&ep, vtag, next, 262144u, 0u, ++now);
+        /* With no ACK the sender drops new PCM rather than growing ring/queue. */
+        unsigned count = 0;
+        while (tailrtc_sctp_try_send_studio_pcm(ep.sctp, pcm, pcm_len, now) == 0) count++;
+        CHECK(count > 0u && count <= SCTP_STUDIO_MAX_INFLIGHT);
+        CHECK(ep.sctp->studio_inflight == count && ep.sctp->tx_head == ep.sctp->tx_next_send);
+        CHECK(ep.wire->head - ep.wire->tail == count);
+        sctp_ep_destroy(&ep);
+    }
+    printf("Studio TX policy: PR negotiation, no PCM retransmits, safe FORWARD-TSN, control and backpressure, wrap: PASS\n");
 }

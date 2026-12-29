@@ -107,14 +107,28 @@ static void sctp_send_init(tailrtc_sctp_t *sctp, uint64_t now_ms)
     sctp->t1_expire_ms = now_ms + sctp->rto_ms;
 }
 
+static int sctp_has_forward_tsn_param(const uint8_t *body, size_t len)
+{
+    for (size_t off = 16u; off + 4u <= len;) {
+        uint16_t type = sctp_rd_be16(body + off), size = sctp_rd_be16(body + off + 2u);
+        if (size < 4u || (size_t)size > len - off) return 0;
+        if (type == SCTP_PARAM_FORWARD_TSN_SUPPORTED && size == 4u) return 1;
+        size_t step = ((size_t)size + 3u) & ~3u;
+        if (step > len - off) return 0;
+        off += step;
+    }
+    return 0;
+}
+
 static void sctp_send_init_ack(tailrtc_sctp_t *sctp,
                                uint32_t peer_vtag,
                                uint32_t peer_init_tsn,
                                uint32_t peer_rwnd,
+                               int peer_pr,
                                uint64_t now_ms)
 {
     uint8_t cookie[SCTP_COOKIE_SIZE];
-    sctp_wr_be32(cookie + 0, SCTP_COOKIE_MAGIC);
+    sctp_wr_be32(cookie + 0, peer_pr ? SCTP_COOKIE_MAGIC_PR : SCTP_COOKIE_MAGIC);
     sctp_wr_be32(cookie + 4, sctp->local_vtag);
     sctp_wr_be32(cookie + 8, peer_vtag);
     sctp_wr_be32(cookie + 12, sctp->local_init_tsn);
@@ -258,7 +272,8 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
             if (peer_vtag == 0u) {
                 return -4;
             }
-            sctp_send_init_ack(sctp, peer_vtag, peer_init_tsn, peer_rwnd, now_ms);
+            sctp_send_init_ack(sctp, peer_vtag, peer_init_tsn, peer_rwnd,
+                               sctp_has_forward_tsn_param(body, body_len), now_ms);
         } else if (ctype == SCTP_CHUNK_INIT_ACK) {
             if (rx_vtag != sctp->local_vtag || body_len < 16u) {
                 return -4;
@@ -293,6 +308,7 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
                 }
                 if (cookie_ptr && cookie_len > 0 && cookie_len <= sizeof(sctp->peer_cookie)) {
                     sctp->peer_vtag = peer_vtag;
+                    sctp->peer_pr_sctp = sctp_has_forward_tsn_param(body, body_len);
                     sctp->peer_a_rwnd = peer_rwnd > 0 ? peer_rwnd : SCTP_DEFAULT_RWND;
                     sctp->peer_cum_tsn = peer_init_tsn - 1u;
                     sctp->has_peer_tsn = 1;
@@ -309,7 +325,8 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
             if (rx_vtag != sctp->local_vtag || body_len != SCTP_COOKIE_SIZE) {
                 return -4;
             }
-            if (sctp_rd_be32(body + 0u) != SCTP_COOKIE_MAGIC ||
+            uint32_t magic = sctp_rd_be32(body + 0u);
+            if ((magic != SCTP_COOKIE_MAGIC && magic != SCTP_COOKIE_MAGIC_PR) ||
                 sctp_rd_be32(body + 4u) != sctp->local_vtag) {
                 return -4;
             }
@@ -331,6 +348,7 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
             }
             if (sctp->state != SCTP_STATE_ESTABLISHED) {
                 sctp->peer_vtag = sctp_rd_be32(body + 8u);
+                sctp->peer_pr_sctp = magic == SCTP_COOKIE_MAGIC_PR;
                 sctp->peer_cum_tsn = sctp_rd_be32(body + 16u) - 1u;
                 sctp->has_peer_tsn = 1;
                 uint32_t rwnd = sctp_rd_be32(body + 20u);
@@ -480,6 +498,10 @@ uint64_t tailrtc_sctp_next_timeout_ms(const tailrtc_sctp_t *sctp, uint64_t now_m
         uint64_t d = (sctp->t3_expire_ms > now_ms) ? (sctp->t3_expire_ms - now_ms) : 0ULL;
         if (d < best) best = d;
     }
+    if (sctp->state == SCTP_STATE_ESTABLISHED && sctp->forward_pending) {
+        uint64_t d = sctp->forward_due_ms > now_ms ? sctp->forward_due_ms - now_ms : 0ULL;
+        if (d < best) best = d;
+    }
     return best;
 }
 
@@ -521,9 +543,11 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
             sctp->cwnd = 4u * SCTP_MAX_CHUNK_PAYLOAD;
 
             int rtx_budget = 16;
-            for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send && rtx_budget > 0; idx++) {
+            for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
                 sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
-                if (!c->sacked) {
+                if (c->pr_studio) {
+                    sctp_abandon_studio(sctp, c);
+                } else if (!c->sacked && rtx_budget > 0) {
                     (void)sctp_send_data_chunk(sctp, c);
                     c->send_ms = now_ms;
                     c->miss_indications = 0u;
@@ -538,6 +562,7 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
         }
     }
 
+    sctp_maybe_forward_studio(sctp, now_ms);
     sctp_drain_user_queue(sctp, now_ms);
     sctp_flush_tx(sctp, now_ms);
 }
