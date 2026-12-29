@@ -12,7 +12,8 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
-import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, effectiveAudioProfile } from './studio-pcm-session.js';
+import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, effectiveAudioProfile, confirmStudioRetirement } from './studio-pcm-session.js';
+import { samePCMFormat } from './pcm-audio-wire.js';
 import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
@@ -45,6 +46,22 @@ export function initSession({
   const panel = $('panel');
   let current = null;
   let studioSuppressed = false;
+  let studioStopUnconfirmedId = null, pendingStudioIntent = null, lastStudioInterruption = null;
+  // Manual retry may follow an ambiguous stop. Wait for that exact old
+  // lane's cleanup, then confirm authenticated retirement before allowing
+  // another capture. A failed cleanup leaves ordinary Opus available.
+  async function confirmStudioRetryRetired() {
+    await current?.studio?.whenStopped?.();
+    if(!studioSuppressed)return true;
+    const id=studioStopUnconfirmedId;
+    if(!id)return false;
+    if(!await confirmStudioRetirement({id,request:api})||studioStopUnconfirmedId!==id)return false;
+    studioStopUnconfirmedId=null;studioSuppressed=false;
+    return true;
+  }
+  function cancelPendingStudioIntent() {
+    pendingStudioIntent?.cancel();pendingStudioIntent=null;
+  }
   let studioMicSuppressed = false;
   let lastIceState = 'none';
   let lastConnState = 'none';
@@ -184,6 +201,7 @@ export function initSession({
     }
   }
   function stopSession({ deleteRemote = true } = {}) {
+    cancelPendingStudioIntent();
     ov()?.clearSlowConnect();
     clearAutoReconnect(true);
     clearFirstFrameWatchdog(current, true);
@@ -201,7 +219,7 @@ export function initSession({
     $('sound').disabled = true;
   }
   const retireOnPageHide = () => {
-    ++version;
+    cancelPendingStudioIntent();++version;
     retire(current, { pageExit: true });
     current = null;
     resetRemoteCursor();
@@ -253,7 +271,8 @@ export function initSession({
   if (viewerHdr?.addEventListener) viewerHdr.addEventListener('change', onHdrChange);
   else viewerHdr?.addListener?.(onHdrChange);
 
-  async function connect(switchDirection = false) {
+  async function connect(switchDirection = false, {studioStartIntent=null}={}) {
+    cancelPendingStudioIntent();pendingStudioIntent=studioStartIntent;
     suppressAutoReconnect = false;
     clearAutoReconnect(false);
     const generation = ++version;
@@ -268,8 +287,9 @@ export function initSession({
     const host = getHost();
     const display = getDisplay();
     const prefs = getPrefs();
-    if (!host || !display || !prefs) return;
+    if (!host || !display || !prefs) {cancelPendingStudioIntent();return;}
     if (typeof window.RTCPeerConnection !== 'function') {
+      cancelPendingStudioIntent();
       suppressAutoReconnect = true;
       clearAutoReconnect(true);
       ov()?.showConnection(t('conn.noWebRTC'), true, {
@@ -390,6 +410,7 @@ export function initSession({
       session.setAudioIntent=(enabled)=>{
         if(current!==session)return;
         if(!enabled){
+          lastStudioInterruption=null;session.studioInterruption=null;
           syncAudioPolicy();void session.studio?.stop();
         } else {
           autoplayBlocked=false;syncAudioPolicy();
@@ -399,13 +420,26 @@ export function initSession({
         host, audio:prefs.audio, search:location.search, audioProfile:prefs.audioProfile, secureContext:globalThis.isSecureContext,
         suppressed:studioSuppressed,
       });
-      const studioProfile = session.studioPCMStatus.stage==='preparing' ? session.studioPCMStatus.requested : null;
+      const requestedStudio=session.studioPCMStatus.requested;
+      if(!prefs.audio||!samePCMFormat(lastStudioInterruption?.profile,requestedStudio))lastStudioInterruption=null;
+      session.studioInterruption=lastStudioInterruption;
+      const studioProfile = session.studioPCMStatus.stage==='preparing' ? requestedStudio : null;
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
-          bufferMode:prefs.studioBufferMode,isAudioWanted:wantsAudio,
-          onDiagnostic:status=>{ session.studioPCMStatus=status; },
-          onActive:()=>{
+          bufferMode:prefs.studioBufferMode,isAudioWanted:wantsAudio,startIntent:studioStartIntent,
+          onDiagnostic:status=>{
+            session.studioPCMStatus=status;
+            if(current!==session||session.retiring)return;
+            if(status.stage==='fallback'&&status.interrupted===true){
+              lastStudioInterruption={profile:status.requested,reason:status.reason};
+              session.studioInterruption=lastStudioInterruption;
+            }else if(status.stage==='stopped'&&status.reason==='stopped-by-viewer'){
+              lastStudioInterruption=null;session.studioInterruption=null;
+            }
+          },
+          onActive:active=>{
             if (current !== session || session.retiring) return;
+            if(active){lastStudioInterruption=null;session.studioInterruption=null;}
             syncAudioPolicy();
             refreshSound();
             if(video.srcObject===stream&&wantsAudio()&&!session.studio?.active)
@@ -416,14 +450,21 @@ export function initSession({
             if (stopFailed) {
               // Cannot confirm capture stop: retire this session and reconnect
               // without Studio rather than leaving the optional source running.
-              studioSuppressed = true;
+              studioSuppressed = true;studioStopUnconfirmedId=session.id;
               connect();
             }
           },
         });
         if (generation !== version) { prepared?.retire(); return; }
         session.studio = prepared;
-      }
+      }else studioStartIntent?.cancel();
+      const maybeStartAuthorizedPCM=()=>{
+        // Only this generation, exact acknowledged profile, connected peer,
+        // and the unconsumed pre-resumed user permit can start capture.
+        if(current!==session||generation!==version||session.retiring||!session.id||
+           pc.connectionState!=='connected'||!wantsAudio()||!session.studio?.hasPendingStart)return;
+        void session.studio.startAuthorized(session.id);
+      };
       const micProfile = studioMicSuppressed || effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})!=='opus' ? null : chooseStudioMic({
         host,search:location.search,secureContext:globalThis.isSecureContext,
       });
@@ -625,10 +666,12 @@ export function initSession({
         lastIceState = pc.iceConnectionState || lastIceState;
         if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
           ov()?.resetHud();
+          void session.studio?.connectionLost();
           if(session.studioMic?.active||session.studioMic?.starting)session.studioMic.stop();
         }
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
+          maybeStartAuthorizedPCM();
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
           ensureVideoPlaying();
           scheduleFirstFrameWatchdog();
@@ -734,6 +777,7 @@ export function initSession({
       }
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
+      maybeStartAuthorizedPCM();
       onSessionReady?.();
       $('sound').disabled = false;
       ensureVideoPlaying();
@@ -769,6 +813,11 @@ export function initSession({
           error: error.detail || error.message || String(error),
         });
       }
+    } finally {
+      // Unclaimed tickets close their silent context. Claimed contexts
+      // belong exclusively to their prepared session's retirement path.
+      studioStartIntent?.cancel();
+      if(pendingStudioIntent===studioStartIntent)pendingStudioIntent=null;
     }
   }
 
@@ -884,6 +933,7 @@ export function initSession({
     hdrChanged,
     onHdrChange,
     stopSession,
+    confirmStudioRetryRetired,
     connect,
     retireOnPageHide,
   };

@@ -61,3 +61,13 @@ Read-only eCapture enumeration does not activate or transmit local inputs.
 The optional reverse virtual mic render route remains separate and cannot
 target the selected program-render destination. No Windows default or device
 settings are changed; selection is process-local and resets on restart.
+
+
+### Explicit one-click retry
+
+After a capture interruption, requested PCM stays selected while actual
+ordinary Opus and the reason are shown. Retry makes a fresh authenticated
+offer with a one-use output-only browser gesture permit and waits for exact
+profile/connected lane before asking the host to capture, rather than needing
+a second click. No auto retry; owner gate, sound intent, previous stop
+confirmation, endpoint selection and v2/v3/mic isolation remain unchanged.

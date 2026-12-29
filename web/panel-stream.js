@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
-import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig, parseAudioProfile, audioProfileLabel } from './studio-pcm-session.js';
+import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig, parseAudioProfile, audioProfileLabel, studioActualAudio, studioReasonText } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -57,6 +57,7 @@ export function renderStreamPanel({
   save,
   setDataSaver,
   selectAudioProfile,
+  startStudioPCM,
   selectStudioBuffer,
   refreshHud,
   subscribeRtcStats,
@@ -81,7 +82,7 @@ export function renderStreamPanel({
   };
   content.append(el('p', t('panel.streamModeDesc'), 'sub'));
   const audioRow=el('div',null,'field');
-  const audioLabel=el('label','Audio quality');
+  const audioLabel=el('label','Audio mode');
   audioLabel.htmlFor='studioAudioProfile';
   const audioSelect=el('select');
   audioSelect.id='studioAudioProfile';
@@ -121,9 +122,9 @@ export function renderStreamPanel({
   studioStart.type='button';
   studioStartRow.append(studioStart);
   content.append(studioStartRow);
-  let profilePending=false, choiceError=false, disposed=false;
+  let profilePending=false, actionPending=false, choiceError=false, disposed=false;
   async function changeAudioProfile(value,retry=false) {
-    if(profilePending)return;
+    if(profilePending||actionPending)return;
     profilePending=true;choiceError=false;renderStudioControl(getCurrent());
     try {
       if(!await selectAudioProfile(value,retry))choiceError=true;
@@ -135,7 +136,7 @@ export function renderStreamPanel({
   }
   audioSelect.onchange=()=>void changeAudioProfile(audioSelect.value);
   bufferSelect.onchange=async()=>{
-    if(profilePending)return;
+    if(profilePending||actionPending)return;
     const mode=bufferSelect.value;
     if(!Object.hasOwn(STUDIO_BUFFER_MODES,mode))return;
     profilePending=true;choiceError=false;renderStudioControl(getCurrent());
@@ -143,22 +144,21 @@ export function renderStreamPanel({
     catch { choiceError=true; }
     finally {profilePending=false;if(!disposed)renderStudioControl(getCurrent());}
   };
-  studioStart.onclick=()=>{
-    const session=getCurrent();
-    const stage=session?.studio?.diagnostics?.().stage;
-    if(!getPrefs()?.audio)return;
-    if(stage==='waiting-gesture'&&session.pc?.connectionState==='connected') {
-      // Only this explicit button can authorize capture, not changing
-      // quality, opening the panel, moving the remote mouse or typing.
-      studioStart.disabled=true;
-      void session.studio.start(session.id);
-    } else if(['starting','awaiting-packets','active'].includes(stage)) {
-      studioStart.disabled=true;
-      void session.studio.stop();
-    } else {
-      void changeAudioProfile(audioSelect.value,true);
-    }
-    renderStudioControl(getCurrent());
+  studioStart.onclick=async event=>{
+    const session=getCurrent(),stage=session?.studio?.diagnostics?.().stage;
+    if(!getPrefs()?.audio||profilePending||actionPending||!session)return;
+    actionPending=true;choiceError=false;renderStudioControl(session);
+    try{
+      if(['waiting-connection','starting','awaiting-packets','active'].includes(stage))
+        await session.studio?.stop();
+      else {
+        // startStudioPCM reserves any needed browser activation synchronously
+        // in this click, even when a fresh offer is required. Quality choice,
+        // render ticks and generic reconnects do not authorize PCM.
+        if(!await startStudioPCM(audioSelect.value,event))choiceError=true;
+      }
+    }catch{choiceError=true;}
+    finally{actionPending=false;if(!disposed)renderStudioControl(getCurrent());}
   };
   function renderStudioControl(session) {
     const p=getPrefs();
@@ -166,9 +166,9 @@ export function renderStreamPanel({
     const value=effectiveAudioProfile({search:location.search,audioProfile:p.audioProfile});
     const mode=normalizeStudioBufferMode(p.studioBufferMode);
     if(!profilePending){audioSelect.value=value;bufferSelect.value=mode;}
-    audioSelect.disabled=bufferSelect.disabled=profilePending;
-    audioSelect.setAttribute('aria-busy',String(profilePending));
-    bufferSelect.setAttribute('aria-busy',String(profilePending));
+    audioSelect.disabled=bufferSelect.disabled=profilePending||actionPending;
+    audioSelect.setAttribute('aria-busy',String(profilePending||actionPending));
+    bufferSelect.setAttribute('aria-busy',String(profilePending||actionPending));
     const host=getHost();
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
     const policy=session?.audioPolicySnapshot?.();
@@ -178,33 +178,38 @@ export function renderStreamPanel({
     const supported=host?.platform==='windows' || (!longPacket&&host?.platform==='macos' && host?.studioPCMRates?.includes(profile?.rate));
     const longSupported=!longPacket||host?.studioPCMLongVersion===3;
     const selected=audioTitle(value);
-    const opus=policy?.wanted&&policy.opusEnabled&&!policy.videoMuted;
-    const actual=!p.audio?'Sound off':session?.studio?.active?'PCM active':opus?'Opus output':session?.id?'Awaiting audio':'Connecting…';
-    const currentProfile=d?.selected&&audioProfileLabel(d.selected);
-    const detail=profilePending?'Changing audio settings…':choiceError?'Connection could not be refreshed. Retry PCM.':
-      [actual, currentProfile&&'Negotiated: '+currentProfile, value!=='opus'&&stage&&stage!=='active'&&stage!=='opus'?stage:'',value!=='opus'&&d?.reason].filter(Boolean).join(' · ');
-    const status=`Selected: ${selected} · ${detail}`;
+    const interrupted=d?.interrupted===true||Boolean(session?.studioInterruption);
+    const actual=studioActualAudio({wanted:p.audio===true,pcmActive:session?.studio?.active===true,
+      opusEnabled:policy?.opusEnabled,videoMuted:policy?.videoMuted,ready:Boolean(session?.id),
+      interrupted,pcmRequested:value!=='opus',stage});
+    const reason=studioReasonText(d?.reason)||studioReasonText(session?.studioInterruption?.reason);
+    const detail=profilePending?'Applying audio settings…':actionPending?'Audio action in progress…':
+      value!=='opus'&&p.audio&&stage!=='active'&&reason?reason:
+      choiceError?'Could not complete the audio action. Check the host/browser and retry.':'';
+    const status=`Requested: ${selected} · Actual: ${actual}${detail?' · '+detail:''}`;
     if(audioStatus.textContent!==status)audioStatus.textContent=status;
     const q=d?.playout, cfg=studioBufferConfig(mode,profile);
     const rate=profile?.rate||48000,frames=profile?.frames||120;
     const ms=n=>Math.round(n*frames*1000/rate);
     const shownTarget=d?.bufferMode===mode&&Number.isInteger(q?.target)?q.target:cfg.target;
     const bufferText=value==='opus'?'PCM buffer only. No effect on Opus.':
-      `Target ${ms(shownTarget)} ms · start ${ms(cfg.target)} ms, adaptive max ${ms(cfg.maxTarget)} ms; not end-to-end delay.${q?.targetIncreases?' Raised '+q.targetIncreases+'× after underrun.':''} Changing buffer reconnects; press Start PCM again.`;
+      `Target ${ms(shownTarget)} ms · start ${ms(cfg.target)} ms, adaptive max ${ms(cfg.maxTarget)} ms; not end-to-end delay.${q?.targetIncreases?' Raised '+q.targetIncreases+'× after underrun.':''} Changing buffer reconnects; press Start PCM when ready.`;
     if(bufferStatus.textContent!==bufferText)bufferStatus.textContent=bufferText;
     const hint=value==='opus'?
       (host?.platform==='windows'?'Standard compressed stereo (128 kbps on this Windows host).':'Standard compressed stereo.'):
       !supported?'This PCM profile is not supported on this host. Opus stays available.':
-      !enabled?'On the remote PC, enable “Allow Studio PCM audio” in the local TailRemote panel, then press Retry PCM.':
+      !enabled?'On the remote PC, enable “Allow Studio PCM audio” in the local TailRemote panel, then press Retry PCM once.':
       !longSupported?'Long PCM packets require the experimental Windows host update. Standard PCM and Opus stay available.':
       !p.audio?'Turn Sound on, then explicitly press Start PCM.':
-      longPacket?`Experimental uncompressed stereo, ${frames} frames per packet (${(frames*1000/rate).toFixed(2)} ms). Lower packet overhead; missing packets contain more samples. Sustained missing media returns to Opus. No automatic PCM restart.`:
-      'Uncompressed stereo. Opus plays until PCM starts; Stop PCM returns to Opus. A quality change reconnects.';
+      longPacket?`Experimental uncompressed stereo, ${frames} frames per packet (${(frames*1000/rate).toFixed(2)} ms). Lower packet overhead; missing packets contain more samples. Sustained missing media returns to Opus. Retry PCM is one click; no automatic restart.`:
+      'Uncompressed stereo. Opus plays until PCM starts; Stop PCM returns to Opus. Retry PCM is one explicit click.';
     if(audioHelp.textContent!==hint)audioHelp.textContent=hint;
-    const busy=['starting','awaiting-packets','active'].includes(stage);
-    studioStartRow.hidden=value==='opus'||!p.audio;
-    studioStart.textContent=busy?'Stop PCM':stage==='waiting-gesture'?'Start PCM':'Retry PCM';
-    studioStart.disabled=profilePending || !session || (stage==='waiting-gesture'&&session.pc?.connectionState!=='connected');
+    const busy=['waiting-connection','starting','awaiting-packets','active'].includes(stage);
+    const retry=interrupted||stage==='fallback'||stage==='blocked';
+    studioStartRow.hidden=value==='opus';
+    studioStart.textContent=actionPending?'Working…':busy?(stage==='waiting-connection'?'Cancel PCM':'Stop PCM'):retry?'Retry PCM':'Start PCM';
+    studioStart.disabled=profilePending||actionPending||!p.audio||!session||
+      (stage==='waiting-gesture'&&session.pc?.connectionState!=='connected');
   }
   segmentedField(
     content,

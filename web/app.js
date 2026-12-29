@@ -10,7 +10,8 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
-import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile, normalizeStudioBufferMode, STUDIO_BUFFER_MODES } from './studio-pcm-session.js';
+import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile, normalizeStudioBufferMode, STUDIO_BUFFER_MODES,
+  parseAudioProfile,createStudioPCMStartIntent } from './studio-pcm-session.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -189,6 +190,7 @@ function startViewer() {
     else video.muted=!enable;
     refreshSound();
     if (!enable) {
+      pendingAudioStartIntent?.cancel();
       if(!activeSession.setAudioIntent)void activeSession.studio?.stop();
       restoreStageFocus($('sound'));
       return;
@@ -385,7 +387,7 @@ function startViewer() {
   // A quality choice is preference/negotiation, not consent to capture.
   // Refresh host capability on explicit UI actions so the local owner can
   // authorize PCM without a page reload or a query string.
-  let audioProfileIntent=0;
+  let audioProfileIntent=0,pendingAudioStartIntent=null;
   async function selectAudioProfile(value, retry=false) {
     const next=normalizeAudioProfile(value);
     if(!next||!prefs||!display)return false;
@@ -398,6 +400,23 @@ function startViewer() {
     history.replaceState(null,'',url.pathname+url.search+url.hash);
     return reconnectAudioSettings();
   }
+  // Explicit Start/Retry is distinct from merely choosing a saved quality.
+  // Existing authorized connected offer starts inside this same click;
+  // expired/revoked/failed lanes need a fresh association, so reserve the
+  // browser audio context before *any* asynchronous status/offer work.
+  function startStudioPCM(value,event) {
+    const next=normalizeAudioProfile(value),profile=parseAudioProfile(next);
+    if(!profile||!prefs||!display||prefs.audio!==true||
+       effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})!==next)return Promise.resolve(false);
+    const current=getCurrent(),detail=current?.studio?.diagnostics?.()||current?.studioPCMStatus;
+    if(current?.studio?.active||current?.studio?.hasPendingStart||['starting','awaiting-packets'].includes(detail?.stage))
+      return Promise.resolve(false);
+    if(detail?.stage==='waiting-gesture'&&current?.studio&&current?.id&&current.pc?.connectionState==='connected')
+      return current.studio.start(current.id,event);
+    const permit=createStudioPCMStartIntent(profile,event);
+    if(!permit)return Promise.resolve(false);
+    return reconnectAudioSettings({startIntent:permit});
+  }
   async function selectStudioBuffer(value) {
     if(typeof value!=='string'||!Object.hasOwn(STUDIO_BUFFER_MODES,value)||!prefs||!display)return false;
     const mode=normalizeStudioBufferMode(value);
@@ -408,23 +427,35 @@ function startViewer() {
     if(effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})==='opus')return true;
     return reconnectAudioSettings();
   }
-  async function reconnectAudioSettings() {
-    const intent=++audioProfileIntent;
-    const currentPrefs=prefs, currentDisplay=display;
-    // Retire old PCM immediately on explicit profile/buffer change. It must
-    // not continue while status negotiation or reconfiguration is pending.
-    session.stopSession();
+  async function reconnectAudioSettings({startIntent=null}={}) {
+    const intent=++audioProfileIntent,currentPrefs=prefs,currentDisplay=display;
+    pendingAudioStartIntent?.cancel();pendingAudioStartIntent=startIntent;
+    const stillCurrent=()=>intent===audioProfileIntent&&prefs===currentPrefs&&display===currentDisplay&&
+      (!startIntent||prefs?.audio===true);
     try {
-      const fresh=await api('/api/status');
-      if(intent!==audioProfileIntent||prefs!==currentPrefs||display!==currentDisplay)return false;
-      host=fresh;
-    } catch {
-      // The usual connection flow reports network/auth trouble; stale
-      // capability is not authorization, and the host still rejects offers.
+      // A quality/buffer change revokes old PCM immediately. Manual retry
+      // starts from failed/stopped PCM; keep working Opus until the prior
+      // stop is settled and fresh host capability is fetched.
+      if(startIntent){
+        if(!await session.confirmStudioRetryRetired()||!stillCurrent())return false;
+      }else session.stopSession();
+      try{
+        const fresh=await api('/api/status');
+        if(!stillCurrent())return false;
+        host=fresh;
+      }catch{
+        // A retry never auto-starts using stale owner capability. Keep Opus
+        // on this connected session when the status cannot be refreshed.
+        if(startIntent)return false;
+      }
+      if(!stillCurrent())return false;
+      if(startIntent)session.stopSession();
+      await session.connect(false,{studioStartIntent:startIntent});
+      return true;
+    }finally{
+      startIntent?.cancel();
+      if(pendingAudioStartIntent===startIntent)pendingAudioStartIntent=null;
     }
-    if(intent!==audioProfileIntent||prefs!==currentPrefs||display!==currentDisplay)return false;
-    await session.connect();
-    return true;
   }
 
   async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
@@ -698,6 +729,7 @@ function startViewer() {
     save,
     streamMode,
     selectAudioProfile,
+    startStudioPCM,
     selectStudioBuffer,
     selectDisplay,
     beginSelection,

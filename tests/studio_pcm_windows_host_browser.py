@@ -31,7 +31,7 @@ PROF = {"version": 2, "rate": 48000, "bits": 24}
 LONG = {"version": 3, "rate": 44100, "bits": 16, "frames": 240}
 PROBE = r"""
 (() => {
-  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[]};
+  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[],resumes:[],contexts:[]};
   const realFetch=window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
@@ -46,11 +46,23 @@ PROBE = r"""
     } else if (method==='POST' && path.endsWith('/studio')) {
       const body=JSON.parse(init.body);
       const response=await result.clone().json();
-      x.starts.push({start:body.start,status:result.status,active:response.active??null});
+      x.starts.push({start:body.start,status:result.status,active:response.active??null,
+                     sid:decodeURIComponent(path.split('/')[3])});
     } else if (method==='POST' && path.endsWith('/audio')) {
       x.audioRenegotiations++;
     }
     return result;
+  };
+  const RealAudioContext=window.AudioContext;
+  if(RealAudioContext)window.AudioContext=class extends RealAudioContext {
+    constructor(opts){
+      super(opts);this.__fixtureContext=x.contexts.length;
+      x.contexts.push({id:this.__fixtureContext,rate:this.sampleRate,activation:navigator.userActivation?.isActive===true});
+    }
+    resume(){
+      x.resumes.push({id:this.__fixtureContext,activation:navigator.userActivation?.isActive===true});
+      return super.resume();
+    }
   };
   const RealAudioWorkletNode=window.AudioWorkletNode;
   if(RealAudioWorkletNode) window.AudioWorkletNode=class extends RealAudioWorkletNode {
@@ -287,22 +299,27 @@ def main():
                 assert rc==409, "old authorization epoch was resurrected"
                 stream_panel()
                 wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'"),"revoked viewer shows explicit retry")
-                ev("document.getElementById('studioAudioAction').click()",True)
-                second=wait_for(lambda:ev("window.__studioHostTest.offers[4]"),"retry picks new authorized offer")
-                assert second["requested"]==PROF and second["selected"]==PROF and second["audio"] is True
-                hostdiag=wait_for(tx_ready,"new authorized native TX lane ready")
-                assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
-                # Opening diagnostics, remote input and ordinary keydown are NOT capture consent.
+                # Opening diagnostics, remote input and ordinary keydown are not
+                # capture consent. Reauthorizing the local gate cannot revive
+                # the old negotiated endpoint epoch.
                 ev("document.getElementById('stage').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})); window.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift'}))",True)
-                stream_panel()
                 ev("document.querySelector('#panel details').open=true")
-                line=wait_for(lambda:ev("Array.from(document.querySelectorAll('#panel dt')).find(e=>e.textContent==='Studio PCM')?.nextElementSibling?.textContent?.includes('waiting-gesture')"),"Stream/Advanced waiting-gesture diagnostic")
-                assert ev("window.__studioHostTest.starts.length")==0
-                # Separate explicit Start PCM control in the actual Stream panel.
-                # No auto-start/mic/browser permission or unrelated input.
-                wait_for(lambda:ev("Array.from(document.querySelectorAll('#panel button')).some(b=>b.textContent==='Start PCM'&&!b.disabled&&!b.parentElement.hidden)"),"explicit Start PCM control")
-                ev("Array.from(document.querySelectorAll('#panel button')).find(b=>b.textContent==='Start PCM').click()",True)
-                start=wait_for(lambda:ev("window.__studioHostTest.starts.find(s=>s.start===true)"),"explicit authenticated Studio start",15)
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==0
+                old_id=second["sid"]
+                resumes_before=ev("window.__studioHostTest.resumes.length")
+                # A single actual user gesture reserves/resumes browser audio,
+                # makes a fresh offer and starts only after exact acknowledgement
+                # and connected DCEP. A repeated click while pending is ignored.
+                ev("(()=>{const b=document.getElementById('studioAudioAction');b.click();b.click();})()",True)
+                second=wait_for(lambda:ev("window.__studioHostTest.offers[4]"),"retry picks new authorized offer")
+                assert second["sid"]!=old_id and second["requested"]==PROF and second["selected"]==PROF and second["audio"] is True
+                start=wait_for(lambda:ev("window.__studioHostTest.starts.find(s=>s.start===true)"),"one-click retry authenticated Studio start",20)
+                assert start["sid"]==second["sid"],"retry attempted capture on retired session"
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==1
+                assert ev("window.__studioHostTest.resumes.length")==resumes_before+1, "retry needed another AudioContext resume"
+                assert ev("window.__studioHostTest.resumes.at(-1).activation===true"), "retry resume ran outside user activation"
+                assert ev("window.__studioHostTest.channels.filter(c=>c.label==='studio-pcm-v2').at(-2).channel.readyState==='closed'")
+                print("One-click v2 Retry: exact fresh offer, old data channel retired, one gesture resume, one native start; no second click")
                 assert start["status"] in (200,409), "unexpected start response"
                 if start["status"]==200:
                     assert start["active"] is True
@@ -366,6 +383,40 @@ def main():
                 else:
                     h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
                     assert h.get("state")=="capture-init-failed" and not h.get("captureRunning")
+                # Retry from a real capture refusal or revocation; owner gate
+                # still has to approve precisely this new session. Denied
+                # retry keeps ordinary Opus and the requested v3 preference.
+                rc,_=post("/api/studio/pcm",{"enabled":False});assert rc==200
+                stream_panel()
+                wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'&&!document.getElementById('studioAudioAction').disabled"),"v3 retry after capture denied/revoked")
+                offers_before=ev("window.__studioHostTest.offers.length")
+                starts_retry=ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")
+                ev("document.getElementById('studioAudioAction').click()",True)
+                denied=wait_for(lambda:ev("window.__studioHostTest.offers["+str(offers_before)+"]"),"owner denied fresh v3 retry")
+                assert denied["audio"] is True and denied["requested"] is None and denied["selected"] is None and denied["audioLine"] is True
+                wait_for(lambda:ev("document.getElementById('sound')?.disabled===false"),"denied retry falls back to ordinary audio")
+                time.sleep(0.3)
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_retry
+                stream_panel()
+                assert ev("document.getElementById('studioAudioProfile').value")== "44100-16-long"
+                assert ev("document.getElementById('studioAudioStatus').textContent.includes('Requested: PCM') && document.getElementById('studioAudioStatus').textContent.includes('Actual:')")
+                rc,_=post("/api/studio/pcm",{"enabled":True});assert rc==200
+                resumes_before=ev("window.__studioHostTest.resumes.length")
+                offers_before=ev("window.__studioHostTest.offers.length")
+                wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'&&!document.getElementById('studioAudioAction').disabled"),"one retry available after local reauthorization")
+                ev("(()=>{const b=document.getElementById('studioAudioAction');b.click();b.click();})()",True)
+                second=wait_for(lambda:ev("window.__studioHostTest.offers["+str(offers_before)+"]"),"one-click v3 retry selects exact authorized profile")
+                assert second["requested"]==LONG and second["selected"]==LONG and second["sid"]!=denied["sid"]
+                valid_offer=ev("window.__studioHostTest.lastFixtureOffer")
+                retry=wait_for(lambda:ev("window.__studioHostTest.starts.filter(s=>s.start===true)["+str(starts_retry)+"]"),"one-click v3 native capture attempt",20)
+                assert retry["sid"]==second["sid"] and retry["status"] in (200,409)
+                assert ev("window.__studioHostTest.resumes.length")==resumes_before+1
+                assert ev("window.__studioHostTest.resumes.at(-1).activation===true")
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_retry+1
+                if retry["status"]==409:
+                    h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
+                    assert h.get("state")=="capture-init-failed" and not h.get("captureRunning")
+                print("One-click v3 Retry: owner deny no capture/requested preference retained, re-enable exact new offer+one gesture/start, no second click")
                 ev("if(document.getElementById('panel').open)document.getElementById('panel').close()")
                 wait_for(lambda:ev("document.getElementById('sound').getAttribute('aria-pressed')==='true'"),"audio enabled before v3 hard mute")
                 ev("document.getElementById('sound').click()",True)
@@ -443,7 +494,7 @@ def main():
                     try:
                         summary=ev("""(() => {
                           const x=window.__studioHostTest;if(!x)return {};
-                          return {offers:x.offers.map(({sid,...v})=>v),starts:x.starts,
+                          return {offers:x.offers.map(({sid,...v})=>v),starts:x.starts.map(({sid,...v})=>v),resumes:x.resumes,
                             audioRenegotiations:x.audioRenegotiations,buffers:x.buffers,
                             channels:x.channels.map(c=>({label:c.label,state:c.channel.readyState,peer:c.pc.connectionState}))};
                         })()""")

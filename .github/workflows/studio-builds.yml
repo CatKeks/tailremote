@@ -1,19 +1,19 @@
-name: Studio Windows owner-local audio endpoint selection development builds
+name: Studio PCM one-gesture retry and measured connection HUD development builds
 
 on:
   push:
-    branches: [studio-windows-audio-endpoints]
+    branches: [studio-pcm-session-ux]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-windows-audio-endpoints
+  group: studio-pcm-session-ux
   cancel-in-progress: true
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+    if: github.ref == 'refs/heads/studio-pcm-session-ux'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,11 +38,12 @@ jobs:
           cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-long-wire-san"
           ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tr-studio-pcm-long-wire-san"
           python3 tests/web_smoke.py
+          python3 tests/studio_hud_browser.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+        if: github.ref == 'refs/heads/studio-pcm-session-ux'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+        if: github.ref == 'refs/heads/studio-pcm-session-ux'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
@@ -56,9 +57,10 @@ jobs:
           test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-playout-worklet.js"
           test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-mic-worklet.js"
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
+          python3 tests/studio_hud_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+    if: github.ref == 'refs/heads/studio-pcm-session-ux'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -77,7 +79,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+    if: github.ref == 'refs/heads/studio-pcm-session-ux'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -110,6 +112,7 @@ jobs:
         run: python3 tests/studio_pcm_wan_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host"
 
       - name: Pinned synthetic H264 and Opus fixture tool
+        if: always() && steps.transport_build.outcome == 'success'
         run: python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/flight-deps" imageio-ffmpeg==0.6.0
 
       - name: Actual native/Chromium paired v2/v3 with simultaneous H264/Opus and reliable probes
@@ -123,7 +126,7 @@ jobs:
           python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host" --bits 24
 
   windows:
-    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
+    if: github.ref == 'refs/heads/studio-pcm-session-ux'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -220,7 +223,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Real Windows native/production viewer signaling regression failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: studio-windows-audio-endpoints-x64-unsigned-${{ github.sha }}
+          name: studio-pcm-session-ux-x64-unsigned-${{ github.sha }}
           path: studio-dist/
           if-no-files-found: error
           retention-days: 14

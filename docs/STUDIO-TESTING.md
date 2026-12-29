@@ -287,3 +287,55 @@ rate, default device, driver or DAW settings is required by this host update.
 If no active endpoint or its name is unavailable, choose an existing active
 render output or use previous portable build/Opus. Actual hardware/Cubase
 verification remains separate from fixture tests.
+
+
+## One-click PCM Start/Retry and measured connection HUD (development build)
+
+This cumulative experimental Windows/browser build simplifies recovery without
+changing the existing v2/v3 PCM quality, packet formats, selected Windows
+render endpoint, owner permission, hard mute or Opus fallback. Keep the
+[previous verified endpoint-selector build](https://github.com/CatKeks/tailremote/actions/runs/52589455399/artifacts/18173723629)
+and RustDesk backup; do not install upstream auto-updates over an unsigned
+development portable.
+
+In **Stream → Audio mode**, choose the desired quality (ordinary Opus remains
+the default; existing 44.1/48 kHz 16/24-bit short/long PCM choices remain).
+**Requested** is your saved preference, **Actual** shows PCM active, ordinary
+Opus, or an explicit **Opus (PCM interrupted)** after actual interrupted PCM
+playback. The status includes a concise failure reason (e.g. sustained missing
+PCM media, packet timeout, owner gate disabled, host capture unavailable). It
+never infers a relay from audio gaps or an RTT alone.
+
+- Local Windows owner still enables **Allow Studio PCM audio**, and the
+  viewer turns Sound on. Quality/buffer changes negotiate but never start
+  capture. **Start PCM** authorizes the currently connected offer.
+- If PCM returns to Opus, **Retry PCM** now uses one explicit click rather
+  than Retry followed by another Start click. It synchronously resumes an
+  output-only AudioContext within that click and reserves a one-use
+  profile-bound permit for the fresh authenticated session. It waits for the
+  exact host offer acknowledgement and connected peer/data channel before
+  requesting native capture. The old data channel/session is retired; if old
+  capture stop was unconfirmed, it first requires authenticated DELETE or
+  already-retired 404 for that exact old session. A denied cleanup stays Opus.
+- Permit expiry, Sound OFF, stale/replaced session, disconnect or denied host
+  gate cannot start a second capture. Owner gate off means ordinary Opus and
+  requested preference retained; after owner enables it, Retry once. If
+  browser genuinely cannot resume in the gesture or connection takes too
+  long, the visible status explains the need for another deliberate Start.
+  No automatic PCM retry loop, mic activation, or override of Sound OFF.
+- HUD and stream health use observed direct/relay/peer-relay/unknown status.
+  An idle desktop's low frame rate alone is not network congestion. Direct
+  108 ms with no loss and low idle FPS should not tell you to check relay;
+  true observed relay gets relay advice, direct/unknown gets appropriate
+  non-relay advice. Decoder frame drops are shown as separate video effects.
+  A green threshold is not a promise of studio-quality latency.
+
+Physical reported 44.1/16 long PCM was mostly clean on the previous host but
+one severe media-arrival gap (656 ms) caused the designed fallback. This
+build leaves that guard intact; a healthy Direct label does not guarantee
+lossless PCM. The improvement is a clearer and safer manual recovery path,
+not a claim that the network fault is fixed. Test with the same known local
+source and Intel Mac Chrome when convenient: choose the usual long/Robust
+profile, Start PCM once. If fallback occurs, note Actual + reason, click Retry
+once; no second Start needed when browser/host permit. Switch to Opus or Sound
+off whenever desired. No driver or Windows system setting changes.

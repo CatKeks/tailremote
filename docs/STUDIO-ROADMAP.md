@@ -103,3 +103,20 @@ ASIO support. FlexASIO WASAPI Shared is optional DAW routing into that mixer,
 and shared capture is not necessarily bit-perfect. Actual input-source
 authorization, ASIO-specific integration and separate native viewer transport
 are later steps. See [test procedure](STUDIO-TESTING.md#owner-local-windows-pc-audio-output-chooser-development-build).
+
+
+### Single-gesture PCM recovery and honest HUD state
+
+Following real Windows/Intel Mac long-packet PCM fallback at a reported
+656 ms maximum arrival gap and Direct ~108 ms RTT, simplify the existing
+viewer flow rather than change capture/network safety. Requested quality vs
+actual Opus/PCM and fixed interruption reason are visible. A manual Retry
+reserves/resumes a silent output context in the explicit browser gesture,
+retires stale lane, refreshes owner capability and consumes an exact-profile,
+short-lived one-shot permit after fresh authenticated offer and connected peer.
+Sound OFF, denial, stale generation and lost connection cancel; ambiguous
+old stop must be confirmed retired before a fresh capture. No automatic PCM
+retry or microphone change. HUD only suggests relay checks when actually
+observed relay/peer-relay; unknown/direct and idle FPS are not mislabeled.
+Independent native client/network/clock correction and physical WAN remain
+separate. See [test procedure](STUDIO-TESTING.md#one-click-pcm-startretry-and-measured-connection-hud-development-build).

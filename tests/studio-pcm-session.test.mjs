@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard} from '../web/studio-pcm-session.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES,pcmFrames} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
@@ -43,7 +43,8 @@ test('explicit quality preference all PCM profiles, mute/default-deny, legacy qu
 });
 function fakeEnvironment({startFails=false,stopFails=false,wireProfile=profile}={}) {
   const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[], gainAtTransition=[];
-  let gainNode=null,worklet=null;
+  let gainNode=null,worklet=null,resumeCalls=0,closeCalls=0;
+  const contexts=[];
   const channel={
     readyState:'open',bufferedAmount:0,binaryType:'',
     addEventListener(n,fn){if(!events.has(n))events.set(n,new Set());events.get(n).add(fn);},
@@ -53,10 +54,10 @@ function fakeEnvironment({startFails=false,stopFails=false,wireProfile=profile}=
   };
   const pc={connectionState:'connected',createDataChannel(label,opts){assert.equal(label,wireProfile.version===3?'studio-pcm-v3':'studio-pcm-v2');assert.deepEqual(opts,{ordered:false,maxRetransmits:0});return channel;}};
   class Ctx {
-    constructor(opts){this.sampleRate=opts.sampleRate;this.state='suspended';this.audioWorklet={addModule:async p=>assert.equal(p,'/studio-pcm-playout-worklet.js')};}
+    constructor(opts){this.sampleRate=opts.sampleRate;this.state='suspended';contexts.push(this);this.audioWorklet={addModule:async p=>assert.equal(p,'/studio-pcm-playout-worklet.js')};}
     createGain(){return gainNode={gain:{value:1},connect(){},disconnect(){}};}
-    async resume(){this.state='running';}
-    async close(){this.state='closed';}
+    async resume(){resumeCalls++;this.state='running';}
+    async close(){closeCalls++;this.state='closed';}
   }
   class Node {
     constructor(){
@@ -75,9 +76,9 @@ function fakeEnvironment({startFails=false,stopFails=false,wireProfile=profile}=
     if(!body.start && stopFails) throw new Error('stop failed');
     return {active:body.start};
   };
-  return {pc,channel,calls,states,fallback,posted,diagnostics,gainAtTransition,gainValue:()=>gainNode.gain.value,
+  return {pc,channel,calls,states,fallback,posted,diagnostics,contexts,resumeCalls:()=>resumeCalls,closeCalls:()=>closeCalls,gainAtTransition,gainValue:()=>gainNode.gain.value,
     emitStats:stats=>worklet.port.onmessage?.({data:{type:'stats',stats}}),opts:{pc,profile:wireProfile,api,
-    onActive:v=>{states.push(v);gainAtTransition.push(gainNode.gain.value);},onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node}};
+    onActive:v=>{states.push(v);gainAtTransition.push(gainNode.gain.value);},onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node,gestureCheck:()=>true}};
 }
 function packets(channel,n=8,start=0) {
   for(let i=start;i<start+n;i++) channel.emit('message',{data:encodePCM({
@@ -121,7 +122,7 @@ test('ambiguous capture start failure always attempts authenticated stop; failur
   assert(s.confirm({studioPCM:{version:2,...profile}}));
   assert.equal(await s.start('id'),false);
   assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
-  assert.deepEqual(env.fallback,[{stopFailed:true}]);
+  assert.deepEqual(env.fallback,[{stopFailed:true,reason:'stop-unconfirmed',interrupted:false}]);
   assert.equal(s.active,false);
 });
 
@@ -303,8 +304,170 @@ test('sustained actual playout impairment on v3 stops authorized capture and res
     if(i<3)assert(s.active);
   }
   assert(!s.active);assert.equal(env.gainValue(),0);assert.equal(s.diagnostics().reason,'pcm-sustained-media-loss');
+  assert.equal(s.diagnostics().interrupted,true);
+  assert.equal(studioActualAudio({wanted:true,opusEnabled:true,pcmRequested:true,interrupted:true,stage:'fallback'}),'Opus (PCM interrupted)');
   await Promise.resolve();await Promise.resolve();
   assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
   assert.equal(await s.start('id'),false);assert.equal(s.diagnostics().stage,'fallback');
   assert.deepEqual(env.states,[true,false]); // only active once; no restart
+});
+
+
+const longProfile=parseAudioProfile('44100-16-long');
+function reserve(env,options={}){
+  return createStudioPCMStartIntent(env.opts.profile,{},{
+    AudioContextClass:env.opts.AudioContextClass,gestureCheck:()=>true,...options
+  });
+}
+function sendProfile(env,format,n=8){
+  for(let i=0;i<n;i++)env.channel.emit('message',{data:encodePCM({
+    format,sequence:i,frameStart:BigInt(i*pcmFrames(format)),samples:new Int32Array(2*pcmFrames(format))
+  })});
+}
+
+test('manual fresh-session retry reserves/resumes within one gesture, consumes once only after exact offer and connected peer',async()=>{
+  for(const format of [profile,longProfile]){
+    const env=fakeEnvironment({wireProfile:format});
+    env.pc.connectionState='connecting';
+    assert.equal(createStudioPCMStartIntent(format,{},{
+      AudioContextClass:env.opts.AudioContextClass,gestureCheck:()=>false
+    }),null);
+    assert.equal(env.contexts.length,0);
+    const intent=reserve(env);
+    assert(intent);assert.equal(env.resumeCalls(),1);assert.equal(env.contexts[0].state,'running');
+    const s=await prepareStudioPCM({...env.opts,startIntent:intent,gestureCheck:()=>false});
+    assert(s);assert.equal(env.contexts.length,1);assert(s.hasPendingStart);
+    assert.equal(await s.startAuthorized('new-session'),false);assert.equal(env.calls.length,0);
+    assert(s.confirm({studioPCM:s.offer}));assert.equal(s.diagnostics().stage,'waiting-connection');
+    assert.equal(await s.startAuthorized('new-session'),false);assert.equal(env.calls.length,0);
+    env.pc.connectionState='connected';
+    const a=s.startAuthorized('new-session'),b=s.startAuthorized('new-session');
+    assert(await a);assert.equal(await b,false);assert.equal(env.resumeCalls(),1);
+    assert.deepEqual(env.calls.map(c=>c.body),[{start:true}]);assert.equal(env.calls[0].path,'/api/sessions/new-session/studio');
+    assert(!s.hasPendingStart);sendProfile(env,format);assert(s.active);
+    await s.stop();assert.equal(env.gainValue(),0);assert.equal(env.channel.readyState,'closed');
+    assert.equal(await s.startAuthorized('new-session'),false);
+    assert.equal(await intent.claim(format),null); // transferred context/gesture cannot be reused
+  }
+});
+
+test('gesture is profile-bound, cancelled/owner-denied and mismatched acknowledgements never start host audio',async()=>{
+  const denied=fakeEnvironment({wireProfile:longProfile}),deniedPermit=reserve(denied);
+  assert(!chooseStudioPCM({host:{platform:'windows'},audio:true,audioProfile:'44100-16-long',secureContext:true}));
+  deniedPermit.cancel();assert.equal(denied.contexts[0].state,'closed');assert.equal(await deniedPermit.claim(longProfile),null);
+  const mismatch=fakeEnvironment({wireProfile:longProfile}),other=reserve(mismatch);
+  assert.equal(await other.claim(profile),null);assert.equal(mismatch.contexts[0].state,'closed');
+  const env=fakeEnvironment({wireProfile:longProfile}),permit=reserve(env);
+  const s=await prepareStudioPCM({...env.opts,startIntent:permit,gestureCheck:()=>false});
+  assert.equal(s.confirm({studioPCM:{...s.offer,frames:120}}),false);
+  assert.equal(await s.startAuthorized('wrong'),false);
+  assert.equal(env.channel.readyState,'closed');assert.equal(env.contexts[0].state,'closed');assert.equal(env.calls.length,0);
+});
+
+test('expired or suspended gesture cannot ask the host to capture, later real Start can resume the same connection',async()=>{
+  let now=0,gesture=false;
+  const env=fakeEnvironment({wireProfile:longProfile}),permit=reserve(env,{clock:()=>now,ttlMs:1000});
+  const s=await prepareStudioPCM({...env.opts,startIntent:permit,clock:()=>now,gestureCheck:()=>gesture});
+  assert(s.confirm({studioPCM:s.offer}));now=1001;
+  assert.equal(await s.startAuthorized('new'),false);assert.equal(s.diagnostics().reason,'start-gesture-expired');
+  assert.equal(s.diagnostics().stage,'waiting-gesture');assert.equal(env.calls.length,0);
+  assert.equal(await s.start('new'),false);gesture=true;
+  assert(await s.start('new'));assert.equal(env.resumeCalls(),2);await s.stop();
+  const suspended=fakeEnvironment({wireProfile:longProfile}),p=reserve(suspended);
+  const z=await prepareStudioPCM({...suspended.opts,startIntent:p});
+  z.confirm({studioPCM:z.offer});suspended.contexts[0].state='suspended';
+  assert.equal(await z.startAuthorized('new'),false);assert.equal(suspended.calls.length,0);
+  await z.retire();
+});
+
+test('sound mute or connection loss revokes pending permit; generic reconnect never starts PCM automatically',async()=>{
+  let wanted=true;
+  const muted=fakeEnvironment({wireProfile:longProfile}),p=reserve(muted);
+  muted.pc.connectionState='connecting';
+  const s=await prepareStudioPCM({...muted.opts,startIntent:p,isAudioWanted:()=>wanted});
+  s.confirm({studioPCM:s.offer});wanted=false;await s.stop();
+  muted.pc.connectionState='connected';assert.equal(await s.startAuthorized('muted'),false);
+  assert.equal(muted.channel.readyState,'closed');assert.equal(muted.calls.length,0);
+  const lost=fakeEnvironment({wireProfile:longProfile}),q=reserve(lost);
+  lost.pc.connectionState='connecting';
+  const z=await prepareStudioPCM({...lost.opts,startIntent:q,gestureCheck:()=>false});
+  z.confirm({studioPCM:z.offer});await z.connectionLost();lost.pc.connectionState='connected';
+  assert.equal(await z.startAuthorized('lost'),false);assert.equal(z.diagnostics().reason,'connection-lost');assert.equal(lost.calls.length,0);
+  await z.retire();
+  const fresh=fakeEnvironment({wireProfile:longProfile});
+  const regular=await prepareStudioPCM({...fresh.opts,gestureCheck:()=>false});
+  regular.confirm({studioPCM:regular.offer});
+  assert.equal(regular.hasPendingStart,false);assert.equal(await regular.startAuthorized('no-gesture'),false);
+  assert.equal(await regular.start('no-gesture'),false);assert.equal(fresh.calls.length,0);await regular.retire();
+});
+
+test('late native retry acknowledgement after connection loss stops only old capture; no stale gain or restart',async()=>{
+  const old=fakeEnvironment({wireProfile:longProfile}),p=reserve(old);
+  let resolveStart, mark;
+  const started=new Promise(resolve=>mark=resolve);
+  const api=async(path,method,body)=>{
+    old.calls.push({path,method,body});
+    if(body.start){mark();return new Promise(resolve=>resolveStart=resolve);}
+    return {active:false};
+  };
+  const s=await prepareStudioPCM({...old.opts,startIntent:p,api});
+  s.confirm({studioPCM:s.offer});
+  const pending=s.startAuthorized('old');await started;
+  old.pc.connectionState='disconnected';await s.connectionLost();
+  assert.equal(old.channel.readyState,'closed');assert.equal(old.gainValue(),0);
+  const fresh=fakeEnvironment({wireProfile:longProfile}),q=reserve(fresh);
+  const z=await prepareStudioPCM({...fresh.opts,startIntent:q});
+  z.confirm({studioPCM:z.offer});assert(await z.startAuthorized('fresh'));sendProfile(fresh,longProfile);
+  resolveStart({active:true});assert.equal(await pending,false);
+  sendProfile(old,longProfile);assert(!s.active);assert(z.active);assert.equal(fresh.gainValue(),1);
+  assert(old.calls.every(c=>c.path==='/api/sessions/old/studio'));
+  assert.equal(old.calls.filter(c=>c.body.start===true).length,1);
+  assert.equal(fresh.calls.filter(c=>c.body.start===true).length,1);
+  await z.stop();
+});
+
+test('retry waits for exact old-session retirement; scoped 404 permits, denied or timeout does not',async()=>{
+  const calls=[];
+  assert(await confirmStudioRetirement({id:'an/id',request:async(...a)=>{calls.push(a);return {};} }));
+  assert.equal(calls[0][0],'/api/sessions/an%2Fid');assert.equal(calls[0][1],'DELETE');
+  assert(await confirmStudioRetirement({id:'old',request:async()=>{throw Object.assign(new Error('gone'),{status:404});}}));
+  assert.equal(await confirmStudioRetirement({id:'old',request:async()=>{throw Object.assign(new Error('denied'),{status:403});}}),false);
+  let signal;
+  assert.equal(await confirmStudioRetirement({id:'old',timeoutMs:10,request:(_p,_m,_b,o)=>{signal=o.signal;return new Promise(()=>{});}}),false);
+  assert(signal.aborted);
+  assert.equal(await confirmStudioRetirement({id:'',request:()=>{throw Error('must not call');}}),false);
+});
+
+test('requested/actual status explicitly describes Opus interruption but never infers relay from media gap',()=>{
+  assert.equal(studioActualAudio({wanted:true,opusEnabled:true,pcmRequested:true,stage:'fallback',interrupted:true}),'Opus (PCM interrupted)');
+  assert.equal(studioActualAudio({wanted:true,opusEnabled:true,pcmRequested:true,stage:'fallback'}),'Opus (PCM unavailable)');
+  assert.equal(studioActualAudio({wanted:true,opusEnabled:true,videoMuted:true,pcmRequested:true,interrupted:true}),'Opus muted by browser');
+  assert.equal(studioActualAudio({wanted:false,pcmActive:true,opusEnabled:true}),'Sound off');
+  assert.equal(studioActualAudio({wanted:true,pcmActive:true,pcmRequested:true}),'PCM active');
+  assert(studioReasonText('pcm-sustained-media-loss').includes('missing PCM audio'));
+  assert(!studioReasonText('pcm-sustained-media-loss').toLowerCase().includes('relay'));
+  assert(!studioReasonText('untrusted secret').includes('secret'));
+});
+
+
+test('retry can await one settled old capture stop, including concurrent retirement and delayed failure',async()=>{
+  const env=fakeEnvironment();
+  let resolveStop,markStop;
+  const stopping=new Promise(r=>markStop=r);
+  const api=async(path,method,body)=>{
+    env.calls.push({path,method,body});
+    if(body.start)return {active:true};
+    markStop();return new Promise(r=>resolveStop=r);
+  };
+  const s=await prepareStudioPCM({...env.opts,api});
+  s.confirm({studioPCM:s.offer});assert(await s.start('old'));packets(env.channel);assert(s.active);
+  const disposal=s.connectionLost();await stopping;
+  let settled=false;const cleanup=s.whenStopped().then(r=>{settled=true;return r;});
+  const duplicate=s.retire();
+  await Promise.resolve();assert(!settled);assert.equal(env.gainValue(),0);assert.equal(env.channel.readyState,'closed');
+  assert.equal(env.calls.filter(c=>c.body.start===false).length,1);
+  resolveStop({active:false});
+  assert.deepEqual(await cleanup,{stopFailed:false});
+  await disposal;await duplicate;assert(settled);
+  assert.equal(env.calls.filter(c=>c.body.start===false).length,1);
 });

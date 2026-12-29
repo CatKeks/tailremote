@@ -139,23 +139,145 @@ async function timeout(promise, ms) {
   } finally { clearTimeout(timer); }
 }
 
+// Browser user activation cannot be carried across an HTTP/ICE reconnect.
+// Reserve and resume a silent output-only context during the *actual* button
+// gesture, then transfer a one-use, short-lived permit to the exact new
+// profile/session. No host start, media device or automatic retry here.
+export function studioUserGesture(event) {
+  const activation=globalThis.navigator?.userActivation;
+  return typeof activation?.isActive==='boolean' ? activation.isActive : event?.isTrusted===true;
+}
+export function createStudioPCMStartIntent(profile,event,{
+  AudioContextClass=globalThis.AudioContext, gestureCheck=studioUserGesture, clock=()=>performance.now(), ttlMs=15000,
+}={}) {
+  if(!isPCMFormat(profile)||typeof AudioContextClass!=='function'||!gestureCheck(event))return null;
+  let context,state='reserved',timer=null,ready;
+  const deadline=clock()+ttlMs;
+  const cancel=()=>{
+    if(state==='reserved'||state==='claiming'){
+      state='cancelled';clearTimeout(timer);
+      try{context?.close()?.catch(()=>{});}catch{}
+    }
+  };
+  try{
+    context=new AudioContextClass({sampleRate:profile.rate});
+    if(context.sampleRate!==profile.rate||!context.audioWorklet){cancel();return null;}
+    // Invoke resume synchronously within this gesture. Never defer it until
+    // fetch(/status), SDP answer or ICE completion.
+    ready=Promise.resolve(context.resume()).then(()=>context.state==='running',()=>false);
+    timer=setTimeout(cancel,ttlMs);
+  }catch{cancel();return null;}
+  return {
+    profile:pcmFormat(profile),
+    cancel,
+    async claim(expected) {
+      if(state!=='reserved'||!samePCMFormat(expected,profile)||clock()>=deadline){cancel();return null;}
+      state='claiming';
+      let resumed=false;
+      try{resumed=await timeout(ready,1500);}catch{}
+      if(!resumed||state!=='claiming'||clock()>=deadline||context.state!=='running'){cancel();return null;}
+      state='transferred';clearTimeout(timer);
+      return {
+        context,deadline,
+        consume(){
+          if(state!=='transferred')return false;
+          state='consumed';
+          return clock()<deadline&&context.state==='running';
+        },
+        revoke(){if(state==='transferred')state='revoked';},
+      };
+    },
+  };
+}
+
+// An old capture stop may have timed out. A subsequent explicit retry
+// must establish that *that exact* authenticated session is gone. A denied
+// or unavailable DELETE is not proof; a scoped 404 means it is already gone.
+export async function confirmStudioRetirement({id,request,timeoutMs=2500}={}) {
+  if(typeof id!=='string'||!id||typeof request!=='function')return false;
+  const controller=new AbortController();
+  let timer;
+  try{
+    await Promise.race([
+      request('/api/sessions/'+encodeURIComponent(id),'DELETE',undefined,{signal:controller.signal}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('Studio retirement timeout'));},timeoutMs);}),
+    ]);
+    return true;
+  }catch(error){return error?.status===404;}
+  finally{clearTimeout(timer);}
+}
+
+export function studioReasonText(reason) {
+  if(typeof reason!=='string')return '';
+  const fixed={
+    'pcm-sustained-media-loss':'Sustained missing PCM audio frames; using Opus.',
+    'packet-timeout':'PCM packets stopped arriving; using Opus.',
+    'playout-stalled':'PCM playback stalled; using Opus.',
+    'pcm-prime-timeout':'PCM could not buffer enough audio; using Opus.',
+    'connection-lost':'Connection interrupted; retry PCM manually.',
+    'channel-closed':'PCM channel closed; using Opus.',
+    'worklet-error':'PCM playback processor failed; using Opus.',
+    'audio-context-closed':'Browser audio context closed; using Opus.',
+    'host-capture-failed':'Host audio capture failed; using Opus.',
+    'host-opt-in-off':'The host owner disabled PCM permission.',
+    'host-not-enabled':'Enable “Allow Studio PCM audio” on the host, then retry.',
+    'host-start-rejected':'Host refused PCM capture; check the selected audio output.',
+    'offer-not-acknowledged':'Host did not agree to the PCM profile.',
+    'offer-profile-mismatch':'Host returned a different PCM profile.',
+    'stop-unconfirmed':'Old PCM capture stop could not be confirmed; retry needs session cleanup.',
+    'start-gesture-expired':'Browser start permission expired while connecting; press Start PCM.',
+    'start-gesture-unavailable':'Browser could not start audio from that gesture; try Start PCM again.',
+    'retry-connecting':'Connecting the new authorized PCM session.',
+    'audio-disabled':'Sound is off.',
+    'stopped-by-viewer':'PCM stopped by you.',
+    'long-profile-unsupported':'This host does not support long PCM packets.',
+    'unsupported-host':'This host does not support Studio PCM.',
+    'rate-unsupported':'This sample rate is not available on the host.',
+    'insecure-origin':'PCM audio requires a secure browser origin.',
+    'browser-audio-unavailable':'This browser cannot prepare Studio PCM audio.',
+    'audio-context-create':'Browser audio context could not be created.',
+    'audio-context-resume':'Browser audio could not resume from this click.',
+    'audio-rate-or-worklet-unsupported':'Browser does not support this PCM sample rate or AudioWorklet.',
+    'worklet-load':'Browser PCM playback processor could not be loaded.',
+    'worklet-setup':'Browser PCM playback processor could not be prepared.',
+    'channel-setup':'PCM channel could not be prepared.',
+    'channel-open-timeout':'PCM data channel did not open in time.',
+    'invalid-profile':'Requested PCM profile is invalid.',
+  };
+  if(/^host-start-rejected-[45][0-9][0-9]$/.test(reason))return fixed['host-start-rejected'];
+  return fixed[reason]||'';
+}
+export function studioActualAudio({wanted,pcmActive,opusEnabled,videoMuted,ready,interrupted=false,pcmRequested=false,stage}={}){
+  if(wanted!==true)return 'Sound off';
+  if(pcmActive===true)return 'PCM active';
+  if(opusEnabled===true&&videoMuted!==true){
+    if(pcmRequested&&interrupted)return 'Opus (PCM interrupted)';
+    if(pcmRequested&&(stage==='fallback'||stage==='blocked'))return 'Opus (PCM unavailable)';
+    return 'Opus output';
+  }
+  if(opusEnabled===true&&videoMuted===true)return 'Opus muted by browser';
+  return ready?'Awaiting audio':'Connecting…';
+}
+
 export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
                                          bufferMode='balanced', clock=()=>performance.now(), AudioContextClass=globalThis.AudioContext,
-                                         WorkletNodeClass=globalThis.AudioWorkletNode} = {}) {
+                                         WorkletNodeClass=globalThis.AudioWorkletNode, startIntent=null, gestureCheck=studioUserGesture} = {}) {
   const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode,profile);
   const diagnostic={requested:isPCMFormat(profile)?pcmFormat(profile):null,
     bufferMode:mode,
-    selected:null,stage:'preparing',reason:'',receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
+    selected:null,stage:'preparing',reason:'',interrupted:false,receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
   const transition=(stage,reason='')=>{
     diagnostic.stage=stage; diagnostic.reason=reason;
     onDiagnostic?.({...diagnostic});
   };
   if (!isPCMFormat(profile) || typeof AudioContextClass !== 'function' ||
       typeof WorkletNodeClass !== 'function' || typeof api !== 'function') {
-    transition('fallback','browser-audio-unavailable');
+    startIntent?.cancel();transition('fallback','browser-audio-unavailable');
     return null;
   }
-  let ctx, node, gain, adapter;
+  let ctx, node, gain, adapter, startPermit=null, permitTimer=null, permitReason='';
+  let everActive=false;
+  let cleanupPromise=Promise.resolve({stopFailed:false});
   let confirmed=false, closed=false, starting=false, captureAttempted=false, hostStarted=false;
   let active=false, primed=false, sessionId=null, watchdog=null, lastPacket=0, lastStatsRequest=-Infinity;
   let rxPeak=0,rxMeterPackets=0;
@@ -174,7 +296,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       if(active){active=false;onActive?.(false);}
     } else if(!active) {
       // Disable Opus first. Gain opening is the final step of the transition.
-      active=true;onActive?.(true);
+      active=true;everActive=true;diagnostic.interrupted=false;onActive?.(true);
       if(!closed&&audioWanted()&&gain)gain.gain.value=1;
       else changeActive(false);
     }
@@ -187,23 +309,40 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     try{node.port.postMessage({type:'stats'});}catch{}
   }
   const path = () => '/api/sessions/'+encodeURIComponent(sessionId)+'/studio';
+  function clearPermit(reason='') {
+    startPermit?.revoke();startPermit=null;clearTimeout(permitTimer);permitTimer=null;
+    permitReason=reason;
+  }
+  function expirePermit(reason='start-gesture-expired') {
+    if(!startPermit||closed||starting)return;
+    clearPermit(reason);
+    if(confirmed)transition('waiting-gesture',reason);
+  }
+  const canStart=id=>!closed&&confirmed&&!starting&&Boolean(id)&&pc.connectionState==='connected'&&audioWanted();
   async function dispose(notifyHost=true, fallback=false, reportStopFailure=true, reason='stopped') {
-    if(closed) return;
+    if(closed)return cleanupPromise;
+    let finishCleanup;
+    cleanupPromise=new Promise(resolve=>{finishCleanup=resolve;});
     closed=true;
+    if(fallback&&everActive)diagnostic.interrupted=true;
+    clearPermit();startIntent?.cancel();
     transition(fallback?'fallback':'stopped',reason);
     clearInterval(watchdog);
     progress.reset();congestion.reset();
     changeActive(false);
     try { node?.port.postMessage({type:'stop'}); node?.disconnect(); gain?.disconnect(); } catch {}
     try { adapter?.close(); } catch {}
-    if(ctx) ctx.close().catch(()=>{});
+    try{ctx?.close()?.catch(()=>{});}catch{}
     let stopFailed=false;
     if(notifyHost && sessionId && captureAttempted) {
       try { await timeout(api(path(),'POST',{start:false}),2000); }
       catch { stopFailed=true; }
     }
     if(stopFailed && reportStopFailure) transition('fallback','stop-unconfirmed');
-    if(fallback || (stopFailed && reportStopFailure)) onFallback?.({stopFailed});
+    try{
+      if(fallback || (stopFailed && reportStopFailure)) onFallback?.({stopFailed,reason:diagnostic.reason,interrupted:diagnostic.interrupted});
+    }finally{finishCleanup({stopFailed});}
+    return cleanupPromise;
   }
   function maybeActivate() {
     if(!closed && hostStarted && primed && ctx.state === 'running' && audioWanted()) {
@@ -212,7 +351,13 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
   }
   let prepareFailure='audio-context-create';
   try {
-    ctx=new AudioContextClass({sampleRate:profile.rate});
+    if(startIntent){
+      prepareFailure='start-gesture-unavailable';
+      startPermit=await startIntent.claim(profile);
+      if(!startPermit)throw new Error('Studio gesture unavailable');
+      ctx=startPermit.context;
+      permitTimer=setTimeout(()=>expirePermit(),Math.max(0,startPermit.deadline-clock()));
+    }else ctx=new AudioContextClass({sampleRate:profile.rate});
     prepareFailure='audio-rate-or-worklet-unsupported';
     if(ctx.sampleRate!==profile.rate || !ctx.audioWorklet) throw new Error('Studio rate unsupported');
     prepareFailure='worklet-load';
@@ -273,43 +418,20 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     return null;
   }
 
-  return {
-    profile,
-    get active(){return active;},
-    diagnostics(){
-      requestStats();
-      return {...diagnostic,channelState:adapter.channel.readyState,contextState:ctx.state,
-        pcmGain:gain?.gain.value>0.5?'on':'off'};
-    },
-    offer:{version:pcmWireVersion(profile),...pcmFormat(profile)},
-    confirm(answer) {
-      if(closed) return false;
-      const selected=answer?.studioPCM;
-      confirmed=!closed && selected?.version===pcmWireVersion(profile) && samePCMFormat(profile,selected);
-      if(confirmed) {
-        diagnostic.selected=pcmFormat(profile);
-        transition('waiting-gesture');
-      } else {
-        const reason=selected?'offer-profile-mismatch':'offer-not-acknowledged';
-        void dispose(false,false,false,reason);
-        transition('fallback',reason);
-      }
-      return confirmed;
-    },
-    // Called only from a user gesture after confirmed offer/connected peer.
-    // Resume the audio context before asking the authorized host to capture.
-    async start(id) {
-      if(closed || !confirmed || starting || !id || pc.connectionState!=='connected' || !audioWanted()) return false;
-      starting=true; sessionId=id;
+  async function beginStart(id,alreadyResumed,authorizedDeadline=Infinity) {
+      if(!canStart(id))return false;
+      starting=true;sessionId=id;clearPermit();
       let startFailure='audio-context-resume';
       transition('starting',startFailure);
       try {
-        await timeout(ctx.resume(),1500);
+        if(!alreadyResumed)await timeout(ctx.resume(),1500);
         if(closed || !audioWanted() || ctx.state!=='running') throw new Error('Studio audio unavailable');
         startFailure='channel-open-timeout'; transition('starting',startFailure);
         const deadline=clock()+1500;
         while(adapter.channel.readyState!=='open' && clock()<deadline && !closed) await sleep(20);
-        if(closed || !audioWanted() || adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
+        if(closed || !audioWanted() || ctx.state!=='running' || pc.connectionState!=='connected' ||
+           adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
+        if(clock()>=authorizedDeadline){startFailure='start-gesture-expired';throw new Error('Studio gesture expired');}
         startFailure='host-start-rejected'; transition('starting',startFailure);
         captureAttempted=true;
         lastPacket=clock();
@@ -322,6 +444,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         }
         if(result?.active!==true) throw new Error('Studio capture unavailable');
         if(!audioWanted()){await dispose(true,false,true,'stopped-by-viewer');return false;}
+        if(pc.connectionState!=='connected'){await dispose(true,true,true,'connection-lost');return false;}
         hostStarted=true; progress.reset();congestion.reset();lastWatchdog=clock(); transition('awaiting-packets'); maybeActivate();
         watchdog=setInterval(()=>{
           if(closed)return;
@@ -347,6 +470,53 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         await dispose(true,true,true,startFailure);
         return false;
       }
+
+  }
+
+  return {
+    profile,
+    get active(){return active;},
+    diagnostics(){
+      requestStats();
+      return {...diagnostic,channelState:adapter.channel.readyState,contextState:ctx.state,
+        pcmGain:gain?.gain.value>0.5?'on':'off'};
+    },
+    offer:{version:pcmWireVersion(profile),...pcmFormat(profile)},
+    confirm(answer) {
+      if(closed) return false;
+      const selected=answer?.studioPCM;
+      confirmed=!closed && selected?.version===pcmWireVersion(profile) && samePCMFormat(profile,selected);
+      if(confirmed) {
+        diagnostic.selected=pcmFormat(profile);
+        transition(startPermit?'waiting-connection':'waiting-gesture',startPermit?'retry-connecting':permitReason);
+      } else {
+        const reason=selected?'offer-profile-mismatch':'offer-not-acknowledged';
+        void dispose(false,false,false,reason);
+        transition('fallback',reason);
+      }
+      return confirmed;
+    },
+    // Existing connected lane requires a real browser gesture. An automatic
+    // attempt is permitted only with the one-use context reserved synchronously
+    // by the same explicit retry action, never on a generic reconnect.
+    start(id,event) {
+      if(!gestureCheck(event))return Promise.resolve(false);
+      return beginStart(id,false);
+    },
+    get hasPendingStart(){return Boolean(startPermit)&&!closed&&!starting;},
+    whenStopped(){return cleanupPromise;},
+    startAuthorized(id) {
+      if(!startPermit||!canStart(id))return Promise.resolve(false);
+      const deadline=startPermit.deadline,allowed=startPermit.consume();
+      clearPermit();
+      if(!allowed){transition('waiting-gesture','start-gesture-expired');return Promise.resolve(false);}
+      return beginStart(id,true,deadline);
+    },
+    connectionLost() {
+      if(closed)return Promise.resolve();
+      if(starting||captureAttempted||hostStarted||active)return dispose(true,true,true,'connection-lost');
+      expirePermit('connection-lost');
+      return Promise.resolve();
     },
     stop(){return dispose(true,false,true,'stopped-by-viewer');},
     fallback(reason='host-capture-failed'){return dispose(true,true,true,reason==='host-opt-in-off'?reason:'host-capture-failed');},
