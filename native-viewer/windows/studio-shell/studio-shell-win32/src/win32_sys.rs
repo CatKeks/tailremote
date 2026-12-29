@@ -154,7 +154,6 @@ pub struct CREATESTRUCTW {
 }
 
 #[repr(C)]
-#[derive(Default)]
 pub struct MSG {
     pub hwnd: HWND,
     pub message: u32,
@@ -163,6 +162,12 @@ pub struct MSG {
     pub time: u32,
     pub pt: POINT,
     pub lPrivate: u32,
+}
+
+impl Default for MSG {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 #[repr(C)]

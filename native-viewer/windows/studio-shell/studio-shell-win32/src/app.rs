@@ -894,11 +894,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
             last_tick = Instant::now();
         }
 
-        if let Some(err) = smoke_error {
-        return Err(err);
-    }
-
-    if config.ci_smoke {
+        if config.ci_smoke {
             let elapsed_ms = smoke_start.elapsed().as_millis() as u64;
             let half_ms = ((config.duration_sec * 500.0) as u64).max(500);
 
@@ -1002,11 +998,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
 
     let report_json = format!(
         "{{\n  \"mode\": \"{}\",\n  \"external_hwnd_embedded\": true,\n  \"viewport_width\": {},\n  \"viewport_height\": {},\n  \"dpi_scale\": {:.2},\n  \"ui_redraw_count\": {},\n  \"cpu_percent\": {:.2},\n  \"working_set_mb\": {:.2},\n  \"private_bytes_mb\": {:.2},\n  \"close_duration_ms\": {:.2},\n  \"gpu_adapter\": \"{}\",\n  \"active_decode_path\": \"{}\",\n  \"physical_hw_verified\": {},\n  \"decode_p50_us\": {:.2},\n  \"decode_p95_us\": {:.2},\n  \"render_p50_us\": {:.2},\n  \"render_p95_us\": {:.2},\n  \"achieved_video_fps\": {:.2},\n  \"pass1_video_frames_rendered\": {},\n  \"pass1_audio_frames_rendered\": {},\n  \"pass2_video_frames_rendered\": {},\n  \"pass2_audio_frames_rendered\": {},\n  \"steady_state_audio_underruns\": {},\n  \"total_audio_underruns\": {}\n}}\n",
-        if let Some(err) = smoke_error {
-        return Err(err);
-    }
-
-    if config.ci_smoke { "ci_smoke_external_hwnd" } else { "interactive" },
+        if config.ci_smoke { "ci_smoke_external_hwnd" } else { "interactive" },
         config.width,
         config.height,
         dpi_final,
