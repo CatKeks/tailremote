@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio]
+    branches: [studio, studio-pcm-contract]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -29,7 +29,11 @@ jobs:
       - name: Web and minifier regressions
         run: |
           python3 scripts/minify-web.py --check
-          node --test tests/*.test.mjs
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire"
+          "$RUNNER_TEMP/tr-studio-pcm-wire"
+          STUDIO_PCM_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-wire" node --test tests/*.test.mjs
+          cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire-san"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           python3 tests/web_smoke.py
 
   mac:
