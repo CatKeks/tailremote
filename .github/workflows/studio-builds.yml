@@ -1,126 +1,19 @@
-name: Studio development builds
+name: Studio Windows baseline fixed extraction retry
 
 on:
   push:
-    branches: [studio]
-  workflow_dispatch:
-    inputs:
-      platform:
-        description: Build only the requested platform
-        required: true
-        default: all
-        type: choice
-        options: [all, windows, mac-intel, mac-arm64, web]
+    branches: [studio-build-windows]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-${{ github.ref }}
+  group: studio-windows-baseline-retry
   cancel-in-progress: true
 
 jobs:
-  web-and-wire:
-    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'web')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Verify runner and tools
-        run: |
-          node --version
-          cc --version
-          npm install -g --ignore-scripts esbuild@0.28.2 terser@5.44.1
-      - name: Web and minifier regressions
-        run: |
-          python3 tests/studio_cmake_extract.py
-          python3 scripts/minify-web.py --check
-          node --test tests/*.test.mjs
-          python3 tests/web_smoke.py
-
-  mac:
-    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'mac-intel' || inputs.platform == 'mac-arm64')
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platform == 'mac-arm64' && '[{"arch":"arm64","runner":"macos-15"}]' || github.event_name == 'workflow_dispatch' && inputs.platform == 'mac-intel' && '[{"arch":"x86_64","runner":"macos-15-intel"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      ARCH: ${{ matrix.arch }}
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-      SIGN_IDENTITY: '-'
-      HARDENED_RUNTIME: '0'
-      TAILREMOTE_UI_TEST: '0'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Record actual architecture and SDK
-        run: |
-          test "$(uname -m)" = "$ARCH"
-          sw_vers
-          swift --version
-          xcodebuild -version
-          xcrun --show-sdk-version
-          cmake --version
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: tailrtc/.deps/mbedtls-min
-          key: studio-mbedtls-macos-${{ matrix.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
-      - name: Build pinned transport dependency
-        run: ./tailrtc/scripts/build_mbedtls_min.sh
-      - name: Run native tests on this architecture
-        run: swift test --package-path macos --arch "$ARCH" --filter HostHTTPServerTests
-      - name: Install pinned web minifiers
-        run: |
-          npm install --prefix "$RUNNER_TEMP/studio-web" --no-save --ignore-scripts esbuild@0.28.2 terser@5.44.1
-          if [[ "$ARCH" == arm64 ]]; then pkg=darwin-arm64; else pkg=darwin-x64; fi
-          ESBUILD_BIN="$RUNNER_TEMP/studio-web/node_modules/@esbuild/$pkg/bin/esbuild"
-          test "$("$ESBUILD_BIN" --version)" = '0.28.2'
-          echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
-          echo "TERSER_PATH=$RUNNER_TEMP/studio-web/node_modules/.bin/terser" >> "$GITHUB_ENV"
-      - name: Build ad-hoc-signed app (not notarized)
-        run: ./macos/build.sh --release
-      - name: Verify app architecture, deployment target, packaging
-        shell: bash
-        run: |
-          set -euo pipefail
-          APP='macos/.build/TailRemote.app'
-          BIN="$APP/Contents/MacOS/TailRemote"
-          test "$(lipo -archs "$BIN")" = "$ARCH"
-          xcrun vtool -show-build "$BIN" | tee "$RUNNER_TEMP/studio-vtool.txt"
-          grep -Eq 'minos[[:space:]]+13\.0(\.0)?$' "$RUNNER_TEMP/studio-vtool.txt"
-          test -f "$APP/Contents/Resources/Web/index.html"
-          codesign --verify --deep --strict "$APP"
-          mkdir -p studio-dist/stage
-          cp -R "$APP" studio-dist/stage/
-          cp LICENSE THIRD_PARTY_LICENSES.md studio-dist/stage/
-          cp docs/STUDIO-TESTING.md studio-dist/stage/
-          printf '%s\n' "$GITHUB_SHA" > studio-dist/stage/SOURCE-COMMIT.txt
-          cp studio-dist/stage/SOURCE-COMMIT.txt studio-dist/
-          ditto -c -k --keepParent studio-dist/stage/TailRemote.app "studio-dist/TailRemote-Studio-macOS-$ARCH.zip"
-          hdiutil create -volname 'TailRemote Studio TEST' -srcfolder studio-dist/stage -ov -format UDZO "studio-dist/TailRemote-Studio-macOS-$ARCH.dmg"
-          unzip -t "studio-dist/TailRemote-Studio-macOS-$ARCH.zip"
-          hdiutil verify "studio-dist/TailRemote-Studio-macOS-$ARCH.dmg"
-          cp LICENSE THIRD_PARTY_LICENSES.md docs/STUDIO-TESTING.md studio-dist/
-          (cd studio-dist && shasum -a 256 *.zip *.dmg > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: studio-macos-${{ matrix.arch }}-adhoc-${{ github.sha }}
-          path: |
-            studio-dist/*.zip
-            studio-dist/*.dmg
-            studio-dist/*.txt
-            studio-dist/LICENSE
-            studio-dist/*.md
-          if-no-files-found: error
-          retention-days: 14
-
   windows:
-    if: github.ref == 'refs/heads/studio' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    if: github.ref == 'refs/heads/studio-build-windows'
     runs-on: windows-2022
     timeout-minutes: 45
     env:

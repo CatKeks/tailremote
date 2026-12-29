@@ -8,7 +8,7 @@ The initial [baseline run](https://github.com/CatKeks/tailremote/actions/runs/52
 
 ## Find the correct build
 
-After a successful [Studio development builds workflow](https://github.com/CatKeks/tailremote/actions/workflows/studio-builds.yml?query=branch%3Astudio), open its run page, confirm the branch is `studio`, and download the matching artifact:
+For the Windows-only fixed-extraction retry, the dedicated branch is `studio-build-windows` (same ordinary baseline host, not the experimental PCM branches). After a successful [Studio development builds workflow](https://github.com/CatKeks/tailremote/actions/workflows/studio-builds.yml?query=branch%3Astudio), open its run page, confirm the branch is `studio` or the dedicated Windows baseline retry `studio-build-windows`, and download the matching artifact:
 
 | Device hosting remote desktop | Artifact |
 |---|---|
