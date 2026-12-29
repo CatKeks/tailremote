@@ -14,7 +14,7 @@ The proof still runs both endpoints in one process with a localhost-only impairm
 - Adapter playout metadata is **not** a packed network header. `SessionMeta` (96 bytes x64) and `StatusMeta` (40), `AudioMeta` (72), `VideoMeta` (72), `CallbacksV1` (56) are `#[repr(C)]` worker callback values.
 - `SessionMeta`: ABI version/struct size, generation, epoch, sample rate, channels, format, video codec, dimensions/FPS, expected bounded frame counts, host requested room mode, initial actual mode and reason, explicit fallback/music/talkback flags.
 - Audio: sample interval position, monotonically increasing block sequence, frame count, exact PCM profile, `pts_us = floor(sample_position*1e6/sample_rate)` (no accumulating integer timestamp drift), session-monotonic capture stamp, quality: Direct/FecExact/DecodedOpus/OpusPlc/Fade/Muted. Decoded Opus and PLC are not bitperfect; fade/mute are explicitly degraded.
-- Video: AU sequence, PTS and DTS (fixture no B frames), capture stamp, dimensions, H264 Annex-B, KEYFRAME and DISCONTINUITY flags. 150ms common source timeline playout deadline bounds audio and video; receiver emits only complete actual received fragments by nominal deadline. Reassembly ≤16 future frames, ≤13 fragments of 1000 bytes per AU; missed AU → next IDR/discontinuity, never invent a frame. Actual encoder rate control and production GOP/keyframe request are future work (fixture uses independently decodable IDRs).
+- Video: AU sequence, PTS and DTS (fixture no B frames), capture stamp, dimensions, H264 Annex-B, KEYFRAME and DISCONTINUITY flags. 150ms common source timeline playout deadline bounds audio and video; receiver emits only complete actual received fragments by nominal deadline. Reassembly implementation ≤16 future frames, ≤13 fragments of 1000 bytes per AU; missed AU → next IDR/discontinuity, never invent a frame. Actual encoder rate control and production GOP/keyframe request are future work (fixture uses independently decodable IDRs).
 - Session monotonic time != UNIX/wall time. PTS is media timeline; do **not** pass its value into a wall-clock latency field.
 
 ### Owner room policy and guest experience
@@ -27,7 +27,7 @@ Control handshake v3 is an authenticated state machine: JOIN (viewer) → host p
 
 ### Adapter scheduling and lifecycle
 
-One non-RT Rust dispatch worker (factory creates sink inside that worker). Queues 16 audio blocks and 4 video AUs, one coalesced latest status; data is owned and bounded. At most eight audio callbacks consecutively when video is also queued. Callbacks return accepted (0), accepted with sink eviction (1), backpressure (-4) or error. Queue overflow is visible, marked as discontinuity on next accepted data, no silent splicing; never block/decode on the receiver lock. Gap in video requires next IDR; sequence, profile, lengths, PTS/sample position, epoch/generation guarded. A new generation rejects the old epoch and counters reset. Stop drains bounded queue and joins worker; no callback after return, no media accepted after stop. Callbacks must be synchronous and nonblocking: a hung foreign callback cannot be forcibly interrupted safely by this worker. The fixture measures schedule and metadata, not actual DAC/monitor latency or continuous device-clock drift compensation.
+One non-RT Rust dispatch worker (factory creates sink inside that worker). Queues 16 audio blocks and 4 video AUs, one coalesced latest status; data is owned and bounded. At most eight audio callbacks consecutively when video is also queued. Callbacks return accepted (0), accepted with sink eviction (1), backpressure (-4) or error. Queue overflow is visible, marked as discontinuity on next accepted data, no silent splicing; never block/decode on the receiver lock. Gap in video requires next IDR; sequence, profile, lengths, PTS/sample position, epoch/generation guarded. A new generation rejects the old epoch and counters reset. Stop drains bounded queue and joins worker; no callback after return, no media accepted after stop. Callbacks must be synchronous and nonblocking: a hung foreign callback cannot be forcibly interrupted safely by this worker. The fixture measures schedule and metadata, not actual DAC/monitor latency or continuous device-clock drift compensation. The adapter callback queue is count-bounded; it doesn't yet independently expire work by enqueue age. Production should drop stale queued media by freshness deadline, not increase buffering indefinitely.
 
 ## Wiring the existing native viewer (no duplicate Win32 UI)
 
@@ -81,3 +81,30 @@ target/adapter_header
 ```
 
 OpenH264 is an optional test dependency (OpenH264-rs version pinned, bundled source); separate licensing/patent audit before distribution is required. No test binaries or user media are distributed. CI builds Windows x64, Linux x64 and macOS 15 Intel/ARM where runners are available; deployment target 13.0 does not prove running the user's Ventura 13.7.8. Real audio/video driver integration and physical A/B against Parsec remain pending.
+
+## Actual test evidence
+
+Code and locked graph: [e8e2ba3b1df1a1c99d429c4a89be623d299b365c](https://github.com/CatKeks/tailremote/commit/e8e2ba3b1df1a1c99d429c4a89be623d299b365c).
+[CI run 52609742496](https://github.com/CatKeks/tailremote/actions/runs/52609742496). `Cargo.lock` SHA256 `e0e2b79ed38ebb73896bd4a398eeb82b39501d9e91b25f3f81de1fd36c63e5e3`. Linux x86-64 runner: 4 adapter + 12 existing transport tests passed; actual secure media smoke and C header/link layout binary passed (ELF x86-64). [Linux report artifact](https://github.com/CatKeks/tailremote/actions/runs/52609742496/artifacts/18182800789). Actual results as recorded.
+
+| Linux test | Exact blocks / expected | Actual decoded Opus blocks | PLC/fade/mute blocks | Real decoded H264 AUs / source | Control replies | Audio playout p95 (ms) | Max dispatch callback µs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| adapter-trait-pcm48 | 800/800 | 0 | 0 | 60/60 | 40/40 | 151.481 | 189 |
+| adapter-cabi-pcm44-drift | 1470/1470 | 0 | 0 | 120/120 | 80/80 | 152.392 | 202 |
+| adapter-cabi-hybrid-gap | 681/2000 | 632 | 687 | 97/150 | 100/100 | 151.744 | 123 |
+
+Generation1 Rust trait path: 48k16 2s, 96,000 stereo frames exact, no receiver/sink metadata, sequence, eviction or queue failures. Generation2 C callback path: 44.1k16 4s with simulated +250ppm capture drift (-1.000ms source-wall delta), 176,400 frames exact, first audio PTS zero, last=3,997,278us, no duplicated or skipped samples. Fresh epoch and stale old-generation push rejected on reconnect; closed push rejected after stop. Generation3 C callback path requested Hybrid, 48k16, 5s 6Mbps, 25–75ms one-way, .5% seeded loss and total outage 656ms: all 240,000 stereo-frame positions represented, but 34.05% exact, 31.60% actual Opus repair, 34.35% concealment (31 decoder PLC, 2 fade and 654 mute blocks). These degraded portions are **not** audio recovered. 97 complete received H264 frames decoded, 53 missing, video marked discontinuity at recovery. Host reliable status observed: PCM (policy) → Opus (congestion) → Probe25 → Probe50. No full recovery in this short run; 12s recovery experiment documented separately. All 100 control replies; outage control tail RTT high. No callback queue overflow in smoke; maximum queued audio/video 1, receiver peak 5 frames, zero callback data/PTS/sequence errors; separate deliberately blocked fixture validated 16 queued audio blocks and explicit full rejection.
+
+Encoded bars happened to produce maximum AU **577 bytes**. Actual H264 payload bytes, arrival/decode/gap behavior verified, but a multi-fragment AU (>1000 bytes) was **not** exercised by this particular H264 fixture. Larger/burst GOP tests and actual native renderer integration are next, not implied by this green CI. All numbers are synthetic localhost measurement; not monitor/DAC latencies, physical Ventura or Cubase tests.
+
+Windows x86-64 runner: 4 adapter + 12 existing transport tests passed; actual secure media smoke and PE32+ x86-64 DLL built. [Windows report artifact](https://github.com/CatKeks/tailremote/actions/runs/52609742496/artifacts/18183270843). Windows checkout uses CRLF (file hash `c73ea94509d09b1939cda0a49de49c7cd7a785b3f97489762de253363f96e086`); normalized TOML text matched the committed LF lock byte for byte, and `cargo fetch --locked` succeeded.
+
+| Windows test | Exact blocks / expected | Actual decoded Opus blocks | PLC/fade/mute blocks | Real decoded H264 AUs / source | Control replies | Audio playout p95 (ms) | Max dispatch callback µs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| adapter-trait-pcm48 | 800/800 | 0 | 0 | 60/60 | 40/40 | 152.732 | 290 |
+| adapter-cabi-pcm44-drift | 1470/1470 | 0 | 0 | 120/120 | 80/80 | 153.039 | 240 |
+| adapter-cabi-hybrid-gap | 719/2000 | 698 | 583 | 107/150 | 100/100 | 152.209 | 191 |
+
+Generation2 applied the same synthetic -1ms source clock delta; 100% exact stereo PCM and 120 actual decoded H264 frames. Generation3 outage: 35.95% exact, 34.90% actual Opus, 29.15% concealment (39 PLC, 2 fade, 542 mute), 107/150 complete video. Automatic status and generation/stop behavior as on Linux. All control replies, zero sequence/metadata/callback errors, peak audio queue2/video1, and actual AUs again <=577B. Windows C-compatible callback table was exercised in Rust; external C compiler/link test ran on Linux, not Windows. No actual user Windows PC/driver was touched.
+
+macOS 15 Intel and ARM jobs queued as of the Windows completion. Previous Guard recovery laboratory passed the Intel macOS 15 runner, not this H264/callback revision. Do not mark this artifact Mac-compatible until those jobs execute; real Ventura/TLS/audio/video device hardware is separately unverified.
