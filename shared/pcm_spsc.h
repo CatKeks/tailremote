@@ -1,0 +1,98 @@
+/* Single-producer/single-consumer outbound PCM handoff. Caller owns the audio
+ * clock and authorization; this queue is not a receiver jitter buffer. */
+#ifndef TR_PCM_SPSC_H
+#define TR_PCM_SPSC_H
+
+#include "pcm_audio_wire.h"
+#include <stdatomic.h>
+
+#define TR_PCM_SPSC_MAX_CAPACITY 32u
+
+typedef struct {
+    size_t len;
+    uint64_t enqueue_us;
+    uint8_t payload[TR_PCM_MAX_PACKET];
+} tr_pcm_spsc_item;
+
+typedef struct {
+    uint32_t capacity;
+    _Atomic(uint32_t) head;
+    _Atomic(uint32_t) tail;
+    _Atomic(uint32_t) full_drops;
+    _Atomic(uint32_t) stale_drops;
+    tr_pcm_spsc_item items[TR_PCM_SPSC_MAX_CAPACITY];
+} tr_pcm_spsc;
+
+/* Both threads must be stopped before initialization/reset; refuse platforms
+ * on which the required atomics would silently become blocking operations. */
+static inline int tr_pcm_spsc_init(tr_pcm_spsc *q, uint32_t capacity) {
+    if (!q || capacity < 1u || capacity > TR_PCM_SPSC_MAX_CAPACITY) return 0;
+    /* Slot indexing uses a power-of-two capacity so uint32 position wrap does
+     * not create a slot collision. */
+    if (capacity & (capacity - 1u)) return 0;
+    q->capacity = capacity;
+    atomic_init(&q->head, 0u);
+    atomic_init(&q->tail, 0u);
+    atomic_init(&q->full_drops, 0u);
+    atomic_init(&q->stale_drops, 0u);
+    int lock_free = atomic_is_lock_free(&q->head) && atomic_is_lock_free(&q->tail) &&
+        atomic_is_lock_free(&q->full_drops) && atomic_is_lock_free(&q->stale_drops);
+    if (!lock_free) q->capacity = 0u;
+    return lock_free;
+}
+
+/* Producer only. Copy into one preallocated slot; the producer never changes
+ * the consumer's tail or overwrites unread memory. Use the same monotonic
+ * time source in producer and consumer for queue age, separate from media time. */
+static inline int tr_pcm_spsc_push(tr_pcm_spsc *q, const uint8_t *packet, size_t len,
+                                   uint64_t enqueue_us) {
+    if (!q || !packet || !q->capacity || q->capacity > TR_PCM_SPSC_MAX_CAPACITY ||
+        (len != TR_PCM_HEADER + TR_PCM_SAMPLES * 2u && len != TR_PCM_MAX_PACKET) ||
+        memcmp(packet, "TRP2", 4u) != 0) return 0;
+    uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    if (head - tail >= q->capacity) {
+        atomic_fetch_add_explicit(&q->full_drops, 1u, memory_order_relaxed);
+        return 0;
+    }
+    tr_pcm_spsc_item *item = &q->items[head & (q->capacity - 1u)];
+    item->len = len;
+    item->enqueue_us = enqueue_us;
+    memcpy(item->payload, packet, len);
+    atomic_store_explicit(&q->head, head + 1u, memory_order_release);
+    return 1;
+}
+
+/* Consumer only. Reject stale queue items before trying the network. If a
+ * producer publishes after the consumer sampled now_us, leave the future item
+ * for the next fresh time sample; an actual clock reset needs external rebase.
+ * No waiting/retry of old audio. Returns payload
+ * length, zero if no fresh packet, -1 on invalid output capacity/argument.
+ * If a packet cannot fit out, it is left for a later correctly sized pop. */
+static inline int tr_pcm_spsc_pop(tr_pcm_spsc *q, uint64_t now_us, uint64_t max_age_us,
+                                  uint8_t *out, size_t out_capacity, uint64_t *enqueue_us) {
+    if (!q || !out || !q->capacity || q->capacity > TR_PCM_SPSC_MAX_CAPACITY) return -1;
+    /* At most one queue's capacity is inspected per call even while a producer
+     * concurrently fills newly freed slots. */
+    for (uint32_t i = 0; i < q->capacity; ++i) {
+        uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+        uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+        if (tail == head) return 0;
+        const tr_pcm_spsc_item *item = &q->items[tail & (q->capacity - 1u)];
+        if (now_us < item->enqueue_us) return 0;
+        if (now_us - item->enqueue_us > max_age_us) {
+            atomic_fetch_add_explicit(&q->stale_drops, 1u, memory_order_relaxed);
+            atomic_store_explicit(&q->tail, tail + 1u, memory_order_release);
+            continue;
+        }
+        if (item->len > out_capacity) return -1;
+        size_t len = item->len;
+        memcpy(out, item->payload, len);
+        if (enqueue_us) *enqueue_us = item->enqueue_us;
+        atomic_store_explicit(&q->tail, tail + 1u, memory_order_release);
+        return (int)len;
+    }
+    return 0;
+}
+
+#endif

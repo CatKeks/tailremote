@@ -1,0 +1,33 @@
+# Native PCM capture core — packetizer and audio-thread handoff
+
+Parent: [synthetic duplex transport](STUDIO-PCM-DUPLEX-TRANSPORT.md), verified [commit 2462045](https://github.com/CatKeks/tailremote/commit/24620456972ac43f1bfa77d80a26187504926968), successful [CI](https://github.com/CatKeks/tailremote/actions/runs/52493423339). This branch builds reusable device-independent native capture components, not a working native audio feature. No production host or viewer starts using PCM on this branch. No physical device, microphone permission, OS driver, virtual microphone, resampling, playout, or A/V sync is implemented by these utilities.
+
+## Capture core
+
+- `shared/pcm_capture.h`: explicit same-rate stereo capture input (actual native float32, S16, or true S24-in-int32) to fixed signed S16/S24 TRP2 packets, 120 frames, at 44.1/48 kHz. The internal normalized float source is never transmitted as float32. **Reject S16→S24 up-padding**; the old 16-bit Opus tap is not a true 24-bit source. Preserve same-depth integer samples exactly; quantize from native float once, with explicit clipping. Reject invalid/NaN/out-of-range blocks before mutating state.
+- Arbitrary capture block lengths up to 8192 frames, known input rate and sample-clock frame position; rate mismatch is rejected rather than silently resampled. A discontinuity is explicit and must trigger authenticated epoch/receiver queue reset before rebasing. Sequence and frame position advance even if the nonblocking output queue drops a packet. No stale retries, no allocations, no device access.
+- `shared/pcm_spsc.h`: lock-free single-producer/single-consumer fixed-capacity (power-of-two 1–32 packets) handoff from capture callback to transport I/O. Producer cannot overwrite unread slots; on full it drops incoming frames, consumer discards older-than-budget items before network send, age uses same monotonic clock on both threads. No unbounded pending media; no blocking lock. Runtime initialization rejects non-lock-free atomics. A future publish-time clock sample is deferred, not falsely considered stale. Profile/clock resets require both threads stopped and explicit session lifecycle; no reset while live.
+- This queue is an outbound handoff, not browser playout jitter buffering. It does not measure or solve audio/video timing, sample-rate drift, network jitter or actual end-to-end latency.
+
+## Verification
+
+Local C11 build with strict warnings, AddressSanitizer/UndefinedBehaviorSanitizer, and ThreadSanitizer all passed. Test includes 44.1/48 kHz and S16/S24, true 24-bit precision below a 16-bit LSB, exact signed native input, arbitrary capture lengths, invalid block atomicity, mismatch/discontinuity/rebase, sequence/frame/queue counter wrap, capacity/time drops, and 100000 concurrent producer attempts. Every accepted packet checked for intact samples and monotonic sequence; full queue drops counted, no corruption in the accepted sequence. These stress runs intentionally overproduce; their drop counts are not real network or playback performance measurements. Linux C11 tests only; do not infer Swift/Windows build compatibility or hardware capture quality.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_capture.c -o /tmp/pcm-capture -pthread
+/tmp/pcm-capture
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_capture.c -o /tmp/pcm-capture-asan -pthread
+ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 /tmp/pcm-capture-asan
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=thread tests/media/pcm/pcm_capture.c -o /tmp/pcm-capture-tsan -pthread
+TSAN_OPTIONS=halt_on_error=1 /tmp/pcm-capture-tsan
+```
+
+## Next native capture/playback work
+
+1. **Windows pre-Opus tap**: inspect `windows/host/rtc/Loopback.cpp` (upstream hardcodes 48 kHz stereo PCM16 input); negotiate actual WASAPI shared endpoint/native float or true S24 source, check format support, channel layout and sample timestamps, explicit selected device, and quality resampling only where needed to the selected 44.1/48 profile. Keep exclusive ASIO limitation and verify Cubase with FlexASIO WASAPI Shared. Preserve legacy Opus tap; never label zero-padded S16 as 24-bit.
+2. **macOS pre-Opus tap**: `TailRTCBackend+Audio.swift` currently converts ScreenCaptureKit float input to Int16 before the Opus encoder. Feed its real planar/interleaved source before quantization. Verify actual sample buffer rate/layout, runtime ScreenCaptureKit/AudioToolbox availability on Intel Ventura and ARM; use explicit validated resampling if needed rather than assuming requested sample rate equals hardware. C adapter must hide atomics from Swift and preserve realtime lifetime.
+3. **Transport production boundary**: scoped API/queue worker (capture thread copies only; network I/O consumes fresh packets using actual negotiated format), per-session counters/drop telemetry, explicit authorized version/profile/direction acknowledgement in existing session signaling. No native or viewer capture prior to consent; clean profile reset and Opus fallback. Validate long-duration PCM TX/RX and control under loss/RTT/overload; the existing browser/native test covers only a few synthetic packets on loopback.
+4. **Playback and reverse source**: browser AudioWorklet output from bounded reorder/jitter queue, selected AudioContext rate/validated resampler and clock drift; local device input only on explicit secure-context user action with mute/revoke. Native destination routes to a deliberately selected virtual audio endpoint for remote applications (not only speakers). Evaluate Windows virtual cable endpoints and macOS BlackHole as optional explicit routes; no automatic driver installation. Native OS-level virtual microphone driver remains separate engineering/distribution. Voice/talkback must not leak into program monitoring or the remote DAW recording unless requested.
+5. **A/V sync and physical matrix**: calibrate capture frame/sample count against host monotonic media clock and video RTP or measured presentation; separate low-latency Studio target from AV Sync. Instrument audible latency, A/V offset, underruns, long-run drift, sustained bitrate, device/rate changes, reconnect, and test on Windows x64, Intel Ventura 13.7.x, ARM macOS. Preserve output sample precision on the wire, do not promise DAC-bit-perfect after OS mixer/resampler. Test direct LAN then Tailscale direct vs relay, record route/RTT and measured values.
+
+No production drivers, virtual input routes or installation files have been verified from this branch. Keep the baseline test builds and the previous receive/duplex branches isolated until review and real-device verification.

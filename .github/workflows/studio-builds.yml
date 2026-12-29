@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport]
+    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -36,8 +36,27 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           python3 tests/web_smoke.py
 
+  native-capture-core:
+    if: github.ref == 'refs/heads/studio-pcm-capture-core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Native source packetization and concurrent handoff
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_capture.c -o "$RUNNER_TEMP/pcm-capture" -pthread
+          "$RUNNER_TEMP/pcm-capture"
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_capture.c -o "$RUNNER_TEMP/pcm-capture-asan" -pthread
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-asan"
+      - name: Native audio handoff ThreadSanitizer
+        run: |
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=thread tests/media/pcm/pcm_capture.c -o "$RUNNER_TEMP/pcm-capture-tsan" -pthread
+          TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
+
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport'
+    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
