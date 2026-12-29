@@ -442,7 +442,13 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 .set("fullDrops",static_cast<uint64_t>(pcm.counters.full_drops))
                 .set("staleDrops",static_cast<uint64_t>(pcm.counters.stale_drops))
                 .set("transportDrops",static_cast<uint64_t>(pcm.counters.transport_drops))
-                .set("revokedDrops",static_cast<uint64_t>(pcm.counters.revoked_drops));
+                .set("revokedDrops",static_cast<uint64_t>(pcm.counters.revoked_drops))
+                .set("cwndDrops",static_cast<uint64_t>(pcm.counters.cwnd_drops))
+                .set("flightDrops",static_cast<uint64_t>(pcm.counters.flight_drops))
+                .set("peerDrops",static_cast<uint64_t>(pcm.counters.peer_drops))
+                .set("controlDrops",static_cast<uint64_t>(pcm.counters.control_drops))
+                .set("dtlsDrops",static_cast<uint64_t>(pcm.counters.dtls_drops))
+                .set("otherDrops",static_cast<uint64_t>(pcm.counters.other_drops));
         }
         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
         reply(res, doc);

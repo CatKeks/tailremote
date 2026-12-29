@@ -250,6 +250,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->studio_pcm_tx_handed, 0u);
     atomic_init(&rtc->studio_pcm_tx_transport_drops, 0u);
     atomic_init(&rtc->studio_pcm_tx_revoked_drops, 0u);
+    for(unsigned i=0;i<TAILRTC_STUDIO_ADMIT_COUNT;i++)atomic_init(&rtc->studio_pcm_tx_admission_drops[i],0u);
     tr_pcm_format tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
     if (rtc->config.studio_pcm_tx_enabled && tr_pcm_format_valid(tx_format)) {
         uint32_t cap = rtc->config.studio_pcm_tx_queue_packets ? rtc->config.studio_pcm_tx_queue_packets : 8u;

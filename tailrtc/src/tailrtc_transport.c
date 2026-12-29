@@ -272,9 +272,15 @@ static void drain_studio_pcm(tailrtc_t *rtc)
             atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops, 1u, memory_order_relaxed);
             continue;
         }
-        if (tailrtc_sctp_try_send_studio_pcm(rtc->sctp, packet, (size_t)n, tailrtc_now_ms()) == 0)
-            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_handed, 1u, memory_order_relaxed);
-        else atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops, 1u, memory_order_relaxed);
+        tailrtc_studio_admit_reason_t reason=TAILRTC_STUDIO_ADMIT_OTHER;
+        if (tailrtc_sctp_try_send_studio_pcm_reason(rtc->sctp,packet,(size_t)n,tailrtc_now_ms(),&reason)==0)
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_handed,1u,memory_order_relaxed);
+        else {
+            if(reason<=TAILRTC_STUDIO_ADMIT_OK||reason>=TAILRTC_STUDIO_ADMIT_COUNT)
+                reason=TAILRTC_STUDIO_ADMIT_OTHER;
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_admission_drops[reason],1u,memory_order_relaxed);
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops,1u,memory_order_relaxed);
+        }
     }
 }
 

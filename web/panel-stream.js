@@ -292,7 +292,8 @@ export function renderStreamPanel({
     studioHost.textContent=!d?'No selected PCM profile':join(profileText(d), d.state,
       d.txReady?'channel ready':'channel not ready',d.captureRunning?'capture running':'capture stopped',
       d.revoked&&'revoked',`queued ${count(d.queued)} / DTLS ${count(d.handed)}`,
-      `drops: full ${count(d.fullDrops)}, stale ${count(d.staleDrops)}, transport ${count(d.transportDrops)}, revoked ${count(d.revokedDrops)}`);
+      `drops: full ${count(d.fullDrops)}, stale ${count(d.staleDrops)}, transport ${count(d.transportDrops)}, revoked ${count(d.revokedDrops)}`,
+      Number.isSafeInteger(d.cwndDrops)&&`transport: cwnd ${count(d.cwndDrops)}, flight ${count(d.flightDrops)}, peer ${count(d.peerDrops)}, control ${count(d.controlDrops)}, DTLS ${count(d.dtlsDrops)}, other ${count(d.otherDrops)}`);
   }
 
   relayFixBtn.onclick = async () => {

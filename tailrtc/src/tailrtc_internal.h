@@ -465,7 +465,19 @@ int tailrtc_sctp_enqueue_binary(tailrtc_sctp_t *sctp, const uint8_t *data, size_
 /* I/O-thread-only best-effort PCM, never queues unsent media in SCTP.
  * 0 accepted by DTLS, -1 invalid/disabled, -2 dropped for backpressure.
  * No production session owner enables this while TX is experimental. */
+typedef enum {
+    TAILRTC_STUDIO_ADMIT_OK = 0,
+    TAILRTC_STUDIO_ADMIT_CWND,
+    TAILRTC_STUDIO_ADMIT_FLIGHT,
+    TAILRTC_STUDIO_ADMIT_PEER,
+    TAILRTC_STUDIO_ADMIT_CONTROL,
+    TAILRTC_STUDIO_ADMIT_DTLS,
+    TAILRTC_STUDIO_ADMIT_OTHER,
+    TAILRTC_STUDIO_ADMIT_COUNT
+} tailrtc_studio_admit_reason_t;
 int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, uint64_t now_ms);
+int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len,
+                                            uint64_t now_ms, tailrtc_studio_admit_reason_t *reason);
 
 /* Direct I/O-thread send of a message on a specific stream/PPID (used for DCEP & tests). */
 int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,
@@ -572,6 +584,7 @@ struct tailrtc_s {
     _Atomic uint32_t studio_pcm_tx_handed;
     _Atomic uint32_t studio_pcm_tx_transport_drops;
     _Atomic uint32_t studio_pcm_tx_revoked_drops;
+    _Atomic uint32_t studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_COUNT];
 
     tailrtc_rtp_sender_t rtp_sender;
     tailrtc_rtp_sender_t audio_rtp_sender;

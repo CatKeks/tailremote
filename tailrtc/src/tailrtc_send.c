@@ -323,6 +323,12 @@ void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats
     out->stale_drops = atomic_load_explicit(&rtc->studio_pcm_tx_queue->stale_drops, memory_order_relaxed);
     out->transport_drops = atomic_load_explicit(&rtc->studio_pcm_tx_transport_drops, memory_order_relaxed);
     out->revoked_drops = atomic_load_explicit(&rtc->studio_pcm_tx_revoked_drops, memory_order_relaxed);
+    out->cwnd_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_CWND],memory_order_relaxed);
+    out->flight_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_FLIGHT],memory_order_relaxed);
+    out->peer_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_PEER],memory_order_relaxed);
+    out->control_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_CONTROL],memory_order_relaxed);
+    out->dtls_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_DTLS],memory_order_relaxed);
+    out->other_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_OTHER],memory_order_relaxed);
 }
 
 struct tailrtc_studio_source_s {

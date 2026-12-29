@@ -161,6 +161,8 @@ static sctp_tx_chunk_t *sctp_alloc_tx_chunk(tailrtc_sctp_t *sctp,
     c->miss_indications = 0u;
     c->pr_studio = 0u;
     c->abandoned = 0u;
+    c->studio_ever_acked = 0u;
+    c->studio_reneged_now = 0u;
     c->send_ms = 0u;
     sctp->tx_head++;
     return c;
@@ -212,8 +214,10 @@ static int sctp_studio_tx_allowed(const tailrtc_sctp_t *sctp)
  * populate the reliable control queue and does not assign a TSN unless a
  * single datagram can be admitted immediately. DTLS may retain its existing
  * single pending record during WANT_WRITE, but SCTP retains no unsent media. */
-int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, uint64_t now_ms)
+int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len,
+                                            uint64_t now_ms, tailrtc_studio_admit_reason_t *reason)
 {
+    if(reason)*reason=TAILRTC_STUDIO_ADMIT_OTHER;
     if (!sctp || !data || !sctp_studio_tx_allowed(sctp) ||
         sctp->state != SCTP_STATE_ESTABLISHED ||
         sctp->studio_pcm_stream_id == UINT16_MAX) return -1;
@@ -228,16 +232,29 @@ int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, 
         sctp->tx_head - sctp->tx_tail >= SCTP_TX_WINDOW - SCTP_STUDIO_MAX_INFLIGHT ||
         sctp->studio_inflight >= SCTP_STUDIO_MAX_INFLIGHT ||
         limit < SCTP_STUDIO_CONTROL_RESERVE ||
-        len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) return -2;
+        len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) {
+        if(reason) {
+            if(sctp->tx_head!=sctp->tx_next_send)*reason=TAILRTC_STUDIO_ADMIT_CONTROL;
+            else if(sctp->tx_head-sctp->tx_tail>=SCTP_TX_WINDOW-SCTP_STUDIO_MAX_INFLIGHT ||
+                    sctp->studio_inflight>=SCTP_STUDIO_MAX_INFLIGHT)*reason=TAILRTC_STUDIO_ADMIT_FLIGHT;
+            else if(sctp->peer_a_rwnd<sctp->cwnd)*reason=TAILRTC_STUDIO_ADMIT_PEER;
+            else *reason=TAILRTC_STUDIO_ADMIT_CWND;
+        }
+        return -2;
+    }
     tailrtc_mutex_lock(&sctp->tx_msg_lock);
     int pending = sctp->tx_msg_head != sctp->tx_msg_tail;
     tailrtc_mutex_unlock(&sctp->tx_msg_lock);
-    if (pending) return -2;
+    if (pending) {
+        if(reason)*reason=TAILRTC_STUDIO_ADMIT_CONTROL;
+        return -2;
+    }
     sctp_tx_chunk_t *c = sctp_alloc_tx_chunk(sctp, sctp->studio_pcm_stream_id, 0u, SCTP_PPID_BINARY,
                                            (uint16_t)len, SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E | SCTP_DATA_FLAG_U);
     c->pr_studio = 1u;
     memcpy(c->data, data, len);
     if (sctp_send_data_chunk(sctp, c) <= 0) {
+        if(reason)*reason=TAILRTC_STUDIO_ADMIT_DTLS;
         sctp->tx_head--;
         sctp->next_tsn--;
         return -2;
@@ -251,7 +268,13 @@ int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, 
         sctp->t3_active = 1;
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }
+    if(reason)*reason=TAILRTC_STUDIO_ADMIT_OK;
     return 0;
+}
+
+int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len, uint64_t now_ms)
+{
+    return tailrtc_sctp_try_send_studio_pcm_reason(sctp,data,len,now_ms,NULL);
 }
 
 int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
@@ -745,6 +768,41 @@ void sctp_handle_forward_tsn(tailrtc_sctp_t *sctp,
     sctp_request_sack(sctp);
 }
 
+
+/* Studio PR media is never retransmitted. Estimate ACK RTT only using
+ * genuinely first-acknowledged, non-abandoned Studio data. A bounded age
+ * guard prevents ordinary reordering from looking like immediate congestion
+ * loss. Actual losses still get Forward-TSN and congestion response, and
+ * the existing T3 timer remains responsible if ACK evidence stops. */
+static void studio_update_ack_rtt(tailrtc_sctp_t *sctp,uint64_t now,uint64_t sent)
+{
+    if(now<sent)return;
+    const uint64_t elapsed=now-sent;
+    const uint32_t sample=elapsed>1000u?1000u:elapsed?(uint32_t)elapsed:1u;
+    if(!sctp->studio_srtt_ms){
+        sctp->studio_srtt_ms=sample;
+        sctp->studio_rttvar_ms=sample/2u;
+    } else {
+        const uint32_t diff=sample>sctp->studio_srtt_ms?sample-sctp->studio_srtt_ms:sctp->studio_srtt_ms-sample;
+        sctp->studio_rttvar_ms=(3u*sctp->studio_rttvar_ms+diff+2u)/4u;
+        sctp->studio_srtt_ms=(7u*sctp->studio_srtt_ms+sample+4u)/8u;
+    }
+    if(!sctp->studio_rtt_epoch_ms||now-sctp->studio_rtt_epoch_ms>=1000u){
+        sctp->studio_rtt_epoch_ms=now;
+        sctp->studio_recent_rtt_max_ms=sample;
+    } else if(sample>sctp->studio_recent_rtt_max_ms)sctp->studio_recent_rtt_max_ms=sample;
+}
+
+static uint32_t studio_loss_age_ms(const tailrtc_sctp_t *sctp)
+{
+    uint32_t age=sctp->studio_srtt_ms?sctp->studio_srtt_ms+4u*sctp->studio_rttvar_ms:120u;
+    const uint32_t recent=sctp->studio_recent_rtt_max_ms+20u;
+    if(age<recent)age=recent;
+    if(age<20u)age=20u;
+    if(age>200u)age=200u; // existing initial T3 budget, not indefinite deferral
+    return age;
+}
+
 void sctp_handle_sack(tailrtc_sctp_t *sctp,
                       const uint8_t *body,
                       size_t body_len,
@@ -773,10 +831,23 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     /* Advance cumulative ack tail */
     uint32_t newly_acked_bytes = 0u;
     int cum_advanced = 0;
+    int studio_new_ack = 0;
+    uint32_t studio_high_new = cum_tsn;
+    const int studio_was_recovering = sctp->studio_recovery_active;
+    uint64_t latest_studio_send_ms = 0u;
+    int have_studio_rtt_sample = 0;
     while (sctp->tx_tail != sctp->tx_next_send) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[sctp->tx_tail & SCTP_TX_MASK];
         if (!sctp_tsn_le(c->tsn, cum_tsn)) {
             break;
+        }
+        if(sctp->cfg.studio_pcm_tx_enabled&&c->sent&&!c->abandoned&&!c->studio_ever_acked) {
+            c->studio_ever_acked=1;
+            if(!studio_new_ack||sctp_tsn_lt(studio_high_new,c->tsn))studio_high_new=c->tsn;
+            studio_new_ack=1;
+            if(c->pr_studio&&(!have_studio_rtt_sample||c->send_ms>latest_studio_send_ms)){
+                latest_studio_send_ms=c->send_ms;have_studio_rtt_sample=1;
+            }
         }
         if (c->sent && !c->sacked && !c->abandoned) {
             if (sctp->flight_bytes >= c->len) {
@@ -791,10 +862,14 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         cum_advanced = 1;
     }
 
+    if(sctp->studio_recovery_active&&sctp_tsn_le(sctp->studio_recovery_exit,cum_tsn))
+        sctp->studio_recovery_active=0;
+
     /* RFC 9260 §6.2: mark previously gap-acked slots as pending re-confirmation (2)
      * so any TSN withdrawn (reneged) by the peer is cleared back to sacked = 0. */
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
+        c->studio_reneged_now=0u;
         if (c->sacked == 1u) {
             c->sacked = 2u;
         }
@@ -816,6 +891,14 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
             if (!c->abandoned && sctp_tsn_le(lo, c->tsn) && sctp_tsn_le(c->tsn, hi)) {
+                if(sctp->cfg.studio_pcm_tx_enabled&&!c->studio_ever_acked) {
+                    c->studio_ever_acked=1;
+                    if(!studio_new_ack||sctp_tsn_lt(studio_high_new,c->tsn))studio_high_new=c->tsn;
+                    studio_new_ack=1;
+                    if(c->pr_studio&&(!have_studio_rtt_sample||c->send_ms>latest_studio_send_ms)){
+                        latest_studio_send_ms=c->send_ms;have_studio_rtt_sample=1;
+                    }
+                }
                 if (c->sacked == 0u) {
                     if (sctp->flight_bytes >= c->len) {
                         sctp->flight_bytes -= c->len;
@@ -834,6 +917,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
         if (c->sacked == 2u) {
+            c->studio_reneged_now=1u;
             c->sacked = 0u;
             sctp->flight_bytes += c->len;
             reneged = 1;
@@ -844,13 +928,26 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }
 
+    if(have_studio_rtt_sample)studio_update_ack_rtt(sctp,now_ms,latest_studio_send_ms);
     int studio_fast_loss = 0;
     if (num_gaps > 0) {
         int fast_rtx_budget = 8;
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send && fast_rtx_budget > 0; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
             if (!c->abandoned && !c->sacked && sctp_tsn_lt(c->tsn, highest_gap_tsn)) {
-                c->miss_indications++;
+                if(c->pr_studio){
+                    // RFC 9260 §7.2.4 HTNA, plus bounded PR-media age. A
+                    // duplicate gap report is not new loss evidence. Allow
+                    // reneging and advancing cumulative ACK during recovery.
+                    const int new_evidence=c->studio_reneged_now ||
+                        (studio_new_ack&&sctp_tsn_lt(c->tsn,studio_high_new)) ||
+                        (studio_was_recovering&&cum_advanced);
+                    if(new_evidence&&c->miss_indications<3u)c->miss_indications++;
+                    if(c->miss_indications<3u)continue;
+                    if(now_ms<c->send_ms||now_ms-c->send_ms<studio_loss_age_ms(sctp))continue;
+                    // Reevaluate elapsed age with existing evidence, never
+                    // invent a fourth report or retry PCM. T3 still applies.
+                } else c->miss_indications++;
                 if (c->miss_indications == 3u) {
                     if (c->pr_studio) {
                         sctp_abandon_studio(sctp, c);
@@ -866,7 +963,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     }
 
     /* Grow cwnd on acked bytes */
-    if (newly_acked_bytes > 0) {
+    if (newly_acked_bytes > 0 && !sctp->studio_recovery_active) {
         if (sctp->cwnd < sctp->ssthresh) {
             sctp->cwnd += newly_acked_bytes;
         } else {
@@ -877,7 +974,11 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         }
     }
 
-    if (studio_fast_loss) {
+    if (studio_fast_loss && !sctp->studio_recovery_active) {
+        // RFC 9260 §7.2.4: one congestion reduction per recovery point.
+        // Leave cwnd/peer limits, control reserve, and T3 response intact.
+        sctp->studio_recovery_active=1u;
+        sctp->studio_recovery_exit=sctp->tx_chunks[(sctp->tx_next_send-1u)&SCTP_TX_MASK].tsn;
         sctp->ssthresh = sctp->cwnd / 2u;
         if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
         sctp->cwnd = sctp->ssthresh;

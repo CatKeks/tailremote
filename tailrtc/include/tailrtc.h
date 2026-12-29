@@ -197,6 +197,14 @@ typedef struct tailrtc_studio_pcm_stats_s {
     uint32_t stale_drops;
     uint32_t transport_drops;
     uint32_t revoked_drops;
+    /* Classification of transport_drops (scalar diagnostics, modular
+     * independent counters; collection is not an atomic multi-counter snapshot). */
+    uint32_t cwnd_drops;
+    uint32_t flight_drops;
+    uint32_t peer_drops;
+    uint32_t control_drops;
+    uint32_t dtls_drops;
+    uint32_t other_drops;
 } tailrtc_studio_pcm_stats_t;
 void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats_t *out);
 

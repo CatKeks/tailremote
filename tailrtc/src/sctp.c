@@ -542,6 +542,7 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
         if (sctp->tx_tail == sctp->tx_next_send) {
             sctp->t3_active = 0;
         } else {
+            sctp->studio_recovery_active=0;
             sctp->ssthresh = sctp->cwnd / 2u;
             if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) {
                 sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;

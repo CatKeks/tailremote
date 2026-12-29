@@ -77,6 +77,8 @@ typedef struct sctp_tx_chunk_s {
     uint8_t miss_indications;
     uint8_t pr_studio;
     uint8_t abandoned;
+    uint8_t studio_ever_acked; /* HTNA evidence even across gap ACK reneging */
+    uint8_t studio_reneged_now;
     uint64_t send_ms;
     uint8_t data[SCTP_MAX_CHUNK_PAYLOAD];
 } sctp_tx_chunk_t;
@@ -118,6 +120,14 @@ struct tailrtc_sctp_s {
     uint8_t forward_pending;
     uint32_t forward_tsn;
     uint64_t forward_due_ms;
+    /* Studio PR loss inference; ordinary reliable/Opus associations retain
+     * existing behavior. No PCM retransmission; one cut per recovery point. */
+    uint8_t studio_recovery_active;
+    uint32_t studio_recovery_exit;
+    uint32_t studio_srtt_ms;
+    uint32_t studio_rttvar_ms;
+    uint32_t studio_recent_rtt_max_ms;
+    uint64_t studio_rtt_epoch_ms;
 
     uint8_t cookie_secret[32];
     uint8_t peer_cookie[512];
