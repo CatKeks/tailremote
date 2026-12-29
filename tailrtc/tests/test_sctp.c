@@ -9,6 +9,7 @@ void test_studio_pcm_receive_isolation(void);
 void test_studio_pcm_transmit_policy(void);
 void test_studio_pcm_session_queue_permission(void);
 void test_studio_native_float_source(void);
+void test_studio_rx_explicit_activation_and_revoke(void);
 void test_pr_sctp_and_dual_channel(void);
 void test_pr_sctp_ooo_and_forward_tsn_edge_cases(void);
 
@@ -680,6 +681,7 @@ int main(void)
     test_studio_pcm_transmit_policy();
     test_studio_pcm_session_queue_permission();
     test_studio_native_float_source();
+    test_studio_rx_explicit_activation_and_revoke();
 
     printf("test_sctp: PASS\n");
     return 0;

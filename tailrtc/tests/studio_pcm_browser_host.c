@@ -133,6 +133,13 @@ int main(int argc, char **argv)
         }
         unsigned control = atomic_load(&fx.control);
         if (control >= 1u && !ping_replied) {
+            if (enabled && !tailrtc_studio_pcm_rx_ready(rtc)) {
+                test_usleep(2000u);
+                continue;
+            }
+            /* Fixture owner authorizes only after its explicit control stage;
+             * actual production must use authenticated UI/destination approval. */
+            if (enabled) CHECK(tailrtc_studio_pcm_activate_rx(rtc));
             CHECK(tailrtc_send_datachannel(rtc, "control-pong", 12u) == 0);
             ping_replied = 1;
         }
@@ -142,6 +149,8 @@ int main(int argc, char **argv)
         }
         if (control == 2u && atomic_load(&fx.valid_mask) == expect_mask &&
             atomic_load(&fx.sent_mask) == expect_mask && !done_replied) {
+            tailrtc_studio_pcm_revoke_rx(rtc);
+            CHECK(!tailrtc_studio_pcm_rx_ready(rtc) && !tailrtc_studio_pcm_activate_rx(rtc));
             CHECK(tailrtc_send_datachannel(rtc, "done-ack", 8u) == 0);
             done_replied = 1;
             done_at = tailrtc_now_ms();

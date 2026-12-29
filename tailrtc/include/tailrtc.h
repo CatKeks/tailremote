@@ -28,12 +28,13 @@ typedef struct tailrtc_config_s {
     uint16_t mtu;
     int tailscale_only; /* 0 = allow any peer (direct/loopback), 1 = Tailscale CGNAT/ULA only */
     /* Experimental receive-only PCM hook. Disabled when callback is NULL or profile
-     * unsupported. A caller must explicitly authorize reception for this session
-     * and set the negotiated profile before create; a peer cannot enable it via
-     * DCEP. The callback runs on the I/O thread, with ephemeral interleaved
+     * unsupported. Caller configures the exact negotiated profile before create,
+     * but all receive callbacks remain disabled until separate explicit owner
+     * activation after transport readiness. A peer cannot enable it via DCEP.
+     * The callback runs on the I/O thread, with ephemeral interleaved
      * signed-PCM samples (120 stereo frames). Copy before returning, do not block.
      * This is a packet callback, not a virtual microphone/audio device implementation.
-     * Revoke this experimental permission by destroying the session.
+     * Revoke this experimental permission via tailrtc_studio_pcm_revoke_rx.
      */
     uint32_t studio_pcm_rx_rate;
     uint8_t studio_pcm_rx_bits;
@@ -174,6 +175,15 @@ int tailrtc_send_datachannel_binary(tailrtc_t *rtc, const uint8_t *data, size_t 
  * 0 queued (not guaranteed delivery), -1 invalid/disabled, -2 not ready/revoked/full.
  * No audio device is opened here. Legacy Opus is independent.
  */
+/* Separate reverse receive consent. Ready means isolated channel accepted,
+ * not active capture/playback permission. Activate only after authenticated
+ * owner's explicit request and selected destination; revoke is irreversible
+ * for the session. Owner also stops its renderer and discards its queue; an
+ * already executing callback may finish while revocation is observed. */
+int tailrtc_studio_pcm_rx_ready(const tailrtc_t *rtc);
+int tailrtc_studio_pcm_activate_rx(tailrtc_t *rtc);
+void tailrtc_studio_pcm_revoke_rx(tailrtc_t *rtc);
+
 int tailrtc_studio_pcm_tx_ready(const tailrtc_t *rtc);
 int tailrtc_studio_pcm_enqueue(tailrtc_t *rtc, const uint8_t *packet, size_t len);
 /* Revoke TX permanently for this session (owner also stops its capture).

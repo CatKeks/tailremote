@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core, studio-pcm-native-queue, studio-pcm-browser-playout, studio-pcm-win-output, studio-pcm-mac-output]
+    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core, studio-pcm-native-queue, studio-pcm-browser-playout, studio-pcm-win-output, studio-pcm-mac-output, studio-pcm-rx-consent]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output' || github.ref == 'refs/heads/studio-pcm-rx-consent'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -36,10 +36,10 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           python3 tests/web_smoke.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output'
+        if: github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output' || github.ref == 'refs/heads/studio-pcm-rx-consent'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output'
+        if: github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output' || github.ref == 'refs/heads/studio-pcm-rx-consent'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
@@ -50,7 +50,7 @@ jobs:
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output'
+    if: github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output' || github.ref == 'refs/heads/studio-pcm-rx-consent'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -69,7 +69,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output'
+    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout' || github.ref == 'refs/heads/studio-pcm-win-output' || github.ref == 'refs/heads/studio-pcm-mac-output' || github.ref == 'refs/heads/studio-pcm-rx-consent'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

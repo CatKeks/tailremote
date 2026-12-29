@@ -157,6 +157,13 @@ JS = r"""
     check(res.ok, 'SDP answer failed: ' + answer);
     await pc.setRemoteDescription({type:'answer', sdp:answer});
     await wait(() => input.readyState === 'open', 'legacy input open');
+    let preActivationSent = 0, postRevokeSent = 0;
+    if (enabled) {
+      await wait(() => adapter.channel.readyState === 'open', 'dedicated local open before authorization');
+      check(adapter.send(packet(101)), "pre-activation attempted send unexpectedly blocked");
+      preActivationSent++;
+      await sleep(150);
+    }
     input.send('control-ping');
     await wait(() => messages.includes('control-pong'), 'legacy native reply');
 
@@ -217,8 +224,14 @@ JS = r"""
     } else check(echoed.length === 0, 'disabled native TX echoed PCM');
     input.send('control-done');
     await wait(() => messages.includes('done-ack'), 'legacy final native reply');
+    if (enabled) {
+      check(adapter.send(packet(102)), "post-revoke attempted send unexpectedly blocked");
+      postRevokeSent++;
+      await sleep(150);
+      check(echoed.length === 3, 'revoked RX packet echoed');
+    }
     check(messages.length === (enabled ? 3 : 2), 'unexpected legacy messages: ' + messages);
-    return {rate, bits, enabled, messages, extraSent, disabledSent, echoes:echoed.length, state:pc.connectionState};
+    return {rate, bits, enabled, messages, extraSent, disabledSent, preActivationSent, postRevokeSent, echoes:echoed.length, state:pc.connectionState};
   } finally {
     if (adapter) adapter.close();
     pc.close();

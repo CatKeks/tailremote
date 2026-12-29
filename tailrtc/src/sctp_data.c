@@ -400,6 +400,8 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                     uint8_t ack = DCEP_TYPE_ACK;
                     if (sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, now_ms) == 0) {
                         sctp->studio_pcm_stream_id = stream_id;
+                        if (sctp->cfg.on_studio_pcm_message && sctp->cfg.on_studio_rx_state)
+                            sctp->cfg.on_studio_rx_state(sctp->cfg.cb_ctx, 1);
                         if (sctp_studio_tx_allowed(sctp) && sctp->cfg.on_studio_tx_state)
                             sctp->cfg.on_studio_tx_state(sctp->cfg.cb_ctx, 1);
                     }

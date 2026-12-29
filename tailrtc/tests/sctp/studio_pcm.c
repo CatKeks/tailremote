@@ -192,6 +192,10 @@ static void test_session_receive_gate(void)
     uint8_t packet[TR_PCM_MAX_PACKET];
     size_t size = tr_pcm_encode(packet, sizeof(packet), format, pos, samples, TR_PCM_SAMPLES);
     CHECK(size == sizeof(packet));
+    /* Earlier synthetic config is now inactive by default too. */
+    atomic_store(&rtc->connected, 1);
+    tailrtc_sctp_studio_rx_state_cb(rtc, 1);
+    CHECK(tailrtc_studio_pcm_activate_rx(rtc));
     tailrtc_sctp_studio_pcm_msg_cb(rtc, 4u, 51u, packet, size);
     tailrtc_sctp_studio_pcm_msg_cb(rtc, 4u, 53u, packet, size-1u);
     CHECK(ctx.count == 0u);
@@ -512,4 +516,44 @@ void test_studio_native_float_source(void)
     CHECK(!tailrtc_studio_source_create(rtc,48000u,24u));
     tailrtc_destroy(rtc);
     puts("Studio native float source adapter: planar/interleaved exact S24 and revoke: PASS");
+}
+
+void test_studio_rx_explicit_activation_and_revoke(void)
+{
+    decoded_ctx_t state = {0};
+    tailrtc_config_t cfg;
+    memset(&cfg,0,sizeof(cfg));
+    cfg.user_data=&state;
+    cfg.studio_pcm_rx_rate=48000u;
+    cfg.studio_pcm_rx_bits=24u;
+    cfg.on_studio_pcm_packet=decoded_cb;
+    tailrtc_t *rtc=tailrtc_create(&cfg);
+    CHECK(rtc && !tailrtc_studio_pcm_rx_ready(rtc) && !tailrtc_studio_pcm_activate_rx(rtc));
+    tr_pcm_format fmt={48000u,24u};
+    tr_pcm_position pos={42u,5040u};
+    int32_t samples[TR_PCM_SAMPLES]={0};
+    samples[0]=-8388608;
+    uint8_t packet[TR_PCM_MAX_PACKET];
+    size_t len=tr_pcm_encode(packet,sizeof(packet),fmt,pos,samples,TR_PCM_SAMPLES);
+    CHECK(len==sizeof(packet));
+    tailrtc_sctp_studio_pcm_msg_cb(rtc,4u,53u,packet,len);
+    CHECK(state.count==0u);
+    /* Simulate connected/accepted transport: stream readiness alone must not
+     * activate a production reverse microphone/destination. */
+    atomic_store(&rtc->connected,1);
+    tailrtc_sctp_studio_rx_state_cb(rtc,1);
+    CHECK(tailrtc_studio_pcm_rx_ready(rtc));
+    tailrtc_sctp_studio_pcm_msg_cb(rtc,4u,53u,packet,len);
+    CHECK(state.count==0u);
+    CHECK(tailrtc_studio_pcm_activate_rx(rtc));
+    tailrtc_sctp_studio_pcm_msg_cb(rtc,4u,53u,packet,len);
+    CHECK(state.count==1u && state.pos.sequence==42u);
+    tailrtc_studio_pcm_revoke_rx(rtc);
+    CHECK(!tailrtc_studio_pcm_rx_ready(rtc));
+    tailrtc_sctp_studio_rx_state_cb(rtc,1); /* late OPEN cannot reauthorize */
+    CHECK(!tailrtc_studio_pcm_activate_rx(rtc));
+    tailrtc_sctp_studio_pcm_msg_cb(rtc,4u,53u,packet,len);
+    CHECK(state.count==1u);
+    tailrtc_destroy(rtc);
+    puts("Studio reverse RX consent: explicit activation and irreversible revoke: PASS");
 }

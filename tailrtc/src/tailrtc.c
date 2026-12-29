@@ -241,6 +241,9 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->desired_min_bps, rtc->config.min_bitrate_bps);
     atomic_init(&rtc->desired_max_bps, rtc->config.max_bitrate_bps);
     atomic_init(&rtc->limits_dirty, 0);
+    atomic_init(&rtc->studio_pcm_rx_stream_ready, 0);
+    atomic_init(&rtc->studio_pcm_rx_revoked, 0);
+    atomic_init(&rtc->studio_pcm_rx_active, 0);
     atomic_init(&rtc->studio_pcm_tx_stream_ready, 0);
     atomic_init(&rtc->studio_pcm_tx_revoked, 0);
     atomic_init(&rtc->studio_pcm_tx_queued, 0u);
@@ -610,8 +613,10 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         scfg.on_dc_open = tailrtc_sctp_dc_open_cb;
         scfg.on_dc_message = tailrtc_sctp_dc_msg_cb;
         tr_pcm_format studio_format = {rtc->config.studio_pcm_rx_rate, rtc->config.studio_pcm_rx_bits};
-        if (rtc->config.on_studio_pcm_packet && tr_pcm_format_valid(studio_format))
+        if (rtc->config.on_studio_pcm_packet && tr_pcm_format_valid(studio_format)) {
             scfg.on_studio_pcm_message = tailrtc_sctp_studio_pcm_msg_cb;
+            scfg.on_studio_rx_state = tailrtc_sctp_studio_rx_state_cb;
+        }
         tr_pcm_format studio_tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
         if (rtc->studio_pcm_tx_queue && tr_pcm_format_valid(studio_tx_format)) {
             scfg.studio_pcm_tx_enabled = 1;

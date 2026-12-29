@@ -442,6 +442,7 @@ typedef struct tailrtc_sctp_config_s {
     tailrtc_sctp_dc_msg_cb_t on_dc_message;
     /* Optional sink for isolated, reserved Studio PCM DataChannel only. */
     tailrtc_sctp_dc_msg_cb_t on_studio_pcm_message;
+    void (*on_studio_rx_state)(void *ctx, int ready);
     int studio_pcm_tx_enabled; /* explicit internal test opt-in; production remains disabled */
     uint32_t studio_pcm_tx_rate;
     uint8_t studio_pcm_tx_bits;
@@ -560,6 +561,9 @@ struct tailrtc_s {
     _Atomic uint32_t peer_max_dc_msg_size;
     _Atomic(tailrtc_srtp_t *) srtp;
     /* Allocated only on explicit negotiated TX config; one producer and I/O consumer. */
+    _Atomic int studio_pcm_rx_stream_ready;
+    _Atomic int studio_pcm_rx_active;
+    _Atomic int studio_pcm_rx_revoked;
     tr_pcm_spsc *studio_pcm_tx_queue;
     uint32_t studio_pcm_tx_max_age_us;
     _Atomic int studio_pcm_tx_stream_ready;
@@ -680,6 +684,7 @@ int tailrtc_sctp_dtls_send_cb(void *ctx, const uint8_t *buf, size_t len);
 void tailrtc_sctp_dc_open_cb(void *ctx, uint16_t stream_id, const char *label);
 void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                             const uint8_t *data, size_t len);
+void tailrtc_sctp_studio_rx_state_cb(void *ctx, int ready);
 void tailrtc_sctp_studio_tx_state_cb(void *ctx, int ready);
 void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                                     const uint8_t *data, size_t len);

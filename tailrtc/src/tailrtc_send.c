@@ -257,6 +257,30 @@ int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *fra
     return pkts;
 }
 
+int tailrtc_studio_pcm_rx_ready(const tailrtc_t *rtc)
+{
+    return rtc && rtc->config.on_studio_pcm_packet &&
+        atomic_load_explicit(&rtc->connected, memory_order_acquire) &&
+        atomic_load_explicit(&rtc->studio_pcm_rx_stream_ready, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->studio_pcm_rx_revoked, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire);
+}
+
+int tailrtc_studio_pcm_activate_rx(tailrtc_t *rtc)
+{
+    if (!tailrtc_studio_pcm_rx_ready(rtc)) return 0;
+    atomic_store_explicit(&rtc->studio_pcm_rx_active, 1, memory_order_release);
+    return tailrtc_studio_pcm_rx_ready(rtc);
+}
+
+void tailrtc_studio_pcm_revoke_rx(tailrtc_t *rtc)
+{
+    if (!rtc) return;
+    atomic_store_explicit(&rtc->studio_pcm_rx_revoked, 1, memory_order_release);
+    atomic_store_explicit(&rtc->studio_pcm_rx_active, 0, memory_order_release);
+    atomic_store_explicit(&rtc->studio_pcm_rx_stream_ready, 0, memory_order_release);
+}
+
 int tailrtc_studio_pcm_tx_ready(const tailrtc_t *rtc)
 {
     return rtc && rtc->studio_pcm_tx_queue &&

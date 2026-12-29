@@ -231,6 +231,16 @@ void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
     rtc->config.on_datachannel_message(rtc->config.user_data, data, len);
 }
 
+void tailrtc_sctp_studio_rx_state_cb(void *ctx, int ready)
+{
+    tailrtc_t *rtc = (tailrtc_t *)ctx;
+    if (!rtc) return;
+    int allowed = ready && !atomic_load_explicit(&rtc->studio_pcm_rx_revoked, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire);
+    atomic_store_explicit(&rtc->studio_pcm_rx_stream_ready, allowed, memory_order_release);
+    if (!allowed) atomic_store_explicit(&rtc->studio_pcm_rx_active, 0, memory_order_release);
+}
+
 void tailrtc_sctp_studio_tx_state_cb(void *ctx, int ready)
 {
     tailrtc_t *rtc = (tailrtc_t *)ctx;
@@ -274,11 +284,16 @@ void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid
     (void)stream_id;
     tailrtc_t *rtc = (tailrtc_t *)ctx;
     if (!rtc || ppid != 53u || !rtc->config.on_studio_pcm_packet ||
-        atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) return;
+        atomic_load_explicit(&rtc->stop_flag, memory_order_acquire) ||
+        atomic_load_explicit(&rtc->studio_pcm_rx_revoked, memory_order_acquire) ||
+        !atomic_load_explicit(&rtc->studio_pcm_rx_active, memory_order_acquire) ||
+        !tailrtc_studio_pcm_rx_ready(rtc)) return;
     tr_pcm_format expected = {rtc->config.studio_pcm_rx_rate, rtc->config.studio_pcm_rx_bits};
     tr_pcm_position pos;
     int32_t samples[TR_PCM_SAMPLES];
-    if (!tr_pcm_decode(data, len, expected, &pos, samples, TR_PCM_SAMPLES)) return;
+    if (!tr_pcm_decode(data, len, expected, &pos, samples, TR_PCM_SAMPLES) ||
+        atomic_load_explicit(&rtc->studio_pcm_rx_revoked, memory_order_acquire) ||
+        !atomic_load_explicit(&rtc->studio_pcm_rx_active, memory_order_acquire)) return;
     rtc->config.on_studio_pcm_packet(rtc->config.user_data, pos.sequence, pos.frame_start,
                                     samples, TR_PCM_SAMPLES);
 }

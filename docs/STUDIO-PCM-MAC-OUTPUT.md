@@ -15,7 +15,7 @@ Mac host operator must explicitly launch a development host with `TAILREMOTE_STU
 
 ## Evidence and next check
 
-Local Linux ASan/UBSan C SCTP test passed with the new Float adapter: explicit TX config ready, wrong rate rejected, exact planar/interleaved signed24 precision (one 24-bit LSB), fixed packet positions, no pre-ready capture and irreversible revoke. All portable browser helper gate tests passed including Mac 48 kHz exact advertised rate and 44.1 rejection.
+Local Linux ASan/UBSan C SCTP test passed with the new Float adapter: explicit TX config ready, wrong rate rejected, exact planar/interleaved signed24 precision (one 24-bit LSB), fixed packet positions, no pre-ready capture and irreversible revoke. All portable browser helper gate tests passed including Mac 48 kHz exact advertised rate and 44.1 rejection. The [Mac-output portable CI](https://github.com/CatKeks/tailremote/actions/runs/52498711261) also passed all three jobs: 8/8 CTests, synthetic duplex, 76/76 web, native capture/TSan, source and staged actual OfflineAudioWorklet, CMake extraction probe. Native macOS and Windows jobs were skipped; this is not Swift/SDK or physical-device verification.
 
 Added native Swift profile unit test and Mac build via manual workflow trigger for this experimental branch; no concurrent native run is started automatically. **No macOS SDK/compiler in this Linux cloud checkout**, therefore actual Swift import/build and host ScreenCaptureKit behavior are pending native CI/manual controlled test. Existing baseline Intel retry was queued; previous runner never reached setup. Build-only extraction correction is in [studio](https://github.com/CatKeks/tailremote/commit/8b50a79c938afb56d8f14a34cc698df8f1fffd70).
 

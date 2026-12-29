@@ -413,6 +413,7 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
                 atomic_store_explicit(&sctp->established_atomic, 0, memory_order_release);
                 atomic_store_explicit(&sctp->dc_open_atomic, 0, memory_order_release);
                 if (sctp->cfg.on_studio_tx_state) sctp->cfg.on_studio_tx_state(sctp->cfg.cb_ctx, 0);
+                if (sctp->cfg.on_studio_rx_state) sctp->cfg.on_studio_rx_state(sctp->cfg.cb_ctx, 0);
             }
         } else if (ctype == SCTP_CHUNK_SHUTDOWN_ACK) {
             if (rx_vtag == sctp->local_vtag) {
@@ -424,6 +425,7 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
                 atomic_store_explicit(&sctp->established_atomic, 0, memory_order_release);
                 atomic_store_explicit(&sctp->dc_open_atomic, 0, memory_order_release);
                 if (sctp->cfg.on_studio_tx_state) sctp->cfg.on_studio_tx_state(sctp->cfg.cb_ctx, 0);
+                if (sctp->cfg.on_studio_rx_state) sctp->cfg.on_studio_rx_state(sctp->cfg.cb_ctx, 0);
             }
         } else if (ctype == SCTP_CHUNK_ABORT) {
             bool t_bit = (cflags & SCTP_ABORT_FLAG_T) != 0u;
@@ -445,6 +447,7 @@ static int sctp_feed_chunks(tailrtc_sctp_t *sctp,
             atomic_store_explicit(&sctp->established_atomic, 0, memory_order_release);
             atomic_store_explicit(&sctp->dc_open_atomic, 0, memory_order_release);
             if (sctp->cfg.on_studio_tx_state) sctp->cfg.on_studio_tx_state(sctp->cfg.cb_ctx, 0);
+            if (sctp->cfg.on_studio_rx_state) sctp->cfg.on_studio_rx_state(sctp->cfg.cb_ctx, 0);
             return 0;
         }
 
