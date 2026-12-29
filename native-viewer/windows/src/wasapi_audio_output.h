@@ -53,6 +53,8 @@ public:
 
     // Enqueues an incoming stereo 16/24-bit PCM packet (44.1/48 kHz) into the bounded ring.
     bool SubmitPacket(const AudioPacket& packet);
+    void SignalEndOfStream();
+    size_t BufferedFrames() const { return ring_.BufferedFrames(); }
 
     AudioOutputStatus Status() const;
     AudioRingStats RingStats() const { return ring_.Stats(); }

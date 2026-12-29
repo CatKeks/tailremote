@@ -78,11 +78,16 @@ bool ViewerSession::Start(const ViewerSessionOptions& options) {
     decoded_video_queue_.Reset(video_config_.decoded_queue_capacity, QueueOverflowPolicy::DropOldest);
     audio_packet_queue_.Reset(audio_config_.packet_queue_capacity, QueueOverflowPolicy::DropOldest);
 
+    video_source_frames_generated_.store(0, std::memory_order_relaxed);
     video_packets_submitted_.store(0, std::memory_order_relaxed);
     video_decode_errors_.store(0, std::memory_order_relaxed);
     video_frames_decoded_.store(0, std::memory_order_relaxed);
     video_frames_rendered_.store(0, std::memory_order_relaxed);
     audio_packets_submitted_.store(0, std::memory_order_relaxed);
+    video_eos_signaled_.store(false, std::memory_order_release);
+    video_decoder_drained_.store(false, std::memory_order_release);
+    audio_eos_signaled_.store(false, std::memory_order_release);
+    audio_ring_eos_signaled_.store(false, std::memory_order_release);
 
     if (!audio_output_.Initialize(audio_config_, &clocks_.Audio(), &metrics_)) {
         Stop();
@@ -164,13 +169,56 @@ SubmitStatus ViewerSession::SubmitAudioPacket(AudioPacket packet) {
     return SubmitStatus::Ok;
 }
 
+void ViewerSession::NotifyVideoEndOfStream(uint64_t total_source_frames) {
+    if (total_source_frames > 0) {
+        video_source_frames_generated_.store(total_source_frames, std::memory_order_relaxed);
+    }
+    video_eos_signaled_.store(true, std::memory_order_release);
+}
+
+void ViewerSession::NotifyAudioEndOfStream() {
+    audio_eos_signaled_.store(true, std::memory_order_release);
+}
+
+bool ViewerSession::IsDrained() const {
+    const bool v_eos = video_eos_signaled_.load(std::memory_order_acquire);
+    const bool a_eos = audio_eos_signaled_.load(std::memory_order_acquire);
+    if (!v_eos || !a_eos) {
+        return false;
+    }
+    const bool v_done =
+        (!decoder_ready_.load(std::memory_order_acquire) ||
+         video_decoder_drained_.load(std::memory_order_acquire)) &&
+        encoded_video_queue_.Stats().current_depth == 0 &&
+        decoded_video_queue_.Stats().current_depth == 0;
+    const bool a_done =
+        audio_ring_eos_signaled_.load(std::memory_order_acquire) &&
+        audio_packet_queue_.Stats().current_depth == 0 &&
+        audio_output_.BufferedFrames() == 0;
+    return v_done && a_done;
+}
+
 void ViewerSession::VideoDecodeThreadMain() {
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::vector<DecodedVideoFrame> decoded_batch;
 
     while (running_.load(std::memory_order_acquire)) {
-        auto unit_opt = encoded_video_queue_.PopWait(20);
+        auto unit_opt = encoded_video_queue_.PopWait(10);
         if (!unit_opt.has_value()) {
+            if (video_eos_signaled_.load(std::memory_order_acquire) &&
+                !video_decoder_drained_.load(std::memory_order_acquire) &&
+                encoded_video_queue_.Stats().current_depth == 0) {
+                if (decoder_ready_.load(std::memory_order_acquire)) {
+                    decoded_batch.clear();
+                    decoder_.Drain(decoded_batch);
+                    for (auto& frame : decoded_batch) {
+                        metrics_.RecordDecodeDurationUs(frame.decode_duration_us);
+                        video_frames_decoded_.fetch_add(1, std::memory_order_relaxed);
+                        decoded_video_queue_.Push(std::move(frame));
+                    }
+                }
+                video_decoder_drained_.store(true, std::memory_order_release);
+            }
             continue;
         }
         if (!decoder_ready_.load(std::memory_order_acquire)) {
@@ -193,13 +241,15 @@ void ViewerSession::VideoDecodeThreadMain() {
         }
     }
 
-    if (decoder_ready_.load(std::memory_order_acquire)) {
+    if (decoder_ready_.load(std::memory_order_acquire) &&
+        !video_decoder_drained_.load(std::memory_order_acquire)) {
         decoded_batch.clear();
         decoder_.Drain(decoded_batch);
         for (auto& frame : decoded_batch) {
             metrics_.RecordDecodeDurationUs(frame.decode_duration_us);
             video_frames_decoded_.fetch_add(1, std::memory_order_relaxed);
         }
+        video_decoder_drained_.store(true, std::memory_order_release);
     }
 
     if (SUCCEEDED(com_hr)) {
@@ -209,8 +259,14 @@ void ViewerSession::VideoDecodeThreadMain() {
 
 void ViewerSession::AudioIngestThreadMain() {
     while (running_.load(std::memory_order_acquire)) {
-        auto pkt_opt = audio_packet_queue_.PopWait(20);
+        auto pkt_opt = audio_packet_queue_.PopWait(10);
         if (!pkt_opt.has_value()) {
+            if (audio_eos_signaled_.load(std::memory_order_acquire) &&
+                !audio_ring_eos_signaled_.load(std::memory_order_acquire) &&
+                audio_packet_queue_.Stats().current_depth == 0) {
+                audio_output_.SignalEndOfStream();
+                audio_ring_eos_signaled_.store(true, std::memory_order_release);
+            }
             continue;
         }
         audio_output_.SubmitPacket(*pkt_opt);
@@ -277,6 +333,7 @@ ViewerMetricsSnapshot ViewerSession::GetMetricsSnapshot() const {
     const BoundedQueueStats aud_q = audio_packet_queue_.Stats();
     const AudioRingStats ring_st = audio_output_.RingStats();
 
+    s.video_source_frames_generated = video_source_frames_generated_.load(std::memory_order_relaxed);
     s.video_packets_submitted = video_packets_submitted_.load(std::memory_order_relaxed);
     s.video_packets_dropped_queue = enc_q.dropped_count;
     s.video_decode_errors = video_decode_errors_.load(std::memory_order_relaxed);
@@ -297,6 +354,12 @@ ViewerMetricsSnapshot ViewerSession::GetMetricsSnapshot() const {
     s.audio_frames_rendered = audio_output_.RenderedFrames();
     s.audio_underrun_events = ring_st.underrun_events;
     s.audio_underrun_frames = ring_st.underrun_frames;
+    s.audio_underrun_startup_events = ring_st.startup_underrun_events;
+    s.audio_underrun_startup_frames = ring_st.startup_underrun_frames;
+    s.audio_underrun_steady_state_events = ring_st.steady_state_underrun_events;
+    s.audio_underrun_steady_state_frames = ring_st.steady_state_underrun_frames;
+    s.audio_underrun_drain_events = ring_st.drain_underrun_events;
+    s.audio_underrun_drain_frames = ring_st.drain_underrun_frames;
     s.audio_ring_buffered_frames = ring_st.buffered_frames;
     s.audio_ring_peak_frames = ring_st.peak_frames;
     s.audio_ring_capacity_frames = ring_st.capacity_frames;

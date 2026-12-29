@@ -17,13 +17,14 @@ Isolated native C++17 Windows 10/11 x64 viewer prototype (no Electron, no WebVie
   - Uses `AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` with `AUTOCONVERTPCM` and automatic mix-format + software linear resampler fallback if needed.
   - Runs on a dedicated `Pro Audio` MMCSS event-driven thread with bounded stereo ring buffer and explicit underrun event/frame counters.
   - Explicit `--audio-backend null` paced sink exists strictly for headless CI smoke runs and never sets `physical_hw_verified = true`.
-- **Bounded Queues & Separated A/V Timing** (`src/bounded_queue.h`, `src/media_clock.h`):
+- **Bounded Queues, Separated A/V Timing & Honest Telemetry** (`src/bounded_queue.h`, `src/media_clock.h`, `src/audio_ring_buffer.h`):
   - Bounded encoded video queue, bounded decoded video queue, bounded audio packet queue, and bounded audio ring buffer with drop/peak depth counters.
   - Video and audio run on independent `IndependentMediaClock` instances so stalls in one stream never block the other; `av_clock_delta_us` (`video_pts - audio_pts`) is observed passively.
+  - Audio underruns are reported as both total (`audio_underrun_events`/`frames`) and explicit phase breakdown (`startup`, `steady_state`, `drain`), so real steady-state playback dropouts are never concealed or conflated with initial prebuffer startup or end-of-stream drain.
 - **Clean Transport API** (`include/tailremote_viewer/transport_api.h`):
-  - `ITransportConsumer` (`ConfigureVideo`, `ConfigureAudio`, `SubmitVideoAccessUnit`, `SubmitAudioPacket`, `GetMetricsSnapshot`) and `ITransportSource` decouple future external network transport implementations from this viewer without opening any ports.
+  - `ITransportConsumer` (`ConfigureVideo`, `ConfigureAudio`, `SubmitVideoAccessUnit`, `SubmitAudioPacket`, `NotifyVideoEndOfStream`, `NotifyAudioEndOfStream`, `GetMetricsSnapshot`) and `ITransportSource` decouple future external network transport implementations from this viewer without opening any ports.
 - **Reproducible Local Synthetic Test** (`src/synthetic_generator.*`):
-  - Procedural animated NV12 color bars + moving sweep + binary frame counter encoded to H.264 Annex-B via Media Foundation H.264 Encoder MFT (with pure-C++ ITU-T H.264 Baseline `I_PCM` Annex-B fallback).
+  - Procedural animated NV12 color bars + moving sweep + binary frame counter encoded to H.264 Annex-B via Media Foundation H.264 Encoder MFT (with low-latency mode + full EOS drain so all generated source frames are emitted, plus pure-C++ ITU-T H.264 Baseline `I_PCM` Annex-B fallback).
   - Procedural stereo PCM tone (440 Hz L / 554.37 Hz R at -18 dBFS + subtle 880 Hz 1-second marker) at 44.1/48 kHz, 16/24-bit.
 
 ## Build Commands (Windows x64, MSVC + CMake + Windows 10/11 SDK)
@@ -60,7 +61,7 @@ ctest --test-dir build-native-viewer -C Release --output-on-failure
 | Check | Status | Notes |
 |---|---|---|
 | Local MSVC x64 compile on authoring PC | **Not run (blocker)** | Authoring PC intentionally kept clean without Visual Studio / Windows SDK / CMake installed. |
-| GitHub Actions `windows-2022` MSVC x64 compile + CTest + CI smoke + ZIP/SHA256 | **Automated via `.github/workflows/native-windows-viewer-antigravity.yml`** | Triggers only on branch `native-windows-viewer-antigravity`; uploads portable ZIP + SHA256 only when tests succeed. |
-| Physical NVIDIA RTX 3090 D3D11 HW H.264 decode & swapchain latency | **Not yet verified** | Must be measured locally on the physical Windows 11 PC using the downloaded portable ZIP (`run-local-benchmark.ps1`). CI runner results (`physical_hw_verified: false`) are compile/smoke checks only. |
-| Physical WASAPI shared/event-driven 16/24-bit 44.1/48 kHz audio playback & underruns | **Not yet verified** | Must be measured locally on a physical Windows audio endpoint via `run-local-benchmark.ps1`. |
+| GitHub Actions `windows-2022` MSVC x64 compile + CTest (incl. Win32 HWND + swapchain test) + CI smoke + ZIP/SHA256 | **Automated via `.github/workflows/native-windows-viewer-antigravity.yml`** | Triggers only on branch `native-windows-viewer-antigravity`; uploads portable ZIP + SHA256 only when tests succeed. |
+| Physical offscreen RTX 3090 D3D11 HW/SW decode + WASAPI 44.1/48 kHz 16/24-bit (prior artifact `b8951b7`) | **Partially verified offscreen** | HW D3D11 decode p50 ~0.20 ms / p95 ~0.26 ms, render p50 ~0.16 ms; SW decode p50 ~0.88–1.00 ms; WASAPI 100% frames rendered (`physical_hw_verified: false` due to `--headless`). |
+| Physical windowed Win32 swapchain + RTX 3090 + WASAPI full benchmark (`run-local-benchmark.ps1`) | **Pending re-run with updated portable artifact** | Windowed `WM_NCCREATE` bug fixed, encoder drain + underrun phase breakdown added; re-run `run-local-benchmark.ps1` with the new CI ZIP to verify `physical_hw_verified: true`. |
 | External network transport integration | **Out of scope** | Clean boundary exposed in `include/tailremote_viewer/transport_api.h`; no sockets or ports are opened. |

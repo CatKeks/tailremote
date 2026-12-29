@@ -12,6 +12,7 @@
 #include <mferror.h>
 #include <mftransform.h>
 #include <objbase.h>
+#include <strmif.h>
 #include <wmcodecdsp.h>
 #include <wrl/client.h>
 
@@ -163,6 +164,12 @@ void AppendPpsNal(std::vector<uint8_t>& dst) {
 // on Windows 10/11 desktops (falls back cleanly to pure-C++ I_PCM on Server runners).
 class SyntheticMfH264Encoder {
 public:
+    struct EncodedUnit {
+        std::vector<uint8_t> annexb;
+        int64_t pts_us = 0;
+        bool is_keyframe = false;
+    };
+
     bool Initialize(uint32_t width, uint32_t height, uint32_t fps) {
         width_ = width;
         height_ = height;
@@ -172,6 +179,22 @@ public:
             CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft_));
         if (FAILED(hr) || !mft_) {
             return false;
+        }
+
+        // Request low-latency encoding (reduces internal lookahead buffering from ~16 frames to 0-1).
+        Microsoft::WRL::ComPtr<IMFAttributes> attrs;
+        if (SUCCEEDED(mft_->GetAttributes(&attrs)) && attrs) {
+            attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+        }
+        // Standard CODECAPI_AVLowLatencyMode GUID without requiring INITGUID linkage.
+        static constexpr GUID kCodecApiLowLatencyMode = {
+            0x9c27891a, 0xed7a, 0x40e1, {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};
+        Microsoft::WRL::ComPtr<ICodecAPI> codec_api;
+        if (SUCCEEDED(mft_.As(&codec_api)) && codec_api) {
+            VARIANT vt{};
+            vt.vt = VT_BOOL;
+            vt.boolVal = VARIANT_TRUE;
+            codec_api->SetValue(&kCodecApiLowLatencyMode, &vt);
         }
 
         Microsoft::WRL::ComPtr<IMFMediaType> out_type;
@@ -220,10 +243,8 @@ public:
     bool EncodeFrame(
         const std::vector<uint8_t>& nv12,
         int64_t pts_us,
-        std::vector<uint8_t>& out_annexb,
-        bool& out_is_keyframe) {
-        out_annexb.clear();
-        out_is_keyframe = false;
+        std::vector<EncodedUnit>& out_units) {
+        out_units.clear();
         if (!mft_) {
             return false;
         }
@@ -249,60 +270,25 @@ public:
         in_sample->SetSampleDuration(10000000LL / static_cast<int64_t>(fps_));
 
         HRESULT hr = mft_->ProcessInput(0, in_sample.Get(), 0);
-        if (FAILED(hr) && hr != MF_E_NOTACCEPTING) {
-            return false;
-        }
-
-        MFT_OUTPUT_DATA_BUFFER out_data{};
-        Microsoft::WRL::ComPtr<IMFSample> caller_sample;
-        if (!provides_samples_) {
-            Microsoft::WRL::ComPtr<IMFMediaBuffer> out_buf;
-            if (FAILED(MFCreateSample(&caller_sample)) ||
-                FAILED(MFCreateMemoryBuffer(output_buf_size_, &out_buf))) {
-                return false;
-            }
-            caller_sample->AddBuffer(out_buf.Get());
-            out_data.pSample = caller_sample.Get();
-        }
-
-        DWORD status = 0;
-        hr = mft_->ProcessOutput(0, 1, &out_data, &status);
-        if (out_data.pEvents) {
-            out_data.pEvents->Release();
-        }
-        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-            return true;  // Encoder buffering initial frame
+        if (hr == MF_E_NOTACCEPTING) {
+            DrainOutputs(pts_us, out_units);
+            hr = mft_->ProcessInput(0, in_sample.Get(), 0);
         }
         if (FAILED(hr)) {
             return false;
         }
 
-        Microsoft::WRL::ComPtr<IMFSample> produced;
-        if (provides_samples_) {
-            produced.Attach(out_data.pSample);
-        } else {
-            produced = caller_sample;
-        }
-        if (!produced) {
-            return true;
-        }
+        return DrainOutputs(pts_us, out_units);
+    }
 
-        UINT32 clean_point = 0;
-        if (SUCCEEDED(produced->GetUINT32(MFSampleExtension_CleanPoint, &clean_point))) {
-            out_is_keyframe = (clean_point != 0);
+    void Drain(std::vector<EncodedUnit>& out_units) {
+        out_units.clear();
+        if (!mft_) {
+            return;
         }
-
-        Microsoft::WRL::ComPtr<IMFMediaBuffer> contiguous;
-        if (FAILED(produced->ConvertToContiguousBuffer(&contiguous)) || !contiguous) {
-            return false;
-        }
-        BYTE* raw = nullptr;
-        DWORD cur_len = 0;
-        if (SUCCEEDED(contiguous->Lock(&raw, nullptr, &cur_len)) && raw && cur_len > 0) {
-            out_annexb.assign(raw, raw + cur_len);
-            contiguous->Unlock();
-        }
-        return true;
+        mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        DrainOutputs(0, out_units);
     }
 
     ~SyntheticMfH264Encoder() {
@@ -313,6 +299,69 @@ public:
     }
 
 private:
+    bool DrainOutputs(int64_t fallback_pts_us, std::vector<EncodedUnit>& out_units) {
+        for (int guard = 0; guard < 64; ++guard) {
+            MFT_OUTPUT_DATA_BUFFER out_data{};
+            Microsoft::WRL::ComPtr<IMFSample> caller_sample;
+            if (!provides_samples_) {
+                Microsoft::WRL::ComPtr<IMFMediaBuffer> out_buf;
+                if (FAILED(MFCreateSample(&caller_sample)) ||
+                    FAILED(MFCreateMemoryBuffer(output_buf_size_, &out_buf))) {
+                    return false;
+                }
+                caller_sample->AddBuffer(out_buf.Get());
+                out_data.pSample = caller_sample.Get();
+            }
+
+            DWORD status = 0;
+            HRESULT hr = mft_->ProcessOutput(0, 1, &out_data, &status);
+            if (out_data.pEvents) {
+                out_data.pEvents->Release();
+            }
+            if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+                return true;
+            }
+            if (FAILED(hr)) {
+                return false;
+            }
+
+            Microsoft::WRL::ComPtr<IMFSample> produced;
+            if (provides_samples_) {
+                produced.Attach(out_data.pSample);
+            } else {
+                produced = caller_sample;
+            }
+            if (!produced) {
+                continue;
+            }
+
+            EncodedUnit unit;
+            LONGLONG sample_time_hns = 0;
+            if (SUCCEEDED(produced->GetSampleTime(&sample_time_hns))) {
+                unit.pts_us = sample_time_hns / 10LL;
+            } else {
+                unit.pts_us = fallback_pts_us;
+            }
+            UINT32 clean_point = 0;
+            if (SUCCEEDED(produced->GetUINT32(MFSampleExtension_CleanPoint, &clean_point))) {
+                unit.is_keyframe = (clean_point != 0);
+            }
+
+            Microsoft::WRL::ComPtr<IMFMediaBuffer> contiguous;
+            if (FAILED(produced->ConvertToContiguousBuffer(&contiguous)) || !contiguous) {
+                continue;
+            }
+            BYTE* raw = nullptr;
+            DWORD cur_len = 0;
+            if (SUCCEEDED(contiguous->Lock(&raw, nullptr, &cur_len)) && raw && cur_len > 0) {
+                unit.annexb.assign(raw, raw + cur_len);
+                contiguous->Unlock();
+                out_units.push_back(std::move(unit));
+            }
+        }
+        return true;
+    }
+
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
@@ -560,7 +609,14 @@ void SyntheticTransportSource::VideoProducerThread(ITransportConsumer* consumer)
     const int64_t frame_interval_us = 1000000LL / static_cast<int64_t>(config_.fps);
     const int64_t start_wall_us = NowMonotonicUs();
 
+    source_video_frames_generated_.store(0, std::memory_order_relaxed);
+    video_access_units_emitted_.store(0, std::memory_order_relaxed);
+    encoder_drained_frames_.store(0, std::memory_order_relaxed);
+
+    uint64_t emitted_seq = 0;
     std::vector<uint8_t> nv12;
+    std::vector<SyntheticMfH264Encoder::EncodedUnit> mf_units;
+
     for (uint32_t i = 0; i < total_frames && running_.load(std::memory_order_acquire); ++i) {
         const int64_t pts_us = static_cast<int64_t>(i) * frame_interval_us;
 
@@ -580,32 +636,72 @@ void SyntheticTransportSource::VideoProducerThread(ITransportConsumer* consumer)
         }
 
         GenerateSyntheticNv12Frame(config_.width, config_.height, i, nv12);
+        source_video_frames_generated_.fetch_add(1, std::memory_order_relaxed);
 
-        VideoAccessUnit au;
-        au.pts_us = pts_us;
-        au.dts_us = pts_us;
-        au.capture_wall_us = NowMonotonicUs();
-        au.sequence = i;
-        au.is_discontinuity = (i == 0);
-
-        bool encoded = false;
         if (use_mf) {
-            encoded = mf_encoder.EncodeFrame(nv12, pts_us, au.annexb_data, au.is_keyframe);
-            if (!encoded) {
+            mf_units.clear();
+            if (!mf_encoder.EncodeFrame(nv12, pts_us, mf_units)) {
                 use_mf = false;
                 active_encoder_name_ = "Pure-C++ H.264 Baseline I_PCM Annex-B (MF runtime fallback)";
+            } else {
+                for (auto& u : mf_units) {
+                    if (u.annexb.empty()) continue;
+                    VideoAccessUnit au;
+                    au.annexb_data = std::move(u.annexb);
+                    au.pts_us = u.pts_us;
+                    au.dts_us = u.pts_us;
+                    au.capture_wall_us = NowMonotonicUs();
+                    au.sequence = emitted_seq++;
+                    au.is_keyframe = u.is_keyframe;
+                    au.is_discontinuity = (au.sequence == 0);
+                    consumer->SubmitVideoAccessUnit(std::move(au));
+                    video_access_units_emitted_.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         }
-        if (!use_mf) {
-            encoded = EncodeSyntheticH264IpcmAccessUnit(
-                nv12.data(), config_.width, config_.height, i, au.annexb_data);
-            au.is_keyframe = true;
-        }
 
-        if (encoded && !au.annexb_data.empty()) {
-            consumer->SubmitVideoAccessUnit(std::move(au));
+        if (!use_mf) {
+            VideoAccessUnit au;
+            if (EncodeSyntheticH264IpcmAccessUnit(
+                    nv12.data(), config_.width, config_.height, i, au.annexb_data) &&
+                !au.annexb_data.empty()) {
+                au.pts_us = pts_us;
+                au.dts_us = pts_us;
+                au.capture_wall_us = NowMonotonicUs();
+                au.sequence = emitted_seq++;
+                au.is_keyframe = true;
+                au.is_discontinuity = (au.sequence == 0);
+                consumer->SubmitVideoAccessUnit(std::move(au));
+                video_access_units_emitted_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
+
+    // Drain any frames held inside MF H.264 encoder lookahead/reorder buffer so
+    // emitted access units match total generated source frames.
+    if (use_mf && running_.load(std::memory_order_acquire)) {
+        mf_units.clear();
+        mf_encoder.Drain(mf_units);
+        for (auto& u : mf_units) {
+            if (u.annexb.empty()) continue;
+            VideoAccessUnit au;
+            au.annexb_data = std::move(u.annexb);
+            au.pts_us = u.pts_us;
+            au.dts_us = u.pts_us;
+            au.capture_wall_us = NowMonotonicUs();
+            au.sequence = emitted_seq++;
+            au.is_keyframe = u.is_keyframe;
+            au.is_discontinuity = (au.sequence == 0);
+            consumer->SubmitVideoAccessUnit(std::move(au));
+            video_access_units_emitted_.fetch_add(1, std::memory_order_relaxed);
+            encoder_drained_frames_.fetch_add(1, std::memory_order_relaxed);
+            if (config_.pace_realtime && mf_units.size() > 1) {
+                Sleep(4);  // Avoid bursting past bounded encoded video queue during EOS drain
+            }
+        }
+    }
+
+    consumer->NotifyVideoEndOfStream(source_video_frames_generated_.load(std::memory_order_relaxed));
 
     if (SUCCEEDED(com_hr)) {
         CoUninitialize();
@@ -648,6 +744,7 @@ void SyntheticTransportSource::AudioProducerThread(ITransportConsumer* consumer)
         ++seq;
     }
 
+    consumer->NotifyAudioEndOfStream();
     audio_done_.store(true, std::memory_order_release);
 }
 

@@ -129,6 +129,7 @@ struct ViewerMetricsSnapshot {
     std::string audio_init_note;
 
     // Video pipeline counters
+    uint64_t video_source_frames_generated = 0;
     uint64_t video_packets_submitted = 0;
     uint64_t video_packets_dropped_queue = 0;
     uint64_t video_decode_errors = 0;
@@ -151,6 +152,12 @@ struct ViewerMetricsSnapshot {
     uint64_t audio_frames_rendered = 0;
     uint64_t audio_underrun_events = 0;
     uint64_t audio_underrun_frames = 0;
+    uint64_t audio_underrun_startup_events = 0;
+    uint64_t audio_underrun_startup_frames = 0;
+    uint64_t audio_underrun_steady_state_events = 0;
+    uint64_t audio_underrun_steady_state_frames = 0;
+    uint64_t audio_underrun_drain_events = 0;
+    uint64_t audio_underrun_drain_frames = 0;
     size_t audio_ring_buffered_frames = 0;
     size_t audio_ring_peak_frames = 0;
     size_t audio_ring_capacity_frames = 0;
@@ -186,6 +193,8 @@ public:
     virtual bool ConfigureAudio(const AudioStreamConfig& config) = 0;
     virtual SubmitStatus SubmitVideoAccessUnit(VideoAccessUnit unit) = 0;
     virtual SubmitStatus SubmitAudioPacket(AudioPacket packet) = 0;
+    virtual void NotifyVideoEndOfStream(uint64_t total_source_frames = 0) = 0;
+    virtual void NotifyAudioEndOfStream() = 0;
     virtual ViewerMetricsSnapshot GetMetricsSnapshot() const = 0;
 };
 

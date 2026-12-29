@@ -58,6 +58,7 @@ void PrintUsage() {
         << "  --audio-backend wasapi|null   Audio backend (default: wasapi; null is CI-only)\n"
         << "  --synthetic-encoder auto|mf|ipcm  H.264 synthetic generator mode (default: auto)\n"
         << "  --headless                    Use offscreen D3D11 target without Win32 window\n"
+        << "  --windowed                    Force Win32 window swapchain (overrides --headless/--ci-smoke)\n"
         << "  --force-warp                  Force D3D11 WARP software adapter\n"
         << "  --ci-smoke                    Headless CI smoke preset (WARP/null audio, non-physical)\n"
         << "  --json-report <path>          Write structured JSON telemetry report to file\n"
@@ -82,6 +83,8 @@ bool ParseArgs(int argc, char** argv, CliOptions& opts) {
             // Default mode
         } else if (arg == "--headless") {
             opts.headless = true;
+        } else if (arg == "--windowed") {
+            opts.headless = false;
         } else if (arg == "--force-warp") {
             opts.force_warp = true;
         } else if (arg == "--ci-smoke") {
@@ -185,7 +188,8 @@ std::wstring BuildWindowTitle(const ViewerMetricsSnapshot& s) {
        << L" | FPS: " << s.achieved_video_fps
        << L" | Dec: " << (s.decode_time_us.avg_us / 1000.0) << L"ms"
        << L" | Ren: " << (s.render_time_us.avg_us / 1000.0) << L"ms"
-       << L" | Underruns: " << s.audio_underrun_events
+       << L" | Steady UR: " << s.audio_underrun_steady_state_events
+       << L" (tot " << s.audio_underrun_events << L")"
        << L" | A/V: " << (s.av_clock_delta_us.avg_us / 1000.0) << L"ms";
     return ws.str();
 }
@@ -210,7 +214,7 @@ int main(int argc, char** argv) {
     HWND hwnd = nullptr;
     if (!opts.headless) {
         if (!window.Create(L"TailRemote Native Windows Viewer Prototype", opts.width, opts.height)) {
-            std::cerr << "Failed to create Win32 window.\n";
+            std::cerr << "Failed to create Win32 window: " << window.LastErrorMessage() << "\n";
             timeEndPeriod(1);
             if (SUCCEEDED(com_hr)) CoUninitialize();
             return 1;
@@ -303,8 +307,11 @@ int main(int argc, char** argv) {
         if (source.IsFinished()) {
             if (finished_at_us == 0) {
                 finished_at_us = now_us;
-            } else if ((now_us - finished_at_us) >= 250000) {
-                break;  // Allow 250 ms for final decoded frames and audio tail to drain
+            }
+            // Exit immediately once video decode/render queues and audio ring buffer have drained,
+            // avoiding artificial post-EOS silence callbacks while capping drain wait at 250 ms.
+            if (session.IsDrained() || (now_us - finished_at_us) >= 250000) {
+                break;
             }
         }
         if ((now_us - start_us) >= max_run_us) {
@@ -320,7 +327,10 @@ int main(int argc, char** argv) {
     session.Stop();
     window.Destroy();
 
-    std::cout << "Synthetic H.264 generator: " << source.ActiveEncoderName() << "\n";
+    std::cout << "Synthetic H.264 generator: " << source.ActiveEncoderName()
+              << " (source_frames=" << source.SourceVideoFramesGenerated()
+              << ", emitted_au=" << source.VideoAccessUnitsEmitted()
+              << ", encoder_drained=" << source.EncoderDrainedFrames() << ")\n";
     std::cout << FormatMetricsHuman(snapshot);
 
     if (!opts.json_report_path.empty()) {

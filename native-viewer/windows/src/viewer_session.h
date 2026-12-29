@@ -48,10 +48,14 @@ public:
     bool ConfigureAudio(const AudioStreamConfig& config) override;
     SubmitStatus SubmitVideoAccessUnit(VideoAccessUnit unit) override;
     SubmitStatus SubmitAudioPacket(AudioPacket packet) override;
+    void NotifyVideoEndOfStream(uint64_t total_source_frames = 0) override;
+    void NotifyAudioEndOfStream() override;
     ViewerMetricsSnapshot GetMetricsSnapshot() const override;
 
     bool Start(const ViewerSessionOptions& options);
     void Stop();
+
+    bool IsDrained() const;
 
     void OnViewportResized(uint32_t width, uint32_t height);
 
@@ -85,7 +89,12 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> mf_started_{false};
     std::atomic<bool> decoder_ready_{false};
+    std::atomic<bool> video_eos_signaled_{false};
+    std::atomic<bool> video_decoder_drained_{false};
+    std::atomic<bool> audio_eos_signaled_{false};
+    std::atomic<bool> audio_ring_eos_signaled_{false};
 
+    std::atomic<uint64_t> video_source_frames_generated_{0};
     std::atomic<uint64_t> video_packets_submitted_{0};
     std::atomic<uint64_t> video_decode_errors_{0};
     std::atomic<uint64_t> video_frames_decoded_{0};

@@ -195,6 +195,7 @@ std::string FormatMetricsHuman(const ViewerMetricsSnapshot& s) {
     if (!s.decode_fallback_reason.empty()) {
         os << "  Decode fallback reason : " << s.decode_fallback_reason << "\n";
     }
+    os << "  Source frames generated: " << s.video_source_frames_generated << "\n";
     os << "  Packets submitted/drop : " << s.video_packets_submitted << " / " << s.video_packets_dropped_queue
        << " (queue peak " << s.video_encoded_queue_peak << "/" << s.video_encoded_queue_capacity << ")\n";
     os << "  Frames decoded/rendered: " << s.video_frames_decoded << " / " << s.video_frames_rendered
@@ -227,7 +228,10 @@ std::string FormatMetricsHuman(const ViewerMetricsSnapshot& s) {
     os << "  Frames written/rendered: " << s.audio_frames_written << " / " << s.audio_frames_rendered
        << " (ring overflow drops: " << s.audio_frames_dropped_ring_overflow
        << ", peak " << s.audio_ring_peak_frames << "/" << s.audio_ring_capacity_frames << ")\n";
-    os << "  Audio underruns        : " << s.audio_underrun_events << " events (" << s.audio_underrun_frames << " frames)\n";
+    os << "  Audio underruns (total): " << s.audio_underrun_events << " events (" << s.audio_underrun_frames << " frames)\n";
+    os << "    startup              : " << s.audio_underrun_startup_events << " events (" << s.audio_underrun_startup_frames << " frames)\n";
+    os << "    steady-state (real)  : " << s.audio_underrun_steady_state_events << " events (" << s.audio_underrun_steady_state_frames << " frames)\n";
+    os << "    eos drain tail       : " << s.audio_underrun_drain_events << " events (" << s.audio_underrun_drain_frames << " frames)\n";
     os << "  Callback interval (ms) : avg=" << (s.audio_callback_interval_us.avg_us / 1000.0)
        << " p95=" << (s.audio_callback_interval_us.p95_us / 1000.0)
        << " max=" << (s.audio_callback_interval_us.max_us / 1000.0)
@@ -260,6 +264,7 @@ std::string FormatMetricsJson(const ViewerMetricsSnapshot& s) {
     os << "  \"audio_requested_format\": \"" << EscapeJson(s.audio_requested_format) << "\",\n";
     os << "  \"audio_mix_format\": \"" << EscapeJson(s.audio_mix_format) << "\",\n";
     os << "  \"audio_init_note\": \"" << EscapeJson(s.audio_init_note) << "\",\n";
+    os << "  \"video_source_frames_generated\": " << s.video_source_frames_generated << ",\n";
     os << "  \"video_packets_submitted\": " << s.video_packets_submitted << ",\n";
     os << "  \"video_packets_dropped_queue\": " << s.video_packets_dropped_queue << ",\n";
     os << "  \"video_decode_errors\": " << s.video_decode_errors << ",\n";
@@ -278,6 +283,12 @@ std::string FormatMetricsJson(const ViewerMetricsSnapshot& s) {
     os << "  \"audio_frames_rendered\": " << s.audio_frames_rendered << ",\n";
     os << "  \"audio_underrun_events\": " << s.audio_underrun_events << ",\n";
     os << "  \"audio_underrun_frames\": " << s.audio_underrun_frames << ",\n";
+    os << "  \"audio_underrun_startup_events\": " << s.audio_underrun_startup_events << ",\n";
+    os << "  \"audio_underrun_startup_frames\": " << s.audio_underrun_startup_frames << ",\n";
+    os << "  \"audio_underrun_steady_state_events\": " << s.audio_underrun_steady_state_events << ",\n";
+    os << "  \"audio_underrun_steady_state_frames\": " << s.audio_underrun_steady_state_frames << ",\n";
+    os << "  \"audio_underrun_drain_events\": " << s.audio_underrun_drain_events << ",\n";
+    os << "  \"audio_underrun_drain_frames\": " << s.audio_underrun_drain_frames << ",\n";
     os << "  \"audio_ring_peak_frames\": " << s.audio_ring_peak_frames << ",\n";
     os << "  \"audio_ring_capacity_frames\": " << s.audio_ring_capacity_frames << ",\n";
     AppendLatencyJson(os, "decode_time_us", s.decode_time_us, true);

@@ -75,6 +75,9 @@ public:
     bool IsFinished() const override;
 
     std::string ActiveEncoderName() const { return active_encoder_name_; }
+    uint64_t SourceVideoFramesGenerated() const { return source_video_frames_generated_.load(std::memory_order_relaxed); }
+    uint64_t VideoAccessUnitsEmitted() const { return video_access_units_emitted_.load(std::memory_order_relaxed); }
+    uint64_t EncoderDrainedFrames() const { return encoder_drained_frames_.load(std::memory_order_relaxed); }
 
 private:
     void VideoProducerThread(ITransportConsumer* consumer);
@@ -82,6 +85,9 @@ private:
 
     SyntheticTestConfig config_;
     std::string active_encoder_name_;
+    std::atomic<uint64_t> source_video_frames_generated_{0};
+    std::atomic<uint64_t> video_access_units_emitted_{0};
+    std::atomic<uint64_t> encoder_drained_frames_{0};
     std::atomic<bool> running_{false};
     std::atomic<bool> video_done_{false};
     std::atomic<bool> audio_done_{false};

@@ -3,18 +3,67 @@
 
 #include "viewer_window.h"
 
+#include <sstream>
+
 namespace tailremote::viewer {
 
 namespace {
+
 constexpr wchar_t kWindowClassName[] = L"TailRemoteNativeViewerWindowClass";
+
+std::string WideToUtf8(const wchar_t* wide) {
+    if (!wide || !*wide) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string FormatWin32Error(const char* stage, DWORD err) {
+    wchar_t* msg_buf = nullptr;
+    const DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                        FORMAT_MESSAGE_IGNORE_INSERTS;
+    const DWORD len = FormatMessageW(
+        flags, nullptr, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+        reinterpret_cast<LPWSTR>(&msg_buf), 0, nullptr);
+
+    std::ostringstream os;
+    os << stage << " failed (GetLastError=" << err << ")";
+    if (len > 0 && msg_buf) {
+        std::string text = WideToUtf8(msg_buf);
+        while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ')) {
+            text.pop_back();
+        }
+        if (!text.empty()) {
+            os << ": " << text;
+        }
+    }
+    if (msg_buf) {
+        LocalFree(msg_buf);
+    }
+    return os.str();
+}
+
 }  // namespace
 
 ViewerWindow::~ViewerWindow() {
     Destroy();
 }
 
-bool ViewerWindow::Create(const std::wstring& title, uint32_t client_width, uint32_t client_height) {
+bool ViewerWindow::Create(
+    const std::wstring& title,
+    uint32_t client_width,
+    uint32_t client_height,
+    bool show_window) {
     Destroy();
+
+    last_error_ = 0;
+    last_error_message_.clear();
 
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
@@ -26,7 +75,14 @@ bool ViewerWindow::Create(const std::wstring& title, uint32_t client_width, uint
     wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = kWindowClassName;
 
-    RegisterClassExW(&wc);
+    if (RegisterClassExW(&wc) == 0) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_CLASS_ALREADY_EXISTS) {
+            last_error_ = err;
+            last_error_message_ = FormatWin32Error("RegisterClassExW", err);
+            return false;
+        }
+    }
 
     RECT rect{0, 0, static_cast<LONG>(client_width), static_cast<LONG>(client_height)};
     const DWORD style = WS_OVERLAPPEDWINDOW;
@@ -36,7 +92,7 @@ bool ViewerWindow::Create(const std::wstring& title, uint32_t client_width, uint
     height_ = client_height;
     close_requested_ = false;
 
-    hwnd_ = CreateWindowExW(
+    HWND created = CreateWindowExW(
         0,
         kWindowClassName,
         title.c_str(),
@@ -50,18 +106,25 @@ bool ViewerWindow::Create(const std::wstring& title, uint32_t client_width, uint
         hinst,
         this);
 
-    if (!hwnd_) {
+    if (!created) {
+        last_error_ = GetLastError();
+        last_error_message_ = FormatWin32Error("CreateWindowExW", last_error_);
+        hwnd_ = nullptr;
         return false;
     }
 
-    ShowWindow(hwnd_, SW_SHOW);
-    UpdateWindow(hwnd_);
+    hwnd_ = created;
+    if (show_window) {
+        ShowWindow(hwnd_, SW_SHOW);
+        UpdateWindow(hwnd_);
+    }
     return true;
 }
 
 void ViewerWindow::Destroy() {
     if (hwnd_) {
-        DestroyWindow(hwnd_);
+        HWND h = hwnd_;
+        DestroyWindow(h);
         hwnd_ = nullptr;
     }
 }
@@ -89,19 +152,31 @@ LRESULT CALLBACK ViewerWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LP
     ViewerWindow* self = nullptr;
     if (msg == WM_NCCREATE) {
         const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lparam);
-        self = static_cast<ViewerWindow*>(cs->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-    } else {
-        self = reinterpret_cast<ViewerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (cs && cs->lpCreateParams) {
+            self = static_cast<ViewerWindow*>(cs->lpCreateParams);
+            self->hwnd_ = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    self = reinterpret_cast<ViewerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCDESTROY) {
+        if (self) {
+            self->hwnd_ = nullptr;
+            self->close_requested_ = true;
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
     if (self) {
-        return self->HandleMessage(msg, wparam, lparam);
+        return self->HandleMessage(hwnd, msg, wparam, lparam);
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-LRESULT ViewerWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+LRESULT ViewerWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
         case WM_CLOSE:
             close_requested_ = true;
@@ -130,7 +205,7 @@ LRESULT ViewerWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         default:
             break;
     }
-    return DefWindowProcW(hwnd_, msg, wparam, lparam);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 }  // namespace tailremote::viewer

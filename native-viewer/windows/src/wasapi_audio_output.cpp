@@ -505,6 +505,10 @@ bool WasapiAudioOutput::SubmitPacket(const AudioPacket& packet) {
     return true;
 }
 
+void WasapiAudioOutput::SignalEndOfStream() {
+    ring_.SignalEndOfStream();
+}
+
 AudioOutputStatus WasapiAudioOutput::Status() const {
     std::lock_guard<std::mutex> lock(status_mutex_);
     return status_;

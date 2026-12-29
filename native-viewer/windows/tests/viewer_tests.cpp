@@ -1,16 +1,19 @@
 // TailRemote Native Windows Viewer Prototype
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 //
-// Unit and synthetic integration smoke tests for bounded queues, PCM 16/24-bit
-// 44.1/48 kHz conversion, separated A/V clocks, H.264 Annex-B synthesis, and ViewerSession.
+// Unit and synthetic integration smoke tests for Win32 HWND lifecycle, D3D11 swapchain,
+// bounded queues, PCM 16/24-bit 44.1/48 kHz conversion, phase-separated audio underruns,
+// separated A/V clocks, H.264 Annex-B synthesis, and ViewerSession.
 
 #include "audio_ring_buffer.h"
 #include "bounded_queue.h"
+#include "d3d11_renderer.h"
 #include "media_clock.h"
 #include "metrics.h"
 #include "pcm_converter.h"
 #include "synthetic_generator.h"
 #include "viewer_session.h"
+#include "viewer_window.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -46,6 +49,68 @@ int g_failures = 0;
             return;                                                                    \
         }                                                                              \
     } while (0)
+
+void TestWin32WindowLifecycleAndSwapchain() {
+    ViewerWindow window;
+    bool resize_seen = false;
+    uint32_t resized_w = 0;
+    uint32_t resized_h = 0;
+    window.SetResizeCallback([&](uint32_t w, uint32_t h) {
+        resize_seen = true;
+        resized_w = w;
+        resized_h = h;
+    });
+
+    // Real non-headless Win32 window creation (guards against WM_NCCREATE null-HWND bug).
+    const bool created = window.Create(L"TailRemote Window Regression Test", 320, 240, true);
+    if (!created) {
+        std::cerr << "ViewerWindow::Create failed: " << window.LastErrorMessage() << "\n";
+    }
+    EXPECT_TRUE(created);
+    EXPECT_TRUE(window.Handle() != nullptr);
+    EXPECT_EQ(window.LastError(), 0u);
+    EXPECT_TRUE(window.PumpMessages());
+
+    // Attach D3D11Renderer to the real HWND swapchain (using WARP so CI without GPU can verify swapchain).
+    D3D11Renderer renderer;
+    EXPECT_TRUE(renderer.Initialize(window.Handle(), 320, 240, true));
+    EXPECT_TRUE(!renderer.Info().is_headless);
+
+    DecodedVideoFrame frame;
+    frame.width = 320;
+    frame.height = 240;
+    frame.is_gpu_texture = false;
+    GenerateSyntheticNv12Frame(320, 240, 1, frame.nv12_cpu_data);
+
+    double render_us = 0.0;
+    EXPECT_TRUE(renderer.RenderFrame(frame, render_us));
+    EXPECT_TRUE(render_us >= 0.0);
+
+    // Exercise WM_SIZE + swapchain resize.
+    SetWindowPos(window.Handle(), nullptr, 0, 0, 480, 360, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    window.PumpMessages();
+    EXPECT_TRUE(resize_seen);
+    EXPECT_TRUE(renderer.Resize(resized_w, resized_h));
+    EXPECT_TRUE(renderer.RenderFrame(frame, render_us));
+
+    // Exercise WM_CLOSE and WM_NCDESTROY cleanup.
+    PostMessageW(window.Handle(), WM_CLOSE, 0, 0);
+    EXPECT_TRUE(!window.PumpMessages());
+    EXPECT_TRUE(window.IsCloseRequested());
+
+    renderer.Shutdown();
+    window.Destroy();
+    EXPECT_TRUE(window.Handle() == nullptr);
+
+    // Re-creating a second window validates ERROR_CLASS_ALREADY_EXISTS handling.
+    ViewerWindow second;
+    EXPECT_TRUE(second.Create(L"TailRemote Window Second Instance", 320, 240, false));
+    EXPECT_TRUE(second.Handle() != nullptr);
+    second.Destroy();
+    EXPECT_TRUE(second.Handle() == nullptr);
+
+    std::cout << "[PASS] TestWin32WindowLifecycleAndSwapchain\n";
+}
 
 void TestBoundedQueueDropPoliciesAndShutdown() {
     BoundedQueue<int> q_old(3, QueueOverflowPolicy::DropOldest);
@@ -83,36 +148,57 @@ void TestBoundedQueueDropPoliciesAndShutdown() {
     std::cout << "[PASS] TestBoundedQueueDropPoliciesAndShutdown\n";
 }
 
-void TestAudioRingBufferOverflowAndUnderrun() {
+void TestAudioRingBufferPhaseSeparatedUnderrunsAndOverflow() {
     StereoAudioRingBuffer ring(512);
     ring.Reset(512, 64);
 
-    // Before prebuffer threshold (64 frames), reads return silence without counting underrun.
+    // 1. Startup phase (before prebuffer reaches 64 frames): silence attributed to startup, NOT steady-state.
     std::vector<float> out(128 * 2, 1.0f);
-    bool underrun = true;
-    EXPECT_EQ(ring.ReadFrames(out.data(), 128, &underrun), 0u);
-    EXPECT_TRUE(!underrun);
-    EXPECT_EQ(ring.Stats().underrun_events, 0u);
+    bool underrun = false;
+    AudioPlaybackPhase phase = AudioPlaybackPhase::SteadyState;
+    EXPECT_EQ(ring.ReadFrames(out.data(), 128, &underrun, &phase), 0u);
+    EXPECT_TRUE(underrun);
+    EXPECT_TRUE(phase == AudioPlaybackPhase::Startup);
+    EXPECT_EQ(ring.Stats().startup_underrun_events, 1u);
+    EXPECT_EQ(ring.Stats().startup_underrun_frames, 128u);
+    EXPECT_EQ(ring.Stats().steady_state_underrun_events, 0u);
+    EXPECT_EQ(ring.Stats().drain_underrun_events, 0u);
 
-    // Prime with 100 frames.
+    // 2. Prime with 100 frames (>= 64), then read 128 -> real steady-state underrun (28 frames).
     std::vector<float> in(100 * 2, 0.5f);
     EXPECT_EQ(ring.WriteFrames(in.data(), 100), 100u);
-
-    // Read 128 frames -> 100 real + 28 silent tail -> 1 underrun event, 28 underrun frames.
-    EXPECT_EQ(ring.ReadFrames(out.data(), 128, &underrun), 100u);
+    EXPECT_EQ(ring.ReadFrames(out.data(), 128, &underrun, &phase), 100u);
     EXPECT_TRUE(underrun);
-    EXPECT_EQ(ring.Stats().underrun_events, 1u);
-    EXPECT_EQ(ring.Stats().underrun_frames, 28u);
+    EXPECT_TRUE(phase == AudioPlaybackPhase::SteadyState);
+    EXPECT_EQ(ring.Stats().steady_state_underrun_events, 1u);
+    EXPECT_EQ(ring.Stats().steady_state_underrun_frames, 28u);
     EXPECT_TRUE(std::fabs(out[0] - 0.5f) < 1e-5f);
     EXPECT_TRUE(std::fabs(out[100 * 2] - 0.0f) < 1e-5f);
 
-    // Overflow test: write 600 frames into 512-frame capacity -> 88 frames dropped.
+    // 3. EOS drain phase: write 50 frames, signal EOS, read 128 -> 50 real + 78 drain tail frames.
+    std::vector<float> tail(50 * 2, 0.25f);
+    EXPECT_EQ(ring.WriteFrames(tail.data(), 50), 50u);
+    ring.SignalEndOfStream();
+    EXPECT_EQ(ring.ReadFrames(out.data(), 128, &underrun, &phase), 50u);
+    EXPECT_TRUE(underrun);
+    EXPECT_TRUE(phase == AudioPlaybackPhase::Drain);
+    EXPECT_EQ(ring.Stats().drain_underrun_events, 1u);
+    EXPECT_EQ(ring.Stats().drain_underrun_frames, 78u);
+
+    // Verify totals equal exact sum of all three phases (nothing hidden).
+    const AudioRingStats st = ring.Stats();
+    EXPECT_EQ(st.underrun_events, st.startup_underrun_events + st.steady_state_underrun_events + st.drain_underrun_events);
+    EXPECT_EQ(st.underrun_frames, st.startup_underrun_frames + st.steady_state_underrun_frames + st.drain_underrun_frames);
+    EXPECT_EQ(st.underrun_events, 3u);
+    EXPECT_EQ(st.underrun_frames, 128u + 28u + 78u);
+
+    // 4. Overflow test: write 600 frames into 512-frame capacity -> 88 frames dropped.
     std::vector<float> big(600 * 2, 0.25f);
     ring.WriteFrames(big.data(), 600);
     EXPECT_EQ(ring.Stats().buffered_frames, 512u);
     EXPECT_EQ(ring.Stats().dropped_overflow_frames, 88u);
 
-    std::cout << "[PASS] TestAudioRingBufferOverflowAndUnderrun\n";
+    std::cout << "[PASS] TestAudioRingBufferPhaseSeparatedUnderrunsAndOverflow\n";
 }
 
 void TestPcm16And24BitConversionsAndResampler() {
@@ -166,22 +252,18 @@ void TestSeparatedAudioVideoClocks() {
     SeparatedAvClocks clocks;
     clocks.Reset();
 
-    // Anchor video at t=1000ms (pts=0), audio at t=1000ms (pts=0).
     clocks.Video().MarkPresented(0, 1000000);
     clocks.Audio().MarkPresented(0, 1000000);
 
-    // Advance audio normally by 100ms while video stalls at pts=0 for 100ms.
     clocks.Audio().MarkPresented(100000, 1100000);
     EXPECT_EQ(clocks.Audio().LastPresentedPtsUs(), 100000);
     EXPECT_EQ(clocks.Video().LastPresentedPtsUs(), 0);
 
-    // Video catches up to pts=80ms at t=1100ms -> delta V - A = -20ms.
     clocks.Video().MarkPresented(80000, 1100000);
     int64_t delta_us = 0;
     EXPECT_TRUE(clocks.TryComputeAvDeltaUs(1100000, delta_us));
     EXPECT_EQ(delta_us, -20000);
 
-    // Audio remains unaffected by video re-anchoring on discontinuity.
     clocks.Video().Reanchor(500000, 1200000);
     EXPECT_EQ(clocks.Audio().LastPresentedPtsUs(), 100000);
     EXPECT_EQ(clocks.Video().LastPresentedPtsUs(), 500000);
@@ -198,7 +280,6 @@ void TestSyntheticH264AnnexBAndAudioGeneration() {
     EXPECT_TRUE(EncodeSyntheticH264IpcmAccessUnit(nv12.data(), 320, 240, 7, annexb));
     EXPECT_TRUE(annexb.size() > static_cast<size_t>(320 * 240 * 3 / 2));
 
-    // Locate Annex-B start codes and verify SPS (0x67), PPS (0x68), IDR (0x65) NAL order.
     std::vector<uint8_t> nal_types;
     for (size_t i = 0; i + 4 < annexb.size(); ++i) {
         if (annexb[i] == 0x00 && annexb[i + 1] == 0x00 && annexb[i + 2] == 0x00 && annexb[i + 3] == 0x01) {
@@ -211,15 +292,12 @@ void TestSyntheticH264AnnexBAndAudioGeneration() {
     EXPECT_EQ(nal_types[1], 8u);  // PPS
     EXPECT_EQ(nal_types[2], 5u);  // IDR slice
 
-    // Verify no forbidden unescaped 0x00 0x00 0x00/0x01/0x02 inside NAL payloads.
     for (size_t i = 4; i + 2 < annexb.size(); ++i) {
         if (annexb[i] == 0x00 && annexb[i + 1] == 0x00 && annexb[i + 2] == 0x00) {
-            // Only allowed as the start of a 4-byte Annex-B start code (00 00 00 01).
             EXPECT_TRUE(i + 3 < annexb.size() && annexb[i + 3] == 0x01);
         }
     }
 
-    // Verify synthetic audio generation for all four target combinations (44.1/48k x 16/24-bit).
     const uint32_t rates[2] = {44100, 48000};
     const AudioSampleFormat fmts[2] = {AudioSampleFormat::PcmS16Le, AudioSampleFormat::PcmS24Le};
     for (uint32_t sr : rates) {
@@ -295,7 +373,8 @@ void TestViewerSessionHeadlessSyntheticSmoke() {
         if (source.IsFinished()) {
             if (finish_us == 0) {
                 finish_us = NowMonotonicUs();
-            } else if (NowMonotonicUs() - finish_us > 200000LL) {
+            }
+            if (session.IsDrained() || (NowMonotonicUs() - finish_us) > 250000LL) {
                 break;
             }
         }
@@ -314,9 +393,13 @@ void TestViewerSessionHeadlessSyntheticSmoke() {
 
     // Must never falsely claim physical hardware verification in headless/WARP/null CI mode.
     EXPECT_TRUE(!snap.physical_hw_verified);
-    EXPECT_TRUE(snap.video_packets_submitted >= 20);
+    EXPECT_EQ(snap.video_source_frames_generated, 30u);
+    EXPECT_EQ(snap.video_packets_submitted, 30u);
     EXPECT_TRUE(snap.audio_packets_submitted >= 80);
     EXPECT_TRUE(snap.audio_frames_rendered > 0);
+    EXPECT_EQ(
+        snap.audio_underrun_events,
+        snap.audio_underrun_startup_events + snap.audio_underrun_steady_state_events + snap.audio_underrun_drain_events);
     if (snap.active_decode_path != ActiveDecodePath::Unavailable) {
         EXPECT_TRUE(snap.video_frames_decoded > 0);
         EXPECT_TRUE(snap.video_frames_rendered > 0);
@@ -328,8 +411,9 @@ void TestViewerSessionHeadlessSyntheticSmoke() {
 }  // namespace
 
 int main() {
+    TestWin32WindowLifecycleAndSwapchain();
     TestBoundedQueueDropPoliciesAndShutdown();
-    TestAudioRingBufferOverflowAndUnderrun();
+    TestAudioRingBufferPhaseSeparatedUnderrunsAndOverflow();
     TestPcm16And24BitConversionsAndResampler();
     TestSeparatedAudioVideoClocks();
     TestSyntheticH264AnnexBAndAudioGeneration();

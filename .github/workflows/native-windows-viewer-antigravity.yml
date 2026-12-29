@@ -42,7 +42,7 @@ jobs:
         run: |
           ctest --test-dir build-native-viewer -C Release --output-on-failure
 
-      - name: Run headless CI synthetic smoke (48 kHz 24-bit & 44.1 kHz 16-bit)
+      - name: Run CI synthetic smoke (windowed non-headless WARP + headless 48k/24-bit & 44.1k/16-bit)
         shell: pwsh
         run: |
           $exe = "build-native-viewer\Release\tailremote-native-viewer.exe"
@@ -51,6 +51,10 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path "ci-smoke-reports" | Out-Null
 
+          # Non-headless Win32 window + DXGI swapchain smoke on WARP (guards against Win32 HWND creation regressions).
+          & $exe --ci-smoke --windowed --force-warp --duration-sec 1 --audio-rate 48000 --audio-bits 24 --json-report "ci-smoke-reports\ci-smoke-report-windowed-warp.json"
+          if ($LASTEXITCODE -ne 0) { throw "CI non-headless windowed WARP smoke failed with exit code $LASTEXITCODE" }
+
           & $exe --ci-smoke --audio-rate 48000 --audio-bits 24 --json-report "ci-smoke-reports\ci-smoke-report-48k-24bit.json"
           if ($LASTEXITCODE -ne 0) { throw "CI smoke 48k/24-bit failed with exit code $LASTEXITCODE" }
 
@@ -58,17 +62,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CI smoke 44.1k/16-bit failed with exit code $LASTEXITCODE" }
 
           foreach ($reportFile in @(
+            "ci-smoke-reports\ci-smoke-report-windowed-warp.json",
             "ci-smoke-reports\ci-smoke-report-48k-24bit.json",
             "ci-smoke-reports\ci-smoke-report-44k1-16bit.json"
           )) {
             $json = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
             if ($json.physical_hw_verified -ne $false) {
-              throw "CI smoke report must not claim physical_hw_verified=true on headless runner ($reportFile)"
+              throw "CI smoke report must not claim physical_hw_verified=true on CI runner ($reportFile)"
             }
-            if ($json.video_packets_submitted -le 0 -or $json.audio_frames_rendered -le 0) {
+            if ($json.video_source_frames_generated -le 0 -or $json.video_packets_submitted -le 0 -or $json.audio_frames_rendered -le 0) {
               throw "CI smoke report missing expected synthetic media activity ($reportFile)"
             }
-            Write-Host "Verified CI smoke report ($reportFile): decode_path=$($json.active_decode_path), video_pkts=$($json.video_packets_submitted), audio_frames=$($json.audio_frames_rendered), physical_hw_verified=$($json.physical_hw_verified)"
+            $sumUr = $json.audio_underrun_startup_events + $json.audio_underrun_steady_state_events + $json.audio_underrun_drain_events
+            if ($sumUr -ne $json.audio_underrun_events) {
+              throw "Audio underrun phase breakdown mismatch in $reportFile"
+            }
+            Write-Host "Verified CI smoke ($reportFile): headless=$($json.is_headless_render), decode=$($json.active_decode_path), src_frames=$($json.video_source_frames_generated), pkts=$($json.video_packets_submitted), steady_ur=$($json.audio_underrun_steady_state_events), drain_ur=$($json.audio_underrun_drain_events), physical_hw_verified=$($json.physical_hw_verified)"
+          }
+          $winJson = Get-Content -LiteralPath "ci-smoke-reports\ci-smoke-report-windowed-warp.json" -Raw | ConvertFrom-Json
+          if ($winJson.is_headless_render -ne $false) {
+            throw "Windowed smoke test unexpectedly reported is_headless_render=true"
           }
 
       - name: Package portable ZIP and SHA256
