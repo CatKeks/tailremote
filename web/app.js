@@ -10,7 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
-import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile } from './studio-pcm-session.js';
+import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile, normalizeStudioBufferMode, STUDIO_BUFFER_MODES } from './studio-pcm-session.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -45,6 +45,7 @@ const DEFAULTS = {
   dataSaver: false,
   audio: true,
   audioProfile: null, // standard Opus unless explicitly selected (legacy query compatible)
+  studioBufferMode: 'balanced', // bounded PCM receiver prebuffer; no effect on Opus
   touch: 'mouse',
   view: 'fit',
   hud: false,
@@ -390,15 +391,28 @@ function startViewer() {
     if(!next||!prefs||!display)return false;
     const previous=effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile});
     if(previous===next&&!retry&&prefs.audioProfile===next)return true;
-    const intent=++audioProfileIntent;
-    const currentPrefs=prefs, currentDisplay=display;
     prefs.audioProfile=next;
     save();
     const url=new URL(location.href);
     url.searchParams.delete('studioPCM');
     history.replaceState(null,'',url.pathname+url.search+url.hash);
-    // Retire old PCM immediately on explicit profile change. It must not
-    // continue while status negotiation or UI reconfiguration is pending.
+    return reconnectAudioSettings();
+  }
+  async function selectStudioBuffer(value) {
+    if(typeof value!=='string'||!Object.hasOwn(STUDIO_BUFFER_MODES,value)||!prefs||!display)return false;
+    const mode=normalizeStudioBufferMode(value);
+    if(prefs.studioBufferMode===mode)return true;
+    prefs.studioBufferMode=mode;
+    save();
+    // A PCM-only setting never disturbs existing ordinary Opus playback.
+    if(effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})==='opus')return true;
+    return reconnectAudioSettings();
+  }
+  async function reconnectAudioSettings() {
+    const intent=++audioProfileIntent;
+    const currentPrefs=prefs, currentDisplay=display;
+    // Retire old PCM immediately on explicit profile/buffer change. It must
+    // not continue while status negotiation or reconfiguration is pending.
     session.stopSession();
     try {
       const fresh=await api('/api/status');
@@ -433,6 +447,7 @@ function startViewer() {
     const prevSession = getCurrent();
     const prevCodec = prefs?.codec;
     const prevAudioProfile=effectiveAudioProfile({search:location.search,audioProfile:prefs?.audioProfile});
+    const prevStudioBuffer=normalizeStudioBufferMode(prefs?.studioBufferMode);
     display = next;
     syncCursorBaked();
     let saved = {};
@@ -442,6 +457,7 @@ function startViewer() {
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     prefs.audioProfile=normalizeAudioProfile(prefs.audioProfile);
+    prefs.studioBufferMode=normalizeStudioBufferMode(prefs.studioBufferMode);
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -477,6 +493,7 @@ function startViewer() {
       !overlay.hostUpdating &&
       prevCodec === prefs.codec &&
       prevAudioProfile===effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile}) &&
+      (prevAudioProfile==='opus'||prevStudioBuffer===prefs.studioBufferMode) &&
       !session.hdrChanged() &&
       !(prefs.audio && !prevSession.audio) &&
       sameOfferMaxSize(prevSession.offerMaxSize, resolveOfferMaxSize(touchViewer, display, Boolean(prefs.dataSaver)))
@@ -681,6 +698,7 @@ function startViewer() {
     save,
     streamMode,
     selectAudioProfile,
+    selectStudioBuffer,
     selectDisplay,
     beginSelection,
     getSelectionGeneration,

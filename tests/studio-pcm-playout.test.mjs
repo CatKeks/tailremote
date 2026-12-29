@@ -172,3 +172,36 @@ test('digital silence is real rendered media, not buffering stall',()=>{
   assert.equal(stats.renderPeakDbfs,-120);
   assert.equal(stats.renderRmsDbfs,-120);
 });
+
+test('adaptive buffer only grows on sustained rendered underrun, within fixed limits, no replay',()=>{
+  const format=profiles[0],p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,
+    target:2,maxTarget:6,capacity:8,adaptiveStep:2});
+  render(p,128);
+  assert.equal(p.stats.preStartSilenceFrames,128);
+  assert.equal(p.target,2);
+  p.push(makePacket(format,0));p.push(makePacket(format,1));
+  assert.deepEqual(render(p,240),[expected([makePacket(format,0),makePacket(format,1)],format,0),expected([makePacket(format,0),makePacket(format,1)],format,1)]);
+  assert.equal(p.stats.maxArrivalBurstPackets,2);
+  render(p,239); assert.equal(p.target,2);
+  render(p,1); assert.equal(p.target,4);
+  assert.equal(p.stats.targetIncreases,1);
+  render(p,960); assert.equal(p.target,4); // one increase per sustained episode
+  assert.equal(p.stats.postStartSilenceFrames,1200);
+  assert.equal(p.push(makePacket(format,1)),false); // late cannot reset renderer
+  for(let i=2;i<5;i++)p.push(makePacket(format,i));
+  assert.deepEqual(render(p,128),[new Float32Array(128),new Float32Array(128)]);
+  p.push(makePacket(format,5));
+  const resumed=Array.from({length:4},(_,i)=>makePacket(format,i+2));
+  assert.deepEqual(render(p,480),[expected(resumed,format,0),expected(resumed,format,1)]);
+  render(p,240); assert.equal(p.target,6); assert.equal(p.stats.targetIncreases,2);
+  render(p,480); assert.equal(p.target,6);
+  const stats=p.snapshotStats();
+  assert.equal(stats.targetFloor,2); assert.equal(stats.maxTarget,6); assert.equal(stats.capacity,8);
+  assert.equal(stats.preStartSilenceFrames+stats.postStartSilenceFrames,stats.bufferedSilenceFrames);
+  assert(stats.maxArrivalGapFrames>0);
+  p.stop(); p.reset();
+  assert.equal(p.push(makePacket(format,6)),false); // disabled remains disabled
+  assert.deepEqual(render(p,120),[new Float32Array(120),new Float32Array(120)]);
+  assert.throws(()=>new StudioPCMPlayout({format,renderRate:format.rate,target:8,maxTarget:129,capacity:128}),RangeError);
+  assert.throws(()=>new StudioPCMPlayout({format,renderRate:format.rate,target:8,capacity:256}),RangeError);
+});

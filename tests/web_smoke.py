@@ -731,7 +731,7 @@ def main() -> int:
             cdp.evaluate("document.getElementById('qualityButton').click()", session_id)
             if cdp.evaluate(
                 "[...document.querySelectorAll('#panel .field')].some(row => /Codec|Automatic/.test(row.textContent)) || "
-                "Boolean(document.querySelector('#panel select:not(#studioAudioProfile)'))", session_id,
+                "Boolean(document.querySelector('#panel select:not(#studioAudioProfile):not(#studioBufferMode)'))", session_id,
             ):
                 raise RuntimeError("Settings contains a video codec or unexpected picker")
             profiles = cdp.evaluate(
@@ -739,6 +739,11 @@ def main() -> int:
             )
             if profiles != ["opus", "44100-16", "44100-24", "48000-16", "48000-24"]:
                 raise RuntimeError(f"Exact supported Studio audio profiles missing: {profiles!r}")
+            modes = cdp.evaluate(
+                "[...document.querySelectorAll('#studioBufferMode option')].map(o => o.value)", session_id,
+            )
+            if modes != ["low", "balanced", "robust"]:
+                raise RuntimeError(f"Exact supported Studio buffer modes missing: {modes!r}")
             cdp.evaluate("document.getElementById('panel').close()", session_id)
             layout = cdp.evaluate(
                 """(() => {

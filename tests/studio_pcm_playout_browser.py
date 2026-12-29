@@ -130,6 +130,42 @@ RECOVERY_JS = r"""
 })()
 """
 
+ADAPTIVE_JS = r"""
+(async ({rate,bits}) => {
+  const format={rate,bits}, scale=bits===16?32768:8388608;
+  const packet=i=>({format,sequence:i,frameStart:BigInt(i*120),
+    samples:Int32Array.from({length:240},(_,j)=>(j%2?-1:1)*scale*(i<8?0.125:0.25))});
+  const ctx=new OfflineAudioContext(2,8192,rate);
+  await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
+  const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
+    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    processorOptions:{format,authorized:true,target:8,maxTarget:12,capacity:64,adaptiveStep:4,
+      initialPackets:Array.from({length:8},(_,i)=>packet(i))}
+  });
+  node.connect(ctx.destination);
+  const first=ctx.suspend(2048/rate), second=ctx.suspend(4096/rate), third=ctx.suspend(6144/rate);
+  const rendering=ctx.startRendering();
+  await first;
+  // After rendered underrun new target is 12. Eleven packets must not
+  // start it; ordinary old fixed target 8 would render them immediately.
+  for(let i=8;i<19;i++)node.port.postMessage({type:'packet',packet:packet(i)});
+  await new Promise(r=>setTimeout(r,40));await ctx.resume();
+  await second;
+  node.port.postMessage({type:'packet',packet:packet(19)});
+  await new Promise(r=>setTimeout(r,40));await ctx.resume();
+  await third;await new Promise(r=>setTimeout(r,40));await ctx.resume();
+  const actual=await rendering, l=actual.getChannelData(0),r=actual.getChannelData(1);
+  for(let i=0;i<960;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial target run mismatch');
+  for(let i=960;i<4096;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale or premature playout below adaptive target');
+  let start=-1;
+  for(let i=4096;i<l.length;i++)if(l[i]!==0||r[i]!==0){start=i;break;}
+  if(start<0||start+1440>l.length)throw new Error('adaptive refill not rendered');
+  for(let i=0;i<1440;i++)if(l[start+i]!==0.25||r[start+i]!==-0.25)throw new Error('resumed audio was altered');
+  for(let i=start+1440;i<l.length;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale replay');
+  return {rate,bits,firstFrames:960,refillFrames:1440,initialTarget:8,refillTarget:12};
+})()
+"""
+
 MIC_JS = r"""
 (async () => {
   const ctx=new OfflineAudioContext(2,480,48000);
@@ -191,6 +227,10 @@ def main() -> int:
                     cfg=json.dumps({"rate":rate,"bits":bits})
                     recovery=cdp.evaluate(RECOVERY_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
                     print("Offline AudioWorklet bounded underrun/discontinuity recovery:",recovery)
+                for rate,bits in ((44100,16),(44100,24),(48000,16),(48000,24)):
+                    cfg=json.dumps({"rate":rate,"bits":bits})
+                    adaptive=cdp.evaluate(ADAPTIVE_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
+                    print("Offline AudioWorklet adaptive target with exact refill:",adaptive)
                 if (WEB_DIR / "studio-pcm-mic-worklet.js").is_file():
                     mic = cdp.evaluate(MIC_JS,sid,timeout=30.0)
                     print("Offline Mic Worklet default-deny/silent monitor:",mic)
@@ -214,7 +254,7 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
-    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states + 4 underrun recovery profiles)")
+    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states + 4 underrun recovery + 4 adaptive target profiles)")
     return 0
 
 

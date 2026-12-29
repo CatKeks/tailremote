@@ -30,7 +30,7 @@ from e2e.smoke.web_harness import find_chrome, launch_chrome, open_cdp_target
 PROF = {"version": 2, "rate": 48000, "bits": 24}
 PROBE = r"""
 (() => {
-  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[]};
+  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[]};
   const realFetch=window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
@@ -49,6 +49,16 @@ PROBE = r"""
       x.audioRenegotiations++;
     }
     return result;
+  };
+  const RealAudioWorkletNode=window.AudioWorkletNode;
+  if(RealAudioWorkletNode) window.AudioWorkletNode=class extends RealAudioWorkletNode {
+    constructor(ctx,name,opts) {
+      super(ctx,name,opts);
+      if(name==='studio-pcm-playout') {
+        const {target,maxTarget,capacity,adaptiveStep}=opts?.processorOptions??{};
+        x.buffers.push({target,maxTarget,capacity,adaptiveStep});
+      }
+    }
   };
   const makeChannel=RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel=function(label,...args){
@@ -203,6 +213,12 @@ def main():
                 stream_panel()
                 assert ev("Array.from(document.getElementById('studioAudioProfile').options).map(o=>o.value)") == ["opus","44100-16","44100-24","48000-16","48000-24"]
                 assert ev("document.getElementById('studioAudioProfile').value")=="opus", "standard Opus default"
+                assert ev("Array.from(document.getElementById('studioBufferMode').options).map(o=>o.value)") == ["low","balanced","robust"]
+                assert ev("document.getElementById('studioBufferMode').value")=="balanced"
+                ev("""(() => {const e=document.getElementById('studioBufferMode'); e.value='robust';
+                        e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                wait_for(lambda:ev("document.getElementById('studioBufferMode').value==='robust'&&!document.getElementById('studioBufferMode').disabled"),"robust buffer preference saved")
+                assert ev("window.__studioHostTest.offers.length") == 1, "PCM-only buffer setting disturbed Opus"
                 ev("""(() => {const e=document.getElementById('studioAudioProfile'); e.value='48000-24';
                         e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
                 muted=wait_for(lambda:ev("window.__studioHostTest.offers[1]"),"explicit quality change reconnect while muted")
@@ -226,6 +242,7 @@ def main():
                     print("Worklet HTTP status:",proxy.worklets)
                     raise AssertionError("PCM offer/answer mismatch")
                 assert second["audioLine"] is True, "Opus fallback missing from SDP"
+                assert ev("window.__studioHostTest.buffers.at(-1)") == {"target":40,"maxTarget":56,"capacity":128,"adaptiveStep":4}, "chosen robust mode not passed to actual Worklet"
                 assert second["sid"] not in (first["sid"],muted["sid"]), "expected distinct replacement session"
                 assert ev("window.__studioHostTest.audioRenegotiations") == 0
                 print("Sound enable: new audio=true offer, exact 48000/24 selection and fallback audio")
@@ -240,6 +257,19 @@ def main():
                 assert hostdiag["queued"]==0 and hostdiag["handed"]==0
                 assert ev("window.__studioHostTest.starts.length")==0
                 print("Actual Windows TX-only lane ready via ICE/DTLS/DCEP, no capture or packets before gesture")
+                # Changing PCM buffer during waiting/negotiation retires the
+                # old lane and makes a new exact offer, not automatic capture.
+                stream_panel()
+                ev("""(() => {const e=document.getElementById('studioBufferMode'); e.value='low';
+                         e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                old=second
+                second=wait_for(lambda:ev("window.__studioHostTest.offers[3]"),"low buffer change reoffers")
+                assert second["sid"]!=old["sid"] and second["requested"]==PROF and second["selected"]==PROF
+                assert ev("window.__studioHostTest.buffers.at(-1)") == {"target":8,"maxTarget":24,"capacity":64,"adaptiveStep":4}, "chosen low mode not passed to actual Worklet"
+                hostdiag=wait_for(tx_ready,"fresh low-mode native lane ready")
+                assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
+                assert ev("window.__studioHostTest.starts.length")==0
+                print("Actual packaged AudioWorklet receives selected robust and low bounded settings; buffer changes reconnect without capture")
                 # Owner revocation must also invalidate negotiated but not-started epochs.
                 # A subsequent local ON cannot authorize that old session.
                 rc,body=post("/api/studio/pcm",{"enabled":False})
@@ -252,7 +282,7 @@ def main():
                 stream_panel()
                 wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'"),"revoked viewer shows explicit retry")
                 ev("document.getElementById('studioAudioAction').click()",True)
-                second=wait_for(lambda:ev("window.__studioHostTest.offers[3]"),"retry picks new authorized offer")
+                second=wait_for(lambda:ev("window.__studioHostTest.offers[4]"),"retry picks new authorized offer")
                 assert second["requested"]==PROF and second["selected"]==PROF and second["audio"] is True
                 hostdiag=wait_for(tx_ready,"new authorized native TX lane ready")
                 assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
@@ -295,7 +325,7 @@ def main():
                 stream_panel()
                 ev("""(() => {const e=document.getElementById('studioAudioProfile'); e.value='44100-16';
                         e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
-                final=wait_for(lambda:ev("window.__studioHostTest.offers[4]"),"new muted quality preference")
+                final=wait_for(lambda:ev("window.__studioHostTest.offers[5]"),"new muted quality preference")
                 assert final["audio"] is False and final["requested"] is None and final["selected"] is None
                 assert ev("!location.search.includes('studioPCM')")
                 print("Windows local gate/default deny/revocation + real UI selector + TX-only transport + explicit consent/mute: PASS")
@@ -306,7 +336,7 @@ def main():
                         summary=ev("""(() => {
                           const x=window.__studioHostTest;if(!x)return {};
                           return {offers:x.offers.map(({sid,...v})=>v),starts:x.starts,
-                            audioRenegotiations:x.audioRenegotiations,
+                            audioRenegotiations:x.audioRenegotiations,buffers:x.buffers,
                             channels:x.channels.map(c=>({label:c.label,state:c.channel.readyState,peer:c.pc.connectionState}))};
                         })()""")
                         print("Sanitized signaling probe:",summary)

@@ -402,7 +402,7 @@ export function initSession({
       const studioProfile = session.studioPCMStatus.stage==='preparing' ? session.studioPCMStatus.requested : null;
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
-          isAudioWanted:wantsAudio,
+          bufferMode:prefs.studioBufferMode,isAudioWanted:wantsAudio,
           onDiagnostic:status=>{ session.studioPCMStatus=status; },
           onActive:()=>{
             if (current !== session || session.retiring) return;

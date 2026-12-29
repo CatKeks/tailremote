@@ -6,6 +6,20 @@ import {openStudioPCMChannel} from './studio-pcm-channel.js';
 // Only fixed reason codes and validated numeric profiles go to diagnostics.
 // Never expose raw URL queries, SDP, tokens, endpoint identities or error text.
 export const AUDIO_PROFILES=Object.freeze(['opus','44100-16','44100-24','48000-16','48000-24']);
+// Fixed receive-window memory; the target may grow only during sustained
+// underrun/rebuffering, never from RTT alone nor from arbitrary packet input.
+// Packet duration is 120 / sampleRate, so figures differ by selected rate.
+export const STUDIO_BUFFER_MODES=Object.freeze({
+  low:Object.freeze({target:8,maxTarget:24,capacity:64,adaptiveStep:4}),
+  balanced:Object.freeze({target:24,maxTarget:40,capacity:128,adaptiveStep:4}),
+  robust:Object.freeze({target:40,maxTarget:56,capacity:128,adaptiveStep:4}),
+});
+export function normalizeStudioBufferMode(value) {
+  return typeof value==='string' && Object.hasOwn(STUDIO_BUFFER_MODES,value)?value:'balanced';
+}
+export function studioBufferConfig(value) {
+  return STUDIO_BUFFER_MODES[normalizeStudioBufferMode(value)];
+}
 export function normalizeAudioProfile(profile) {
   return AUDIO_PROFILES.includes(profile)?profile:null;
 }
@@ -82,9 +96,11 @@ async function timeout(promise, ms) {
 }
 
 export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
-                                         AudioContextClass=globalThis.AudioContext,
+                                         bufferMode='balanced', AudioContextClass=globalThis.AudioContext,
                                          WorkletNodeClass=globalThis.AudioWorkletNode} = {}) {
+  const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode);
   const diagnostic={requested:isPCMFormat(profile)?{rate:profile.rate,bits:profile.bits}:null,
+    bufferMode:mode,
     selected:null,stage:'preparing',reason:'',receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
   const transition=(stage,reason='')=>{
     diagnostic.stage=stage; diagnostic.reason=reason;
@@ -103,7 +119,6 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
   const audioWanted=()=>isAudioWanted()===true;
   const db=x=>x>0?Math.max(-120,Math.min(0,Math.round(20*Math.log10(x)))):-120;
   const scale=profile.bits===16?32768:8388608;
-  const target=8;
   function changeActive(next) {
     next=next&&audioWanted()&&!closed;
     if(!next) {
@@ -158,7 +173,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     prepareFailure='worklet-setup';
     node=new WorkletNodeClass(ctx,'studio-pcm-playout',{
       numberOfInputs:0, numberOfOutputs:1,outputChannelCount:[2],
-      processorOptions:{format:profile,authorized:true,target,capacity:32},
+      processorOptions:{format:profile,authorized:true,...buffer},
     });
     node.port.onmessage = ({data}) => {
       if (closed) return;
@@ -167,7 +182,9 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         const stats={};
         for(const key of ['accepted','dropped','invalidDrops','lateDrops','duplicateDrops','farDrops','gaps',
           'mediaFrames','playedPacketFrames','bufferedSilenceFrames','nonzeroRenderedFrames','underruns',
-          'reanchors','skippedPackets','discardedOnReanchor','recoveryCandidates','highWater','target','queued','recoveryPending']) {
+          'reanchors','skippedPackets','discardedOnReanchor','recoveryCandidates','highWater','target','queued','recoveryPending',
+          'capacity','targetFloor','maxTarget','targetIncreases','preStartSilenceFrames','postStartSilenceFrames',
+          'renderClockFrames','maxArrivalGapFrames','maxArrivalBurstPackets']) {
           if(Number.isSafeInteger(data.stats?.[key])&&data.stats[key]>=0) stats[key]=data.stats[key];
         }
         for(const key of ['renderPeakDbfs','renderRmsDbfs']){

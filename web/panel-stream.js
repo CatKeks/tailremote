@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
-import { AUDIO_PROFILES, effectiveAudioProfile } from './studio-pcm-session.js';
+import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -57,6 +57,7 @@ export function renderStreamPanel({
   save,
   setDataSaver,
   selectAudioProfile,
+  selectStudioBuffer,
   refreshHud,
   subscribeRtcStats,
   getLatestRtcStats,
@@ -92,6 +93,21 @@ export function renderStreamPanel({
   audioSelect.value=effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile});
   audioRow.append(audioLabel,audioSelect);
   content.append(audioRow);
+  const bufferRow=el('div',null,'field');
+  const bufferLabel=el('label','PCM buffer');
+  bufferLabel.htmlFor='studioBufferMode';
+  const bufferSelect=el('select');
+  bufferSelect.id='studioBufferMode';
+  for(const [key,label] of [['low','Low · 20–22 ms'],['balanced','Balanced · 60–65 ms'],['robust','Robust · 100–109 ms']]){
+    const option=el('option',label);
+    option.value=key;bufferSelect.append(option);
+  }
+  bufferSelect.value=normalizeStudioBufferMode(prefs.studioBufferMode);
+  bufferRow.append(bufferLabel,bufferSelect);
+  content.append(bufferRow);
+  const bufferStatus=el('p',null,'sub');
+  bufferStatus.id='studioBufferStatus';
+  content.append(bufferStatus);
   const audioStatus=el('p',null,'sub');
   audioStatus.id='studioAudioStatus';
   audioStatus.setAttribute('role','status');
@@ -118,6 +134,15 @@ export function renderStreamPanel({
     }
   }
   audioSelect.onchange=()=>void changeAudioProfile(audioSelect.value);
+  bufferSelect.onchange=async()=>{
+    if(profilePending)return;
+    const mode=bufferSelect.value;
+    if(!Object.hasOwn(STUDIO_BUFFER_MODES,mode))return;
+    profilePending=true;choiceError=false;renderStudioControl(getCurrent());
+    try { if(!await selectStudioBuffer(mode))choiceError=true; }
+    catch { choiceError=true; }
+    finally {profilePending=false;if(!disposed)renderStudioControl(getCurrent());}
+  };
   studioStart.onclick=()=>{
     const session=getCurrent();
     const stage=session?.studio?.diagnostics?.().stage;
@@ -139,9 +164,11 @@ export function renderStreamPanel({
     const p=getPrefs();
     if(!p||disposed)return;
     const value=effectiveAudioProfile({search:location.search,audioProfile:p.audioProfile});
-    if(!profilePending)audioSelect.value=value;
-    audioSelect.disabled=profilePending;
+    const mode=normalizeStudioBufferMode(p.studioBufferMode);
+    if(!profilePending){audioSelect.value=value;bufferSelect.value=mode;}
+    audioSelect.disabled=bufferSelect.disabled=profilePending;
     audioSelect.setAttribute('aria-busy',String(profilePending));
+    bufferSelect.setAttribute('aria-busy',String(profilePending));
     const host=getHost();
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
     const policy=session?.audioPolicySnapshot?.();
@@ -152,10 +179,17 @@ export function renderStreamPanel({
     const opus=policy?.wanted&&policy.opusEnabled&&!policy.videoMuted;
     const actual=!p.audio?'Sound off':session?.studio?.active?'PCM active':opus?'Opus output':session?.id?'Awaiting audio':'Connecting…';
     const currentProfile=d?.selected&&`PCM ${d.selected.rate/1000} kHz / ${d.selected.bits}-bit`;
-    const detail=profilePending?'Changing quality…':choiceError?'Connection could not be refreshed. Retry PCM.':
+    const detail=profilePending?'Changing audio settings…':choiceError?'Connection could not be refreshed. Retry PCM.':
       [actual, currentProfile&&'Negotiated: '+currentProfile, value!=='opus'&&stage&&stage!=='active'&&stage!=='opus'?stage:'',value!=='opus'&&d?.reason].filter(Boolean).join(' · ');
     const status=`Selected: ${selected} · ${detail}`;
     if(audioStatus.textContent!==status)audioStatus.textContent=status;
+    const q=d?.playout, cfg=studioBufferConfig(mode);
+    const rate=value==='opus'?48000:Number(value.split('-')[0]);
+    const ms=n=>Math.round(n*120000/rate);
+    const shownTarget=d?.bufferMode===mode&&Number.isInteger(q?.target)?q.target:cfg.target;
+    const bufferText=value==='opus'?'PCM buffer only. No effect on Opus.':
+      `Target ${ms(shownTarget)} ms · start ${ms(cfg.target)} ms, adaptive max ${ms(cfg.maxTarget)} ms; not end-to-end delay.${q?.targetIncreases?' Raised '+q.targetIncreases+'× after underrun.':''} Changing buffer reconnects; press Start PCM again.`;
+    if(bufferStatus.textContent!==bufferText)bufferStatus.textContent=bufferText;
     const hint=value==='opus'?
       (host?.platform==='windows'?'Standard compressed stereo (128 kbps on this Windows host).':'Standard compressed stereo.'):
       !supported?'This PCM profile is not supported on this host. Opus stays available.':
@@ -246,9 +280,10 @@ export function renderStreamPanel({
     studioPlayout.textContent=q?join(
       `accepted ${count(q.accepted)}, dropped ${count(q.dropped)}, gaps ${count(q.gaps)}`,
       `late ${count(q.lateDrops)}, far ${count(q.farDrops)}, duplicate ${count(q.duplicateDrops)}, invalid ${count(q.invalidDrops)}`,
-      `queue ${count(q.queued)}/target ${count(q.target)}, max ${count(q.highWater)}`,
+      `queue ${count(q.queued)}/target ${count(q.target)}, high ${count(q.highWater)}/capacity ${count(q.capacity)}, floor ${count(q.targetFloor)}/ceiling ${count(q.maxTarget)}, increases ${count(q.targetIncreases)}`,
+      `arrival max gap ${d.selected?.rate?Math.round(count(q.maxArrivalGapFrames)*1000/d.selected.rate):0}ms, burst ${count(q.maxArrivalBurstPackets)} packets`,
       `reanchors ${count(q.reanchors)}, skipped ${count(q.skippedPackets)}, discarded ${count(q.discardedOnReanchor)}`,
-      `played ${count(q.playedPacketFrames)} frames, buffering ${count(q.bufferedSilenceFrames)}, underruns ${count(q.underruns)}`,
+      `played ${count(q.playedPacketFrames)} frames, buffering ${count(q.bufferedSilenceFrames)} (preroll ${count(q.preStartSilenceFrames)}, after start ${count(q.postStartSilenceFrames)}), underruns ${count(q.underruns)}`,
       `signal frames ${count(q.nonzeroRenderedFrames)}, peak ${db(q.renderPeakDbfs)}, RMS ${db(q.renderRmsDbfs)}`
     ):'Waiting for Worklet stats…';
   }

@@ -9,14 +9,19 @@ const validSeq = x => Number.isInteger(x) && x >= 0 && x <= U32;
 const validFrame = x => typeof x === 'bigint' && x >= 0n && x <= U64;
 
 export class StudioPCMPlayout {
-  constructor({format, renderRate, authorized = false, target = 8, capacity = 32} = {}) {
+  constructor({format, renderRate, authorized = false, target = 8, capacity = 32, maxTarget = target, adaptiveStep = 4} = {}) {
     if (!isPCMFormat(format) || renderRate !== format.rate ||
-        !Number.isInteger(capacity) || capacity < 1 || capacity > 64 ||
+        !Number.isInteger(capacity) || capacity < 1 || capacity > 128 ||
         (capacity & (capacity - 1)) ||
-        !Number.isInteger(target) || target < 1 || target > capacity)
+        !Number.isInteger(target) || target < 1 || target > capacity ||
+        !Number.isInteger(maxTarget) || maxTarget < target || maxTarget > capacity ||
+        !Number.isInteger(adaptiveStep) || adaptiveStep < 1 || adaptiveStep > 8)
       throw new RangeError('Invalid Studio playout profile or mismatched render sample rate');
     this.format = Object.freeze({rate: format.rate, bits: format.bits});
     this.target = target;
+    this.targetFloor = target;
+    this.maxTarget = maxTarget;
+    this.adaptiveStep = adaptiveStep;
     this.capacity = capacity;
     this.scale = format.bits === 16 ? 32768 : 8388608;
     this.active = authorized === true;
@@ -27,7 +32,9 @@ export class StudioPCMPlayout {
     this.current = new Int32Array(PCM_SAMPLES);
     this.stats = {accepted:0, dropped:0, invalidDrops:0, lateDrops:0, duplicateDrops:0, farDrops:0,
       gaps:0, bufferedSilenceFrames:0, mediaFrames:0, playedPacketFrames:0, nonzeroRenderedFrames:0,
-      underruns:0, reanchors:0, skippedPackets:0, recoveryCandidates:0, discardedOnReanchor:0, highWater:0};
+      underruns:0, reanchors:0, skippedPackets:0, recoveryCandidates:0, discardedOnReanchor:0, highWater:0,
+      targetIncreases:0, preStartSilenceFrames:0, postStartSilenceFrames:0, renderClockFrames:0,
+      maxArrivalGapFrames:0, maxArrivalBurstPackets:0};
     // A small fixed candidate window is used ONLY after real rendered underrun.
     // It never enlarges the main queue or permits a single packet to rebase.
     this.recoveryCapacity=Math.min(capacity,8);
@@ -56,6 +63,9 @@ export class StudioPCMPlayout {
     this.recoveryAnchor=null;
     this.recoveryCount=0;
     this.recoveryUsed.fill(0);
+    this.target=this.targetFloor;
+    this.lastArrivalFrame=null;
+    this.arrivalBurst=0;
   }
 
   stop() {
@@ -82,7 +92,7 @@ export class StudioPCMPlayout {
   // forward jump bounded by elapsed render silence plus two fixed windows.
   tryRecovery(packet, distance) {
     if(this.recoveryCapacity<this.recoveryConfirm || !this.played || this.started || this.offset<PCM_FRAMES ||
-       this.underrunFrames<this.target*PCM_FRAMES ||
+       this.underrunFrames<this.targetFloor*PCM_FRAMES ||
        distance>Math.floor(this.underrunFrames/PCM_FRAMES)+2*this.capacity)
       return this.drop('farDrops');
     const seq=packet.sequence, n=this.recoveryCapacity;
@@ -161,6 +171,15 @@ export class StudioPCMPlayout {
     const expected = BigInt.asUintN(64, anchorFrame + BigInt(distance) * BigInt(PCM_FRAMES));
     const slot = seq & (this.capacity - 1);
     if(frame!==expected)return this.drop('invalidDrops');
+    // Observe arrival cadence in render-clock frames (not network RTT).
+    // Only numeric/timing aggregates, no PCM samples or identifiers.
+    const arrival=this.stats.renderClockFrames;
+    if(this.lastArrivalFrame!==null) {
+      this.stats.maxArrivalGapFrames=Math.max(this.stats.maxArrivalGapFrames,arrival-this.lastArrivalFrame);
+      this.arrivalBurst=arrival===this.lastArrivalFrame?this.arrivalBurst+1:1;
+    } else this.arrivalBurst=1;
+    this.lastArrivalFrame=arrival;
+    this.stats.maxArrivalBurstPackets=Math.max(this.stats.maxArrivalBurstPackets,this.arrivalBurst);
     if(distance<0&&(this.started||this.played||distance<=-this.capacity))return this.drop('lateDrops');
     if(distance>=this.capacity)return this.tryRecovery(packet,distance);
     if(this.occupied[slot])return this.drop('duplicateDrops');
@@ -220,6 +239,7 @@ export class StudioPCMPlayout {
       return;
     }
     this.meterSamples+=left.length*2;
+    this.stats.renderClockFrames+=left.length;
     let written = 0;
     while (written < left.length) {
       if (this.offset >= PCM_FRAMES && !this.selectNext()) {
@@ -227,9 +247,19 @@ export class StudioPCMPlayout {
         const silent=left.length-written;
         this.stats.bufferedSilenceFrames += silent;
         if(this.played){
+          this.stats.postStartSilenceFrames+=silent;
           if(this.underrunFrames===0)this.stats.underruns++;
+          const prior=this.underrunFrames;
           this.underrunFrames+=silent;
-        }
+          // Grow the prebuffer only once during a genuine sustained (~5ms)
+          // rendered underrun. Arrival jitter or one missing packet does not
+          // change target. No mid-media time/clock changes; new target takes
+          // effect during rebuffering. Never exceed a fixed user-mode ceiling.
+          if(prior<PCM_FRAMES*2 && this.underrunFrames>=PCM_FRAMES*2 && this.target<this.maxTarget) {
+            this.target=Math.min(this.maxTarget,this.target+this.adaptiveStep);
+            this.stats.targetIncreases++;
+          }
+        } else this.stats.preStartSilenceFrames+=silent;
         break;
       }
       const take = Math.min(PCM_FRAMES - this.offset, left.length - written);
@@ -257,7 +287,8 @@ export class StudioPCMPlayout {
   // Coarse aggregate only; never export samples, spectra or waveforms.
   snapshotStats() {
     const db=x=>x>0?Math.max(-120,Math.min(0,Math.round(20*Math.log10(x)))):-120;
-    const result={...this.stats,target:this.target,queued:this.count,recoveryPending:this.recoveryCount,
+    const result={...this.stats,target:this.target,targetFloor:this.targetFloor,maxTarget:this.maxTarget,capacity:this.capacity,
+      queued:this.count,recoveryPending:this.recoveryCount,
       renderPeakDbfs:this.meterSamples?db(this.meterPeak):null,
       renderRmsDbfs:this.meterSamples?db(Math.sqrt(this.meterEnergy/this.meterSamples)):null};
     this.meterSamples=this.meterPeak=this.meterEnergy=0;
