@@ -54,6 +54,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: ctest --test-dir "$RUNNER_TEMP/studio-tailrtc" --output-on-failure --timeout 240
 
+      - name: Actual Chromium to native Studio PCM synthetic receive gate
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host"
+
   mac:
     if: github.ref == 'refs/heads/studio'
     strategy:

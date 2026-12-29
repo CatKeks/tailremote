@@ -23,7 +23,15 @@ cmake --build /tmp/studio-tailrtc
 ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir /tmp/studio-tailrtc --output-on-failure
 ```
 
-CI runs the web/wire suite and OpenSSL-backed native transport suite with address/undefined-behavior sanitizers. The cloud shell lacks CMake; the local SCTP test instead used the same C source files directly with GCC and OpenSSL. LeakSanitizer is disabled because the local sandbox traces processes; that is not a statement about memory leaks in the complete host.
+The [first receive-gate CI run](https://github.com/CatKeks/tailremote/actions/runs/52491236123) passed the web/wire suite and all eight OpenSSL-backed native transport CTest targets with address/undefined-behavior sanitizers. The cloud shell lacks CMake; the local SCTP test instead used the same C source files directly with GCC and OpenSSL. LeakSanitizer is disabled because the local sandbox traces processes; that is not a statement about memory leaks in the complete host.
+
+## Actual synthetic browser harness (test added, awaiting CI)
+
+`tests/studio_pcm_browser.py` launches an isolated headless Chromium, negotiates a real localhost SDP / ICE / DTLS / SCTP session with the `studio_pcm_browser_host` test executable, then passes synthetic signed integer PCM over the dedicated stream. It exercises all four profiles and a disabled host, sends malformed and wrong-profile frames, uses a separate legacy control ping/pong, and tests rejection of additional Studio streams. The browser never opens an audio device or requests capture. The fixture is test-only; it does not implement production signaling. Local C compilation and Python/JS syntax checks passed, but the local Chromium wrapper refers to a missing browser binary. CI is the pending execution environment. Run after the native build:
+
+```sh
+ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 python3 tests/studio_pcm_browser.py --host /tmp/studio-tailrtc/studio_pcm_browser_host
+```
 
 ## Integration checkpoints
 

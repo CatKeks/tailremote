@@ -1,0 +1,125 @@
+/* Local synthetic browser receive-gate fixture. No camera, microphone or
+ * audio device is used. Only test-supplied SDP and integer packets. */
+#include "session/support.h"
+#include "../../shared/pcm_audio_wire.h"
+
+#define STUDIO_TEST_SEQ 17u
+#define STUDIO_TEST_FRAME UINT64_C(0x123456789abcdef0)
+#define STUDIO_TEST_MASK 7u
+
+typedef struct {
+    _Atomic unsigned opens;
+    _Atomic unsigned control;
+    _Atomic unsigned valid_mask;
+    _Atomic unsigned errors;
+    uint8_t bits;
+} fixture_t;
+
+static void opened(void *opaque, const char *label)
+{
+    fixture_t *fx = (fixture_t *)opaque;
+    if (!label || strcmp(label, "input") != 0) atomic_fetch_add(&fx->errors, 1u);
+    atomic_fetch_add(&fx->opens, 1u);
+}
+
+static void control_message(void *opaque, const uint8_t *data, size_t len)
+{
+    fixture_t *fx = (fixture_t *)opaque;
+    unsigned old = atomic_load(&fx->control);
+    const char *expected = old == 0u ? "control-ping" : "control-done";
+    if (old >= 2u || len != strlen(expected) || memcmp(data, expected, len) != 0)
+        atomic_fetch_add(&fx->errors, 1u);
+    atomic_fetch_add(&fx->control, 1u);
+}
+
+static void pcm_message(void *opaque, uint32_t seq, uint64_t frame_start,
+                         const int32_t *samples, size_t count)
+{
+    fixture_t *fx = (fixture_t *)opaque;
+    uint32_t idx = seq - STUDIO_TEST_SEQ;
+    if (idx >= 3u || count != TR_PCM_SAMPLES ||
+        frame_start != STUDIO_TEST_FRAME + (uint64_t)idx * TR_PCM_FRAMES) {
+        atomic_fetch_add(&fx->errors, 1u);
+        return;
+    }
+    int32_t limit = fx->bits == 16u ? 32768 : 8388608;
+    for (size_t i = 0; i < count; i++) {
+        int32_t value = i == 0u ? -limit : i == 1u ? limit - 1 :
+            (int32_t)((i * 37u + idx * 11u) % 1000u) - 500;
+        if (samples[i] != value) {
+            atomic_fetch_add(&fx->errors, 1u);
+            return;
+        }
+    }
+    unsigned bit = 1u << idx;
+    if ((atomic_fetch_or(&fx->valid_mask, bit) & bit) != 0u)
+        atomic_fetch_add(&fx->errors, 1u);
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 4);
+    tr_pcm_format fmt = {(uint32_t)strtoul(argv[1], NULL, 10), (uint8_t)strtoul(argv[2], NULL, 10)};
+    CHECK(tr_pcm_format_valid(fmt));
+    int enabled = strcmp(argv[3], "1") == 0;
+    CHECK(enabled || strcmp(argv[3], "0") == 0);
+    static char offer[65536];
+    static char answer[65536];
+    size_t size = fread(offer, 1u, sizeof(offer) - 1u, stdin);
+    CHECK(size > 0u && size < sizeof(offer) - 1u && feof(stdin) && !ferror(stdin));
+    CHECK(memchr(offer, '\0', size) == NULL);
+    offer[size] = '\0';
+
+    fixture_t fx;
+    atomic_init(&fx.opens, 0u);
+    atomic_init(&fx.control, 0u);
+    atomic_init(&fx.valid_mask, 0u);
+    atomic_init(&fx.errors, 0u);
+    fx.bits = fmt.bits;
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.user_data = &fx;
+    cfg.on_datachannel_open = opened;
+    cfg.on_datachannel_message = control_message;
+    cfg.mtu = 1200u;
+    if (enabled) {
+        cfg.studio_pcm_rx_rate = fmt.rate;
+        cfg.studio_pcm_rx_bits = fmt.bits;
+        cfg.on_studio_pcm_packet = pcm_message;
+    }
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+    const char *host_ips[] = {"127.0.0.1"};
+    CHECK(tailrtc_handle_offer(rtc, offer, host_ips, 1u, answer, sizeof(answer)) == 0);
+    size_t answer_size = strlen(answer);
+    printf("%zu\n", answer_size);
+    CHECK(fwrite(answer, 1u, answer_size, stdout) == answer_size);
+    CHECK(fflush(stdout) == 0);
+
+    unsigned expect_mask = enabled ? STUDIO_TEST_MASK : 0u;
+    uint64_t deadline = tailrtc_now_ms() + 15000u;
+    int ping_replied = 0, done_replied = 0;
+    uint64_t done_at = 0;
+    while (tailrtc_now_ms() < deadline && !atomic_load(&fx.errors)) {
+        unsigned control = atomic_load(&fx.control);
+        if (control >= 1u && !ping_replied) {
+            CHECK(tailrtc_send_datachannel(rtc, "control-pong", 12u) == 0);
+            ping_replied = 1;
+        }
+        if (control == 2u && atomic_load(&fx.valid_mask) == expect_mask && !done_replied) {
+            CHECK(tailrtc_send_datachannel(rtc, "done-ack", 8u) == 0);
+            done_replied = 1;
+            done_at = tailrtc_now_ms();
+        }
+        if (done_replied && tailrtc_now_ms() - done_at > 500u) break;
+        test_usleep(2000u);
+    }
+    tailrtc_destroy(rtc);
+    unsigned opens = atomic_load(&fx.opens), control = atomic_load(&fx.control);
+    unsigned mask = atomic_load(&fx.valid_mask), errors = atomic_load(&fx.errors);
+    fprintf(stderr, "studio browser fixture: enabled=%d rate=%u bits=%u opens=%u controls=%u mask=%u errors=%u\n",
+            enabled, (unsigned)fmt.rate, (unsigned)fmt.bits, opens, control, mask, errors);
+    CHECK(opens == 1u && control == 2u && mask == expect_mask && errors == 0u && done_replied);
+    puts("PASS");
+    return 0;
+}
