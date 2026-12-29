@@ -21,7 +21,10 @@ cargo test --locked --release -- --nocapture
   membership/microphone epoch and creates new codec state. Local stop/mute,
   source change, disconnect or revoke purges queued voice for that exact
   authorization; delayed old packets/stop cannot reactivate or revoke a
-  fresh membership. Listener-specific gain/mute is independent of speaking.
+  fresh membership. Encoder initialization or generation failure also
+  revokes the exact active epoch immediately, including queued voice; never
+  lose the sole consent token before purging. Listener-specific gain/mute is
+  independent of speaking.
 - Host decodes each authorized source once; its per-listener mix excludes
   self and includes only current other sources at receiver-specific gain.
   Missing audio is zero, not misleading recovery. Potential peaks saturate.
@@ -40,6 +43,13 @@ cargo test --locked --release -- --nocapture
   behavior. Program PCM/stereo Opus test fixture is independent.
 
 ## Integration boundary and limits
+
+The earlier [reverse-mic experiment](https://github.com/CatKeks/tailremote/blob/2041a734dd85c0d1045edd06c6316e236fdc57b9/docs/STUDIO-PCM-WINDOWS-MIC.md)
+used a separate explicit permission and exact local virtual destination. It
+is a different feature (remote-app microphone input). This lab does not
+open or inject into that virtual endpoint; it carries permission, separate
+track, no auto-start, queue retirement and local-only source identity
+lessons into a distinct room conversation lane.
 
 The eventual native Studio host uses authenticated room membership and
 explicit local microphone selection/consent. The host can route a separate

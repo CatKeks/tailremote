@@ -43,13 +43,13 @@ fn silent(mix:&MixFrame) {
 fn no_bytes_until_explicit_local_source_and_consent() {
     let (mut room,[a,b,c],[mut mic,mut mic_b,mut mic_c])=three();
     let sample=tone(FREQ[0],0);
-    assert!(mic.encode(&room,0,&sample).is_none());
+    assert!(mic.encode(&mut room,0,&sample).is_none());
     assert!(room.enable_mic(Origin::Local,a).is_none());
     assert!(!mic.select_source(&mut room,Origin::Remote,91));
     assert!(!room.select_source(Origin::Local,a,0));
     assert!(mic.select_source(&mut room,Origin::Local,91));
     assert!(room.enable_mic(Origin::Remote,a).is_none());
-    assert!(mic.encode(&room,0,&sample).is_none());
+    assert!(mic.encode(&mut room,0,&sample).is_none());
     let mut s=[VoiceSender::new(a),VoiceSender::new(b),VoiceSender::new(c)];
     let mix=room.mix_tick();
     for (i,p) in [a,b,c].into_iter().enumerate() {
@@ -57,19 +57,19 @@ fn no_bytes_until_explicit_local_source_and_consent() {
         assert!(s[i].encode_at_send(&room,find(&mix,p)).is_none());
     }
     let permit=room.enable_mic(Origin::Local,a).unwrap();
-    assert!(!mic.enable(&room,Origin::Remote,permit));
-    assert!(!mic_b.enable(&room,Origin::Local,permit));
-    assert!(!mic_c.enable(&room,Origin::Local,permit));
-    assert!(mic.encode(&room,1,&sample).is_none());
-    assert!(mic.enable(&room,Origin::Local,permit));
-    assert!(!mic.enable(&room,Origin::Local,permit)); // replay cannot reset codec
+    assert!(!mic.enable(&mut room,Origin::Remote,permit));
+    assert!(!mic_b.enable(&mut room,Origin::Local,permit));
+    assert!(!mic_c.enable(&mut room,Origin::Local,permit));
+    assert!(mic.encode(&mut room,1,&sample).is_none());
+    assert!(mic.enable(&mut room,Origin::Local,permit));
+    assert!(!mic.enable(&mut room,Origin::Local,permit)); // replay cannot reset codec
     let mut received=0u64;
     let mut actual_signal=0i64;
     let mut recv_b=VoiceReceiver::new(b);
     let mut recv_c=VoiceReceiver::new(c);
     for _ in 0..15 {
         let tick=room.current_tick();
-        let uplink=mic.encode(&room,tick,&tone(FREQ[0],tick)).unwrap();
+        let uplink=mic.encode(&mut room,tick,&tone(FREQ[0],tick)).unwrap();
         assert_eq!(uplink.payload.len(),80);
         assert!(room.ingress(a,&uplink));
         let out=room.mix_tick();
@@ -113,7 +113,7 @@ fn three_microphones_real_opus_mix_minus_end_to_end() {
         let tick=room.current_tick();
         assert_eq!(tick,t);
         for i in 0..3 {
-            let packet=mics[i].encode(&room,tick,&tone(FREQ[i],tick)).unwrap();
+            let packet=mics[i].encode(&mut room,tick,&tone(FREQ[i],tick)).unwrap();
             assert!(room.ingress(members[i],&packet));
             ingress_bytes+=packet.payload.len();
         }
@@ -170,7 +170,7 @@ fn per_listener_gain_and_hard_revoke_reset_codec_history() {
     let mut last_output=None;
     for _ in 0..10 {
         let tick=room.current_tick();
-        let p=mic.encode(&room,tick,&tone(FREQ[0],tick)).unwrap();
+        let p=mic.encode(&mut room,tick,&tone(FREQ[0],tick)).unwrap();
         assert!(room.ingress(a,&p));
         let out=room.mix_tick();
         silent(find(&out,a));
@@ -184,8 +184,8 @@ fn per_listener_gain_and_hard_revoke_reset_codec_history() {
         old_wire=Some(wire);
     }
     let tick=room.current_tick();
-    let pending=mic.encode(&room,tick,&tone(FREQ[0],tick)).unwrap();
-    let pending_next=mic.encode(&room,tick+1,&tone(FREQ[0],tick+1)).unwrap();
+    let pending=mic.encode(&mut room,tick,&tone(FREQ[0],tick)).unwrap();
+    let pending_next=mic.encode(&mut room,tick+1,&tone(FREQ[0],tick+1)).unwrap();
     assert!(room.ingress(a,&pending));
     assert!(room.ingress(a,&pending_next));
     assert_eq!(room.queued(permit.lease),2);
@@ -205,8 +205,9 @@ fn per_listener_gain_and_hard_revoke_reset_codec_history() {
     assert!(!room.mic_valid(permit.lease));
     assert!(!room.mix_valid(find(&out,c)));
     assert!(!room.ingress(a,&pending_next));
-    assert!(mic.encode(&room,room.current_tick(),&tone(FREQ[0],0)).is_none());
-    assert!(!mic.enable(&room,Origin::Local,permit));
+    let next_tick=room.current_tick();
+    assert!(mic.encode(&mut room,next_tick,&tone(FREQ[0],0)).is_none());
+    assert!(!mic.enable(&mut room,Origin::Local,permit));
     assert!(receiver.decode_at_playout(&room,&old_wire.unwrap()).is_none());
     let quiet=room.mix_tick();
     for f in &quiet {silent(f)}
@@ -216,7 +217,7 @@ fn per_listener_gain_and_hard_revoke_reset_codec_history() {
     enable(&mut room,&mut third,c,22);
     assert!(room.set_gain(Origin::Local,b,a,1.0));
     let tick=room.current_tick();
-    let p=third.encode(&room,tick,&[0;FRAME_SAMPLES]).unwrap();
+    let p=third.encode(&mut room,tick,&[0;FRAME_SAMPLES]).unwrap();
     assert!(room.ingress(c,&p));
     let out=room.mix_tick();
     let bb=find(&out,b);
@@ -235,7 +236,7 @@ fn per_listener_gain_and_hard_revoke_reset_codec_history() {
 fn bounded_time_sequence_auth_and_wrong_opus_shape() {
     let (mut room,[a,b,c],[mut mic,_,_])=three();
     let permit=enable(&mut room,&mut mic,a,1);
-    let first=mic.encode(&room,0,&tone(FREQ[0],0)).unwrap();
+    let first=mic.encode(&mut room,0,&tone(FREQ[0],0)).unwrap();
     assert!(!room.ingress(b,&first));
     let mut wrong=first.clone();wrong.sequence=4;
     assert!(!room.ingress(a,&wrong));
@@ -271,18 +272,18 @@ fn bounded_time_sequence_auth_and_wrong_opus_shape() {
     assert!(room.mic_valid(permit.lease));
     assert!(room.ingress(a,&first));
     assert!(!room.ingress(a,&first));
-    let second=mic.encode(&room,1,&tone(FREQ[0],1)).unwrap();
-    let third=mic.encode(&room,2,&tone(FREQ[0],2)).unwrap();
+    let second=mic.encode(&mut room,1,&tone(FREQ[0],1)).unwrap();
+    let third=mic.encode(&mut room,2,&tone(FREQ[0],2)).unwrap();
     assert!(room.ingress(a,&second));
     assert!(room.ingress(a,&third));
     assert_eq!(room.queued(permit.lease),QUEUE_SLOTS);
-    assert!(mic.encode(&room,3,&tone(FREQ[0],3)).is_none());
+    assert!(mic.encode(&mut room,3,&tone(FREQ[0],3)).is_none());
     let mut wrong=third.clone();wrong.tick=3;wrong.sequence=3;
     assert!(!room.ingress(a,&wrong));
     let out=room.mix_tick();
     assert_eq!(room.queued(permit.lease),QUEUE_SLOTS-1);
     assert_eq!(find(&out,b).contributors,1);
-    let next=mic.encode(&room,3,&tone(FREQ[0],3)).unwrap();
+    let next=mic.encode(&mut room,3,&tone(FREQ[0],3)).unwrap();
     assert!(room.ingress(a,&next));
     assert_eq!(room.queued(permit.lease),QUEUE_SLOTS);
     assert!(!room.ingress(a,&first));
@@ -294,8 +295,8 @@ fn bounded_time_sequence_auth_and_wrong_opus_shape() {
     // Reordered older packet while within current window is intentionally
     // rejected to keep the stateful Opus decoder ordered in this lab.
     let now=room.current_tick();
-    let older=mic.encode(&room,now,&tone(FREQ[0],now)).unwrap();
-    let newer=mic.encode(&room,now+1,&tone(FREQ[0],now+1)).unwrap();
+    let older=mic.encode(&mut room,now,&tone(FREQ[0],now)).unwrap();
+    let newer=mic.encode(&mut room,now+1,&tone(FREQ[0],now+1)).unwrap();
     assert!(room.ingress(a,&newer));
     assert!(!room.ingress(a,&older));
     let out=room.mix_tick();
@@ -309,18 +310,18 @@ fn bounded_time_sequence_auth_and_wrong_opus_shape() {
 fn rejoin_selection_and_stale_stop_do_not_reenable_or_revoke_new_member() {
     let (mut room,[a,b,_],[mut mic,_,_])=three();
     let p=enable(&mut room,&mut mic,a,7);
-    let old=mic.encode(&room,0,&tone(FREQ[0],0)).unwrap();
+    let old=mic.encode(&mut room,0,&tone(FREQ[0],0)).unwrap();
     assert!(room.ingress(a,&old));
     assert!(mic.select_source(&mut room,Origin::Local,8));
     assert_eq!(room.queued(p.lease),0);
     assert!(!room.mic_valid(p.lease));
-    assert!(mic.encode(&room,0,&tone(FREQ[0],0)).is_none());
+    assert!(mic.encode(&mut room,0,&tone(FREQ[0],0)).is_none());
     let p2=room.enable_mic(Origin::Local,a).unwrap();
     assert_ne!(p.lease.epoch,p2.lease.epoch);
-    assert!(mic.enable(&room,Origin::Local,p2));
+    assert!(mic.enable(&mut room,Origin::Local,p2));
     assert!(!room.revoke_mic(Origin::Local,p.lease));
     assert!(room.mic_valid(p2.lease));
-    let old2=mic.encode(&room,0,&tone(FREQ[0],0)).unwrap();
+    let old2=mic.encode(&mut room,0,&tone(FREQ[0],0)).unwrap();
     assert!(room.ingress(a,&old2));
     let fresh=room.join(a.id).unwrap();
     assert_ne!(a,fresh);
@@ -331,11 +332,11 @@ fn rejoin_selection_and_stale_stop_do_not_reenable_or_revoke_new_member() {
     assert!(!room.ingress(fresh,&old2));
     assert!(!room.ingress(a,&old2));
     let mut new_mic=LocalMic::new(fresh);
-    assert!(new_mic.encode(&room,0,&tone(FREQ[0],0)).is_none());
+    assert!(new_mic.encode(&mut room,0,&tone(FREQ[0],0)).is_none());
     let p3=enable(&mut room,&mut new_mic,fresh,8);
     assert!(!mic.hard_mute(&mut room)); // stale local stop clears itself only
     assert!(room.mic_valid(p3.lease));
-    let fresh_p=new_mic.encode(&room,0,&tone(FREQ[0],0)).unwrap();
+    let fresh_p=new_mic.encode(&mut room,0,&tone(FREQ[0],0)).unwrap();
     assert!(room.ingress(fresh,&fresh_p));
     let out=room.mix_tick();
     assert_eq!(find(&out,b).contributors,1);
@@ -384,7 +385,7 @@ fn talkback_priority_and_program_pcm_opus_stay_independent() {
         if t==5 {assert!(room.set_gain(Origin::Local,b,a,0.0));}
         if t==7 {assert!(room.set_gain(Origin::Local,b,a,1.0));}
         if t==19 {assert!(mic.hard_mute(&mut room));}
-        if let Some(p)=mic.encode(&room,t,&tone(FREQ[0],t)) {
+        if let Some(p)=mic.encode(&mut room,t,&tone(FREQ[0],t)) {
             assert!(room.ingress(a,&p));
         }
         let out=room.mix_tick();
@@ -418,7 +419,7 @@ fn stale_and_malformed_downlink_cannot_corrupt_current_decoder() {
     let mut old=None;
     for _ in 0..8 {
         let tick=room.current_tick();
-        let p=mic.encode(&room,tick,&tone(FREQ[0],tick)).unwrap();assert!(room.ingress(a,&p));
+        let p=mic.encode(&mut room,tick,&tone(FREQ[0],tick)).unwrap();assert!(room.ingress(a,&p));
         let out=room.mix_tick();let m=find(&out,b);
         let p=tx.encode_at_send(&room,m).unwrap();
         if let Some(stale)=old { assert!(rx.decode_at_playout(&room,&stale).is_none()); }
