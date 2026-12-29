@@ -1,0 +1,10 @@
+[package]
+name = "tailremote-talkback-lab"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+opus = "=0.4.0"
+opusic-sys = "=0.7.6"

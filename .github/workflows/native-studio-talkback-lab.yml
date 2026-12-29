@@ -1,0 +1,47 @@
+name: Native studio talkback room laboratory
+
+on:
+  push:
+    branches: [native-studio-talkback-lab]
+    paths:
+      - experiments/native-talkback-room/**
+      - .github/workflows/native-studio-talkback-lab.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-studio-talkback-lab
+  cancel-in-progress: true
+
+jobs:
+  talkback-room:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/native-talkback-room
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned codec and native build graph
+        run: |
+          set -euxo pipefail
+          rustc -Vv
+          cargo --version
+          cmake --version
+          cargo fetch --locked
+          cargo tree --locked
+      - name: Real mono Opus and three-member synthetic mix-minus
+        run: cargo test --locked --release -- --nocapture
+      - name: Debug assertions on the same fixtures
+        if: runner.os == 'Linux'
+        run: cargo test --locked -- --nocapture
