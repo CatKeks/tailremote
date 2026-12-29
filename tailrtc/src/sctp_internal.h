@@ -128,6 +128,11 @@ struct tailrtc_sctp_s {
     uint32_t studio_rttvar_ms;
     uint32_t studio_recent_rtt_max_ms;
     uint64_t studio_rtt_epoch_ms;
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+    struct {
+        uint32_t max_retained,max_active,max_limit,max_payload_bytes,retained_reject,active_reject,admit_over64;
+    } flight_lab;
+#endif
 
     uint8_t cookie_secret[32];
     uint8_t peer_cookie[512];

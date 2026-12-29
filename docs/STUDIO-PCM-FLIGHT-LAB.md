@@ -1,0 +1,18 @@
+# Test-only Studio PCM current-v2 flight cap and synthetic video lab
+
+Physical 9eb7227 test at 44.1/16 Robust: 15276 queued, 14738 handed, 538 pre-send rejects classified 437 flight/window and 101 cwnd, no other drop categories; 14732 received, 544 playout missing packets, zero receiver late/far/duplicate/invalid; 2 render underruns, 5952 after-start buffer frames. RTT snapshot direct 101ms, 720p30 H264 ~1.6Mbps, temporary DERP label and route disconnects reported; actual path transitions and loss not measured. No samples retained. More buffering cannot recover missing native admissions.
+
+The existing 64 Studio TSN cap counts **retained** chunks until cumulative TSN ACK, including already gap-ACKed/abandoned chunks waiting behind holes. Native wire in-flight bytes remain independently subject to cwnd/peer receive window and reliable reserve (2 chunks, 64 retained ring slots reserved). At 44.1k/16, 367.5 packets/s ×174ms fills64 retained TSNs. At 48k/24, 400/s ×160ms fills64. Route-like RTT spikes/reorder can hit cap without a full sender handoff queue.
+
+## Lab variables (compile-time test-only)
+
+- 0: exact default fixed cap64, existing video pacing.
+- 1: sample authenticated Studio ACK RTT-age estimate +30ms bounded scheduling margin, derive packet count, clamp at least64 and at most96 and 64KiB retained PCM payload. Active unsacked/non-abandoned messages still capped64. This isolates gap-ACK backlog from actual active bytes.
+- 2: same bounded RTT/bytes budget for total retained and active count. Original cwnd, peer advertised window, reliable reserve, no PCM retransmission and 20ms outbound max age unchanged.
+- 3: variant2 plus a test-only video-send burst quantum 8KiB when a Studio PCM lane has actually handed media and isn't revoked (legacy audio/video burst cap otherwise unchanged); compare real synthetic H264 throughput/frame decode and control RTT. This is not a priority bypass of congestion control.
+
+All variants retain the current v2 wire and exact profile/controller default-deny. No production transport changed, no new Windows artifact here. CTest validates the original hard mute/consent transport, a measured 200ms RTT flight cap test with gap ACK retention, bounded packet/byte counts, reliable input after the limit is reached, old forward/no retransmit/zero-window/DTLS constraints. The case is diagnostic, not authorization to unconditionally increase cap.
+
+## Actual synthetic benchmark
+
+Native TailRTC sends real generated 1280×720 30fps H264 at ~1.9Mbps and constant 128kbps encoded silent Opus alongside full-rate program PCM, allowing real Chromium video decoding. For comparison with audio-only baseline and route-like latency, a bounded loopback UDP proxy has 35–45ms varying one-way delay, optionally two episodes of 70–115ms per direction (no actual Tailscale/DERP switching or disconnect), optional 0.5% encrypted DTLS-app-record loss, or 2600kbps downstream finite 60ms queue. No personal media/speaker/mic, no network external, no real Tailscale route change. Native admission reasons and max retained/active/limit/payload bytes/over64 counted, actual decoded video, valid PCM delivery, and reliable probe round-trip latency/complete ordered responses reported; tests compare candidates, not fixed 100% data delivery for intentionally stressed baseline. Existing independent v3 longer wire experiment [643f90d](https://github.com/CatKeks/tailremote/tree/studio-pcm-wan-longpacket) passed audio-only A/B; it requires explicitly negotiated disjoint version and needs mixed-video assessment. 240/16 and 160/24 payload984B, fewer TSNs/inflight, extra packetization wait and larger true-loss gap. No production profile is changed by this lab.

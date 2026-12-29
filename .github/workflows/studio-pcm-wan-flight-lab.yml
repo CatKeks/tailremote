@@ -1,0 +1,51 @@
+name: Studio synthetic video/route-spike PCM flight lab
+on:
+  push:
+    branches: [studio-pcm-wan-flight-lab]
+permissions:
+  contents: read
+concurrency:
+  group: studio-pcm-wan-flight-lab
+  cancel-in-progress: true
+jobs:
+  experiment:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: fixed64
+            policy: 0
+          - variant: retained-adaptive
+            policy: 1
+          - variant: rtt-byte-adaptive
+            policy: 2
+          - variant: rtt-byte-adaptive-video-8k
+            policy: 3
+    name: "${{ matrix.variant }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build native transport fixture and SCTP regressions
+        run: |
+          cmake -S tailrtc -B "$RUNNER_TEMP/flight-lab" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="-DTAILRTC_FLIGHT_LAB_POLICY=${{ matrix.policy }}"
+          cmake --build "$RUNNER_TEMP/flight-lab" --target studio_pcm_browser_host test_sctp --parallel 2
+      - name: Exact SCTP regression and measured slot/byte bounds
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: ctest --test-dir "$RUNNER_TEMP/flight-lab" -R '^test_sctp$' --output-on-failure --timeout 120
+      - name: Actual synthetic 720p30 H264/Opus PCM route-like delay spikes and control RTT
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          ffmpeg -version | head -n 1
+          python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/flight-lab/studio_pcm_browser_host"
+      - name: Original v2 duplex exact consent and echo
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/flight-lab/studio_pcm_browser_host"

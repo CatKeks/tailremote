@@ -402,6 +402,62 @@ static void assert_studio_single_reduction(const uint8_t *pcm,size_t pcm_len)
     puts("Studio one reduction per recovery point, both losses abandoned and no retransmit: PASS");
 }
 
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+static void assert_flight_lab_bound(const uint8_t *pcm,size_t pcm_len)
+{
+    sctp_ep_t ep;make_studio_tx_peer(&ep,1);
+    uint8_t open[80];
+    uint32_t vtag=0,sender_tsn=0,peer_tsn=9000u;uint64_t now=60000u;
+    tx_handshake(&ep,1,peer_tsn,now,&vtag,&sender_tsn);
+    size_t n=make_open(open,"studio-pcm-v2",0x81u,0u);
+    feed_studio_data(&ep,vtag,peer_tsn++,4u,0u,50u,3u,open,n,now);
+    n=make_open(open,"input",0u,0u);
+    feed_studio_data(&ep,vtag,peer_tsn++,0u,0u,50u,3u,open,n,now);
+    CHECK(ep.sctp->studio_pcm_stream_id==4u);
+    ep.wire->tail=ep.wire->head;
+    tx_sack(&ep,vtag,sender_tsn+1u,262144u,0u,++now);
+    // Learn actual 200 ms ACK RTT in this deterministic synthetic endpoint.
+    const uint32_t first=ep.sctp->next_tsn;
+    CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp,pcm,pcm_len,now)==0);
+    CHECK(assert_tx_data(&ep,4u,7u,pcm,pcm_len)==first);
+    now+=200u;tx_sack(&ep,vtag,first,262144u,0u,now);
+    CHECK(ep.sctp->studio_srtt_ms==200u&&!ep.sctp->studio_inflight);
+    ep.sctp->cwnd=262144u; // isolate test of slot policy, not production pacing
+    const uint32_t begin=ep.sctp->next_tsn;
+    unsigned count=0;tailrtc_studio_admit_reason_t reason;
+    while(tailrtc_sctp_try_send_studio_pcm_reason(ep.sctp,pcm,pcm_len,now,&reason)==0){
+        CHECK(assert_tx_data(&ep,4u,7u,pcm,pcm_len)==begin+count);
+        CHECK(++count<=96u);
+    }
+    CHECK(reason==TAILRTC_STUDIO_ADMIT_FLIGHT);
+#if TAILRTC_FLIGHT_LAB_POLICY>=2
+    CHECK(count==88u&&count*pcm_len<=65536u);
+#else
+    CHECK(count==64u);
+#endif
+    // Gap ACK half while oldest TSN is still outstanding. Retained-only
+    // policy may use more reorder slots, but not >64 active unacked.
+    tx_sack_ranges(&ep,vtag,begin-1u,262144u,2u,33u,0u,0u,++now);
+    const unsigned before=count;
+    while(tailrtc_sctp_try_send_studio_pcm_reason(ep.sctp,pcm,pcm_len,now,&reason)==0){
+        CHECK(assert_tx_data(&ep,4u,7u,pcm,pcm_len)==begin+count);
+        CHECK(++count<=96u);
+    }
+#if TAILRTC_FLIGHT_LAB_POLICY==1
+    CHECK(count==88u&&before==64u);
+#else
+    CHECK(count==before);
+#endif
+    CHECK(reason==TAILRTC_STUDIO_ADMIT_FLIGHT&&count*pcm_len<=65536u);
+    // Reliable input is still admitted at the media limit. Zero cwnd bypass.
+    CHECK(tailrtc_sctp_enqueue_text(ep.sctp,"probe",5u)==0);
+    tailrtc_sctp_tick(ep.sctp,now);
+    (void)assert_tx_data(&ep,0u,3u,(const uint8_t *)"probe",5u);
+    sctp_ep_destroy(&ep);
+    puts("Studio flight lab measured-age/bytes, retained-vs-active and reliable control reserve: PASS");
+}
+#endif
+
 void test_studio_pcm_transmit_policy(void)
 {
     uint8_t pcm[TR_PCM_MAX_PACKET], open[80];
@@ -516,12 +572,21 @@ void test_studio_pcm_transmit_policy(void)
         unsigned count = 0;
         while (tailrtc_sctp_try_send_studio_pcm_reason(ep.sctp,pcm,pcm_len,now,&reason)==0) count++;
         CHECK(reason==TAILRTC_STUDIO_ADMIT_FLIGHT||reason==TAILRTC_STUDIO_ADMIT_CWND);
+        // Isolated lab variant may use a measured bounded enlarged cap;
+        // the production/default no-ACK bound remains exact 64.
+#if defined(TAILRTC_FLIGHT_LAB_POLICY) && TAILRTC_FLIGHT_LAB_POLICY>=2
+        CHECK(count>0u&&count<=96u&&count*pcm_len<=65536u);
+#else
         CHECK(count > 0u && count <= SCTP_STUDIO_MAX_INFLIGHT);
+#endif
         CHECK(ep.sctp->studio_inflight == count && ep.sctp->tx_head == ep.sctp->tx_next_send);
         CHECK(ep.wire->head - ep.wire->tail == count);
         sctp_ep_destroy(&ep);
     }
     assert_studio_single_reduction(pcm,pcm_len);
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+    assert_flight_lab_bound(pcm,pcm_len);
+#endif
     printf("Studio TX policy: PR negotiation, no PCM retransmits, safe FORWARD-TSN, control and backpressure, wrap: PASS\n");
 }
 

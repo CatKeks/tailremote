@@ -656,7 +656,15 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             rtc->protected_slot_idx = idx;
         }
 
+#if defined(TAILRTC_FLIGHT_LAB_POLICY) && TAILRTC_FLIGHT_LAB_POLICY>=3
+        const int studio_live=rtc->studio_pcm_tx_queue&&
+            atomic_load_explicit(&rtc->studio_pcm_tx_handed,memory_order_relaxed)>0u&&
+            !atomic_load_explicit(&rtc->studio_pcm_tx_revoked,memory_order_relaxed);
+        const uint32_t media_burst_limit=studio_live?8192u:AUDIO_VIDEO_BURST_LIMIT;
+        if ((rtc->last_audio_send_us||studio_live) && sent_bytes + slot->len > media_burst_limit) {
+#else
         if (rtc->last_audio_send_us && sent_bytes + slot->len > AUDIO_VIDEO_BURST_LIMIT) {
+#endif
             rtc->pacer_next_wait_us = 50ULL;
             backpressure = 3;
             break;

@@ -214,6 +214,40 @@ static int sctp_studio_tx_allowed(const tailrtc_sctp_t *sctp)
  * populate the reliable control queue and does not assign a TSN unless a
  * single datagram can be admitted immediately. DTLS may retain its existing
  * single pending record during WANT_WRITE, but SCTP retains no unsent media. */
+
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+static uint32_t studio_loss_age_ms(const tailrtc_sctp_t *sctp);
+// Test-only bounded slot policy. Keep byte cwnd/peer limits and original
+// 64 reliable TX-ring reservation intact. Adapt retained PCM slots only
+// after actual authenticated ACK timing, absolute max 96 / 64KiB payload.
+static uint32_t flight_lab_limit(const tailrtc_sctp_t *sctp,size_t len)
+{
+    uint32_t cap=SCTP_STUDIO_MAX_INFLIGHT;
+#if TAILRTC_FLIGHT_LAB_POLICY >= 1
+    if(sctp->studio_srtt_ms&&len) {
+        const uint32_t budget_ms=studio_loss_age_ms(sctp)+30u; // ACK scheduling/capture burst margin
+        const uint32_t packets=(sctp->cfg.studio_pcm_tx_rate*budget_ms+119999u)/120000u;
+        uint32_t bounded=packets>96u?96u:packets;
+        const uint32_t by_payload=65536u/(uint32_t)len;
+        if(bounded>by_payload)bounded=by_payload;
+        if(bounded>cap)cap=bounded;
+    }
+#else
+    (void)sctp;(void)len;
+#endif
+    return cap;
+}
+static uint32_t flight_lab_unacked(const tailrtc_sctp_t *sctp)
+{
+    uint32_t active=0;
+    for(uint32_t idx=sctp->tx_tail;idx!=sctp->tx_next_send;idx++){
+        const sctp_tx_chunk_t *c=&sctp->tx_chunks[idx&SCTP_TX_MASK];
+        if(c->pr_studio&&c->sent&&!c->sacked&&!c->abandoned)active++;
+    }
+    return active;
+}
+#endif
+
 int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t *data, size_t len,
                                             uint64_t now_ms, tailrtc_studio_admit_reason_t *reason)
 {
@@ -228,18 +262,42 @@ int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t 
     sctp_drain_user_queue(sctp, now_ms);
     sctp_flush_tx(sctp, now_ms);
     uint32_t limit = sctp->cwnd < sctp->peer_a_rwnd ? sctp->cwnd : sctp->peer_a_rwnd;
+    int flight_blocked=sctp->studio_inflight>=SCTP_STUDIO_MAX_INFLIGHT;
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+    const uint32_t retained=sctp->studio_inflight, active=flight_lab_unacked(sctp);
+    const uint32_t lab_cap=flight_lab_limit(sctp,len);
+#if TAILRTC_FLIGHT_LAB_POLICY == 1
+    // More retained slots permit reordering/gap ACK backlog, not more active
+    // unacknowledged PCM than original 64.
+    flight_blocked=retained>=lab_cap||active>=SCTP_STUDIO_MAX_INFLIGHT;
+#else
+    // Baseline cap64 or limited RTT-derived active+retained slots.
+    flight_blocked=retained>=lab_cap;
+#endif
+    if(retained>sctp->flight_lab.max_retained)sctp->flight_lab.max_retained=retained;
+    if(active>sctp->flight_lab.max_active)sctp->flight_lab.max_active=active;
+    if(lab_cap>sctp->flight_lab.max_limit)sctp->flight_lab.max_limit=lab_cap;
+    if(retained*len>sctp->flight_lab.max_payload_bytes)sctp->flight_lab.max_payload_bytes=(uint32_t)(retained*len);
+#endif
     if (sctp->tx_head != sctp->tx_next_send ||
         sctp->tx_head - sctp->tx_tail >= SCTP_TX_WINDOW - SCTP_STUDIO_MAX_INFLIGHT ||
-        sctp->studio_inflight >= SCTP_STUDIO_MAX_INFLIGHT ||
+        flight_blocked ||
         limit < SCTP_STUDIO_CONTROL_RESERVE ||
         len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) {
         if(reason) {
             if(sctp->tx_head!=sctp->tx_next_send)*reason=TAILRTC_STUDIO_ADMIT_CONTROL;
             else if(sctp->tx_head-sctp->tx_tail>=SCTP_TX_WINDOW-SCTP_STUDIO_MAX_INFLIGHT ||
-                    sctp->studio_inflight>=SCTP_STUDIO_MAX_INFLIGHT)*reason=TAILRTC_STUDIO_ADMIT_FLIGHT;
+                    flight_blocked)*reason=TAILRTC_STUDIO_ADMIT_FLIGHT;
             else if(sctp->peer_a_rwnd<sctp->cwnd)*reason=TAILRTC_STUDIO_ADMIT_PEER;
             else *reason=TAILRTC_STUDIO_ADMIT_CWND;
         }
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+        if(sctp->tx_head==sctp->tx_next_send&&
+           sctp->tx_head-sctp->tx_tail<SCTP_TX_WINDOW-SCTP_STUDIO_MAX_INFLIGHT&&flight_blocked){
+            if(active>=lab_cap || (TAILRTC_FLIGHT_LAB_POLICY==1&&active>=SCTP_STUDIO_MAX_INFLIGHT))sctp->flight_lab.active_reject++;
+            else sctp->flight_lab.retained_reject++;
+        }
+#endif
         return -2;
     }
     tailrtc_mutex_lock(&sctp->tx_msg_lock);
@@ -262,6 +320,9 @@ int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t 
     c->sent = 1u;
     c->send_ms = now_ms;
     sctp->flight_bytes += c->len;
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+    if(sctp->studio_inflight>=SCTP_STUDIO_MAX_INFLIGHT)sctp->flight_lab.admit_over64++;
+#endif
     sctp->studio_inflight++;
     sctp->tx_next_send++;
     if (!sctp->t3_active) {

@@ -2,6 +2,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+#include <stdio.h>
+#endif
 
 /* ---- CRC-32C (Castagnoli, reflected polynomial 0x82F63B78) ---- */
 static uint32_t s_crc32c_table[256];
@@ -229,6 +232,11 @@ void tailrtc_sctp_destroy(tailrtc_sctp_t *sctp)
     if (!sctp) {
         return;
     }
+#ifdef TAILRTC_FLIGHT_LAB_POLICY
+    if(sctp->cfg.studio_pcm_tx_enabled)fprintf(stderr,"flight_lab max_retained=%u max_active=%u max_limit=%u max_payload_bytes=%u retained_reject=%u active_reject=%u admit_over64=%u\n",
+        sctp->flight_lab.max_retained,sctp->flight_lab.max_active,sctp->flight_lab.max_limit,
+        sctp->flight_lab.max_payload_bytes,sctp->flight_lab.retained_reject,sctp->flight_lab.active_reject,sctp->flight_lab.admit_over64);
+#endif
     tailrtc_zeroize(sctp->cookie_secret, sizeof(sctp->cookie_secret));
     tailrtc_mutex_destroy(&sctp->tx_msg_lock);
     free(sctp);
