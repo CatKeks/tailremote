@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,createStudioRetirementGuard,waitStudioHostReady,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES,pcmFrames} from '../web/pcm-audio-wire.js';
+import {StudioPCMPlayout} from '../web/studio-pcm-playout-worklet.js';
+import {formatStudioSourceDiagnostics} from '../web/panel-stream.js';
 
 const profile={rate:48000,bits:24};
 const host={platform:'windows',studioPCMVersion:2};
@@ -537,4 +539,181 @@ test('unresolved old capture blocks even a locally authorized connected new lane
   const s=await prepareStudioPCM({...env.opts,isCaptureAuthorized:()=>clear});
   s.confirm({studioPCM:s.offer});assert.equal(await s.start('fresh'),false);assert.equal(env.calls.length,0);
   clear=true;assert(await s.start('fresh'));assert.equal(env.calls.filter(c=>c.body.start===true).length,1);await s.stop();
+});
+
+
+test('advanced host source diagnostics distinguish absent telemetry, device silence, timed idle frames and exact failures',()=>{
+  assert.equal(formatStudioSourceDiagnostics(undefined),'');
+  assert.equal(formatStudioSourceDiagnostics({queued:12,handed:12}),'');
+  assert.equal(formatStudioSourceDiagnostics({
+    sourceIdle:true,sourceFrames:0,sourceSilentFrames:0,idleGeneratedFrames:44100,sourceBuffers:0,sourceDiscontinuities:0,
+    sourceFailure:'',endpointId:'private-output',samples:[123,456],
+  }),'Idle render: generated digital silence (no native buffers) · source frames 0 · silent source frames 0 · idle-generated frames 44100 · source buffers 0 · source discontinuities 0');
+  assert.equal(formatStudioSourceDiagnostics({sourceIdle:false,sourceFrames:48000,sourceSilentFrames:960,
+    idleGeneratedFrames:0,sourceBuffers:50,sourceDiscontinuities:1,sourceFailure:'capture-discontinuity'}),
+    'source last active · source frames 48000 · silent source frames 960 · idle-generated frames 0 · source buffers 50 · source discontinuities 1 · source failure: capture discontinuity');
+  for(const [code,label] of [['capture-init-failed','capture initialization failed'],['capture-endpoint-changed','capture endpoint changed'],
+    ['capture-endpoint-unavailable','capture endpoint unavailable'],['capture-device-error','capture device error'],
+    ['idle-clock-stalled','idle sample clock stalled'],['capture-source-mismatch','capture source mismatch'],
+    ['capture-invalid-samples','capture invalid samples']])
+    assert.equal(formatStudioSourceDiagnostics({sourceFailure:code}),'source failure: '+label);
+  for(const bad of ['private endpoint C:', 'constructor', '__proto__'])
+    assert.equal(formatStudioSourceDiagnostics({sourceIdle:'true',sourceFrames:-1,sourceSilentFrames:NaN,
+      idleGeneratedFrames:1.5,sourceBuffers:Infinity,sourceDiscontinuities:'12',sourceFailure:bad}), '');
+});
+
+// Exercise the production session's real 250ms watchdog without sleeping;
+// top-level Node tests in this file run sequentially, and the override is
+// restored in finally. AudioContext/RTC stay synthetic, but actual PCM wire
+// decoding and the production playout ring/render code are used.
+async function withManualStudioWatchdogs(run){
+  const set=globalThis.setInterval,clear=globalThis.clearInterval,watchdogs=new Map();
+  globalThis.setInterval=(fn,ms,...args)=>{
+    if(ms!==250)return set(fn,ms,...args);
+    const token={};watchdogs.set(token,()=>fn(...args));return token;
+  };
+  globalThis.clearInterval=token=>{
+    if(watchdogs.has(token))watchdogs.delete(token);
+    else clear(token);
+  };
+  try{await run(()=>{for(const fn of [...watchdogs.values()])fn();});}
+  finally{globalThis.setInterval=set;globalThis.clearInterval=clear;assert.equal(watchdogs.size,0,'Studio watchdog was not retired');}
+}
+
+// Use the actual StudioPCMPlayout, not the mock worklet's packet-count
+// shortcut. Emulate only the MessagePort/AudioWorklet transport.
+function realPlayoutNode(){
+  let playout;
+  class PlayoutNode{
+    constructor(ctx,name,options){
+      assert.equal(name,'studio-pcm-playout');
+      playout=new StudioPCMPlayout({...options.processorOptions,renderRate:ctx.sampleRate});
+      let primed=false;
+      this.port={postMessage:m=>{
+        if(m.type==='packet'){
+          if(playout.push(m.packet)&&playout.started&&!primed){
+            primed=true;this.port.onmessage?.({data:{type:'primed'}});
+          }
+        }else if(m.type==='stats')
+          this.port.onmessage?.({data:{type:'stats',stats:playout.snapshotStats()}});
+        else if(m.type==='stop')playout.stop();
+      }};
+    }
+    connect(){}disconnect(){}
+  }
+  return {Node:PlayoutNode,render:(left,right)=>playout.render(left,right),target:()=>playout.target};
+}
+
+test('retired owner-local output, fresh explicit retry and continuous exact zero PCM stay active; true packet starvation falls back',async()=>{
+  await withManualStudioWatchdogs(async tick=>{
+    let now=0,oldSession=null,newSession=null;
+    const deletes=[];
+    const gate=createStudioRetirementGuard(async(path,method)=>{
+      deletes.push({path,method});
+      if(deletes.length===1)throw Object.assign(new Error('unconfirmed retirement'),{status:403});
+      throw Object.assign(new Error('retired by local owner'),{status:404});
+    });
+    try{
+      // The local owner changes render endpoint, retiring this exact old
+      // host association. An already-deleted old stop may return 404, but
+      // only the scoped DELETE proof can clear the retirement ledger.
+      const old=fakeEnvironment({wireProfile:longProfile});
+      const oldApi=async(path,method,body)=>{
+        old.calls.push({path,method,body});
+        if(body.start)return {active:true};
+        throw Object.assign(new Error('old host session already absent'),{status:404});
+      };
+      oldSession=await prepareStudioPCM({...old.opts,api:oldApi,clock:()=>now});
+      assert(oldSession.confirm({studioPCM:oldSession.offer}));
+      assert(await oldSession.start('endpoint/old'));
+      sendProfile(old,longProfile);assert(oldSession.active);
+      assert(oldSession.mayHaveCapture);
+      gate.track('endpoint/old',false);
+      await oldSession.retire();assert.equal(oldSession.active,false);assert.equal(old.gainValue(),0);
+      assert.equal((await oldSession.whenStopped()).stopFailed,true);
+      assert(gate.blocked);
+      const selection={host:longHost,audio:true,audioProfile:'44100-16-long',secureContext:true};
+      assert.equal(chooseStudioPCM({...selection,suppressed:gate.blocked}),null);
+      assert.equal(await gate.confirmAll(),false);assert(gate.blocked);
+      assert(await gate.confirmAll());assert(!gate.blocked);
+      assert.deepEqual(deletes,[{path:'/api/sessions/endpoint%2Fold',method:'DELETE'},
+        {path:'/api/sessions/endpoint%2Fold',method:'DELETE'}]);
+
+      // Owner deny after endpoint switch cannot start a context/host capture
+      // from stale authorization. Reserved intent is discarded silently.
+      const denied=fakeEnvironment({wireProfile:longProfile}),deniedPermit=reserve(denied,{clock:()=>now});
+      assert.equal(chooseStudioPCM({...selection,host:{platform:'windows'}}),null);
+      deniedPermit.cancel();assert.equal(denied.contexts[0].state,'closed');assert.equal(denied.calls.length,0);
+
+      const fresh=fakeEnvironment({wireProfile:longProfile}),intent=reserve(fresh,{clock:()=>now});
+      const renderer=realPlayoutNode();
+      newSession=await prepareStudioPCM({...fresh.opts,WorkletNodeClass:renderer.Node,startIntent:intent,
+        clock:()=>now,isCaptureAuthorized:()=>!gate.blocked,bufferMode:'balanced'});
+      assert(newSession.confirm({studioPCM:newSession.offer}));
+      assert(await newSession.startAuthorized('endpoint/new'));assert.equal(fresh.resumeCalls(),1);
+      const frames=pcmFrames(longProfile),left=new Float32Array(frames),right=new Float32Array(frames);
+      let sequence=0,rendered=0,nextTick=250;
+      function emit(value=0){
+        const samples=new Int32Array(frames*2);
+        if(value)samples.fill(value);
+        const i=sequence++;
+        fresh.channel.emit('message',{data:encodePCM({format:longProfile,sequence:i,frameStart:BigInt(i)*BigInt(frames),samples})});
+      }
+      function renderUntil(ms,value=0,send=true){
+        while(now<ms&&newSession.active){
+          if(send)emit(value);
+          renderer.render(left,right);rendered+=frames;now=rendered*1000/longProfile.rate;
+          if(now>=nextTick){nextTick+=250;tick();}
+        }
+      }
+      // Exact real playout target; no nonzero sample is needed to prime.
+      assert.equal(renderer.target(),12);
+      for(let i=0;i<renderer.target()-1;i++)emit();
+      assert.equal(newSession.active,false);
+      emit();assert(newSession.active);
+      assert.equal(newSession.diagnostics().receivedSignalPackets,0);
+      // More than both existing watchdog deadlines. Every packet and render
+      // frame is valid digital silence, not a missing or stalled stream.
+      renderUntil(9000);
+      assert(newSession.active);assert.equal(fresh.gainValue(),1);
+      const silent=newSession.diagnostics();
+      assert(silent.receivedPackets>1600);assert.equal(silent.receivedSignalPackets,0);
+      assert(silent.playout.accepted>1600);assert(silent.playout.playedPacketFrames>300000);
+      assert.equal(silent.playout.nonzeroRenderedFrames,0);
+      assert.equal(silent.playout.gaps,0);assert.equal(silent.playout.underruns,0);
+      assert.equal(fresh.fallback.length,0);
+      // Actual positive signed samples follow the same frame clock. No
+      // restart or second gesture is needed when the DAW starts playing.
+      renderUntil(11000,1234);
+      assert(newSession.active);
+      const audible=newSession.diagnostics();
+      assert(audible.receivedSignalPackets>100);
+      assert(audible.playout.nonzeroRenderedFrames>10000);
+      assert.equal(audible.playout.gaps,0);assert.equal(audible.playout.underruns,0);
+      assert.equal(fresh.calls.filter(c=>c.body.start===true).length,1);
+      // Late old packets/channel signals cannot re-open the old lane or
+      // disable/retire the newly authorized association.
+      sendProfile(old,longProfile);old.channel.emit('close',{});
+      assert.equal(await oldSession.start('endpoint/old'),false);
+      assert.equal(oldSession.active,false);assert.equal(old.gainValue(),0);
+      assert(newSession.active);assert.equal(fresh.gainValue(),1);
+      assert(old.calls.every(c=>c.path==='/api/sessions/endpoint%2Fold/studio'));
+      // Deliberately stop real packet traffic; render the remaining ring
+      // and then silence. Existing timeout (not amplitude) must reject it.
+      const last=now;
+      renderUntil(last+1750,0,false);assert(newSession.active);
+      renderUntil(last+2500,0,false);
+      assert.equal(newSession.active,false);
+      assert.equal(newSession.diagnostics().reason,'packet-timeout');
+      assert.equal(newSession.diagnostics().interrupted,true);
+      assert.equal(fresh.gainValue(),0);
+      await newSession.whenStopped();
+      assert.deepEqual(fresh.calls.map(c=>c.body),[{start:true},{start:false}]);
+      assert(fresh.calls.every(c=>c.path==='/api/sessions/endpoint%2Fnew/studio'));
+      assert.deepEqual(fresh.states,[true,false]);
+      assert.equal(await newSession.startAuthorized('endpoint/new'),false);
+    }finally{
+      await oldSession?.retire();await newSession?.retire();
+    }
+  });
 });

@@ -15,6 +15,37 @@ export function formatNetworkPath(path) {
   return '';
 }
 
+// Newer Windows hosts expose bounded capture telemetry. Treat an absent
+// field as unsupported (not zero), never echo endpoint identities, raw
+// audio or an arbitrary host-supplied diagnostic string.
+export function formatStudioSourceDiagnostics(source) {
+  if(!source||typeof source!=='object')return '';
+  const count=(label,value)=>Number.isSafeInteger(value)&&value>=0?`${label} ${value}`:'';
+  const failureText={
+    'capture-init-failed':'capture initialization failed',
+    'capture-endpoint-changed':'capture endpoint changed',
+    'capture-endpoint-unavailable':'capture endpoint unavailable',
+    'capture-device-error':'capture device error',
+    'capture-discontinuity':'capture discontinuity',
+    'idle-clock-stalled':'idle sample clock stalled',
+    'capture-source-mismatch':'capture source mismatch',
+    'capture-invalid-samples':'capture invalid samples',
+  };
+  const failure=typeof source.sourceFailure==='string'&&Object.hasOwn(failureText,source.sourceFailure)?
+    `source failure: ${failureText[source.sourceFailure]}`:'';
+  return [
+    typeof source.sourceIdle==='boolean'?(source.sourceIdle?
+      source.sourceFrames===0&&Number.isSafeInteger(source.idleGeneratedFrames)&&source.idleGeneratedFrames>0?
+        'Idle render: generated digital silence (no native buffers)':'source last idle':'source last active'):'',
+    count('source frames',source.sourceFrames),
+    count('silent source frames',source.sourceSilentFrames),
+    count('idle-generated frames',source.idleGeneratedFrames),
+    count('source buffers',source.sourceBuffers),
+    count('source discontinuities',source.sourceDiscontinuities),
+    failure,
+  ].filter(Boolean).join(' · ');
+}
+
 export function el(tag, text, css) {
   const n = document.createElement(tag);
   if (text) n.textContent = text;
@@ -301,7 +332,7 @@ export function renderStreamPanel({
     const unavailable=record?.audioEndpointUnavailable===true?'Host audio output unavailable; ask the local owner to check the selected output.':'';
     studioHost.textContent=!d?join('No selected PCM profile',unavailable):join(profileText(d), d.state,unavailable,
       d.txReady?'channel ready':'channel not ready',d.captureRunning?'capture running':'capture stopped',
-      d.revoked&&'revoked',`queued ${count(d.queued)} / DTLS ${count(d.handed)}`,
+      d.revoked&&'revoked',formatStudioSourceDiagnostics(d),`queued ${count(d.queued)} / DTLS ${count(d.handed)}`,
       `drops: full ${count(d.fullDrops)}, stale ${count(d.staleDrops)}, transport ${count(d.transportDrops)}, revoked ${count(d.revokedDrops)}`,
       Number.isSafeInteger(d.cwndDrops)&&`transport: cwnd ${count(d.cwndDrops)}, flight ${count(d.flightDrops)}, peer ${count(d.peerDrops)}, control ${count(d.controlDrops)}, DTLS ${count(d.dtlsDrops)}, other ${count(d.otherDrops)}`);
   }
