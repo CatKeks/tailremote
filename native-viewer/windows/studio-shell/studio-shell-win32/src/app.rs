@@ -1,7 +1,10 @@
-// TailRemote Native Studio Shell — Win32 Application Controller & Child HWND Lifecycle
+// TailRemote Native Studio Shell v2 — Win32 Main, Child Video HWND, Owned Modals & Floating Mixer
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
-use crate::paint::{capture_window_bmp, paint_shell, HitKind, HitTarget};
+use crate::paint::{
+    capture_window_bmp, paint_floating_mixer_window, paint_invite_window, paint_main_window,
+    paint_settings_window, HitKind, HitTarget,
+};
 use crate::viewer_ffi::{
     cstr_buf, decode_path_name, synth_audio_pcm, synth_h264_au, EmbeddedViewer, TrvMetrics,
     TRV_PUMP_FLAG_FRAME_RENDERED, TRV_STATUS_OK, TRV_STATUS_OK_EVICTED_OLDEST,
@@ -19,7 +22,10 @@ use std::time::{Duration, Instant};
 
 use studio_ui_core::layout::{compute_session_layout, Rect};
 use studio_ui_core::meters::{apply_gain_pcm_in_place, measure_pcm_stereo_dbfs, DBFS_FLOOR};
-use studio_ui_core::model::{ActionEffect, ChannelKind, ScreenMode, StudioAppState, UiAction};
+use studio_ui_core::model::{
+    ActionEffect, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction,
+};
+use studio_ui_core::theme::scale_px;
 
 #[derive(Clone, Debug)]
 pub struct ShellConfig {
@@ -32,7 +38,11 @@ pub struct ShellConfig {
     pub duration_sec: f64,
     pub json_report_path: Option<String>,
     pub capture_home_bmp: Option<String>,
-    pub capture_session_bmp: Option<String>,
+    pub capture_preflight_bmp: Option<String>,
+    pub capture_invite_bmp: Option<String>,
+    pub capture_session_collapsed_bmp: Option<String>,
+    pub capture_mixer_expanded_bmp: Option<String>,
+    pub capture_settings_bmp: Option<String>,
 }
 
 impl Default for ShellConfig {
@@ -47,7 +57,11 @@ impl Default for ShellConfig {
             duration_sec: 2.0,
             json_report_path: None,
             capture_home_bmp: None,
-            capture_session_bmp: None,
+            capture_preflight_bmp: None,
+            capture_invite_bmp: None,
+            capture_session_collapsed_bmp: None,
+            capture_mixer_expanded_bmp: None,
+            capture_settings_bmp: None,
         }
     }
 }
@@ -188,10 +202,23 @@ impl Drop for SyntheticProducer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuxWindowKind {
+    Invite,
+    Settings,
+    FloatingMixer,
+}
+
 struct ShellWindowState {
     config: ShellConfig,
+    hinst: HINSTANCE,
     hwnd: HWND,
     video_child_hwnd: HWND,
+    invite_hwnd: HWND,
+    settings_hwnd: HWND,
+    floating_mixer_hwnd: HWND,
+    aux_class_name: Vec<u16>,
+
     viewport_w: i32,
     viewport_h: i32,
     dpi_scale: f32,
@@ -201,8 +228,11 @@ struct ShellWindowState {
     saved_style: i32,
 
     app: StudioAppState,
-    hits: Vec<HitTarget>,
-    dragging_slider: Option<(usize, Rect)>,
+    main_hits: Vec<HitTarget>,
+    invite_hits: Vec<HitTarget>,
+    settings_hits: Vec<HitTarget>,
+    floating_mixer_hits: Vec<HitTarget>,
+    dragging_slider: Option<(HWND, u32, Rect)>,
 
     viewer: EmbeddedViewer,
     producer: Option<SyntheticProducer>,
@@ -210,40 +240,77 @@ struct ShellWindowState {
     video_child_visible: bool,
     last_child_rect: Rect,
 
-    // Process CPU/RAM telemetry
     cpu_sample_time: Instant,
     cpu_sample_100ns: u64,
     last_metrics: TrvMetrics,
     redraw_count: u64,
 }
 
+fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
+    let wide = to_wide_null(text);
+    let bytes = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !hmem.is_null() {
+            let dst = GlobalLock(hmem) as *mut u16;
+            if !dst.is_null() {
+                ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                GlobalUnlock(hmem);
+                SetClipboardData(CF_UNICODETEXT, hmem);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
 impl ShellWindowState {
+    fn self_raw(&mut self) -> *mut c_void {
+        (self as *mut ShellWindowState) as *mut c_void
+    }
+
     fn apply_ui_action(&mut self, action: UiAction) {
         let effect = self.app.apply_action(action);
         self.sync_shared_gain();
         match effect {
             ActionEffect::None => {}
             ActionEffect::Repaint => {
-                self.request_repaint();
+                self.invalidate_all();
             }
             ActionEffect::RelayoutAndRepaint => {
                 self.update_child_video_geometry();
-                self.request_repaint();
+                self.invalidate_all();
             }
             ActionEffect::StartDemo => {
+                self.sync_aux_windows();
                 self.start_demo();
             }
-            ActionEffect::StopDemo => {
+            ActionEffect::StopDemoAndGoHome => {
                 self.stop_demo();
+                self.sync_aux_windows();
+                self.invalidate_all();
             }
             ActionEffect::RestartDemo => {
                 self.stop_demo();
                 self.start_demo();
+                self.invalidate_all();
             }
             ActionEffect::ToggleFullscreen => {
                 self.apply_fullscreen_state(self.app.fullscreen);
                 self.update_child_video_geometry();
-                self.request_repaint();
+                self.invalidate_all();
+            }
+            ActionEffect::SyncDialogs => {
+                self.sync_aux_windows();
+                self.update_child_video_geometry();
+                self.invalidate_all();
+            }
+            ActionEffect::CopyDemoInviteToClipboard => {
+                copy_text_to_clipboard(self.hwnd, "tailremote://demo-offline/preview-only");
+                self.invalidate_all();
             }
         }
     }
@@ -253,10 +320,110 @@ impl ShellWindowState {
         self.shared_meters.gain_bits.store(g.to_bits(), Ordering::Relaxed);
     }
 
-    fn request_repaint(&mut self) {
-        if !self.hwnd.is_null() {
+    fn invalidate_all(&self) {
+        unsafe {
+            for h in [self.hwnd, self.invite_hwnd, self.settings_hwnd, self.floating_mixer_hwnd] {
+                if !h.is_null() {
+                    InvalidateRect(h, ptr::null(), 0);
+                }
+            }
+        }
+    }
+
+    fn create_owned_dialog(&mut self, title: &str, logical_w: i32, logical_h: i32, tool_window: bool, offset_right: bool) -> HWND {
+        let w = scale_px(logical_w, self.dpi_scale);
+        let h = scale_px(logical_h, self.dpi_scale);
+        let style = WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        let ex_style = if tool_window { WS_EX_TOOLWINDOW } else { 0 };
+        let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
+        unsafe {
+            AdjustWindowRectEx(&mut rc, style, 0, ex_style);
+        }
+        let ow = rc.right - rc.left;
+        let oh = rc.bottom - rc.top;
+
+        let mut parent_rc = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut parent_rc); }
+        let (x, y) = if offset_right {
+            (parent_rc.right + 12, parent_rc.top + 24)
+        } else {
+            (
+                parent_rc.left + ((parent_rc.right - parent_rc.left - ow) / 2).max(20),
+                parent_rc.top + ((parent_rc.bottom - parent_rc.top - oh) / 2).max(20),
+            )
+        };
+
+        let title_w = to_wide_null(title);
+        let raw = self.self_raw();
+        let h_dlg = unsafe {
+            CreateWindowExW(
+                ex_style,
+                self.aux_class_name.as_ptr(),
+                title_w.as_ptr(),
+                style,
+                x,
+                y,
+                ow,
+                oh,
+                self.hwnd, // Owned by main HWND -> always renders cleanly ABOVE child D3D11 HWND!
+                ptr::null_mut(),
+                self.hinst,
+                raw,
+            )
+        };
+        if !h_dlg.is_null() {
             unsafe {
-                InvalidateRect(self.hwnd, ptr::null(), 0);
+                ShowWindow(h_dlg, SW_SHOW);
+                UpdateWindow(h_dlg);
+            }
+        }
+        h_dlg
+    }
+
+    fn sync_aux_windows(&mut self) {
+        // 1. Invite modal window
+        if self.app.invite_open && self.invite_hwnd.is_null() {
+            self.invite_hwnd = self.create_owned_dialog("Invite Collaborators (Demo Preview)", 460, 240, false, false);
+        } else if !self.app.invite_open && !self.invite_hwnd.is_null() {
+            let h = self.invite_hwnd;
+            self.invite_hwnd = ptr::null_mut();
+            unsafe { DestroyWindow(h); }
+        }
+
+        // 2. Settings window
+        if self.app.settings_open && self.settings_hwnd.is_null() {
+            self.settings_hwnd = self.create_owned_dialog("TailRemote Studio — Settings", 680, 460, false, false);
+        } else if !self.app.settings_open && !self.settings_hwnd.is_null() {
+            let h = self.settings_hwnd;
+            self.settings_hwnd = ptr::null_mut();
+            unsafe { DestroyWindow(h); }
+        }
+
+        // 3. Floating / Pinned Mixer window (zero overlap over child HWND)
+        if self.app.floating_mixer_open && self.floating_mixer_hwnd.is_null() {
+            self.floating_mixer_hwnd = self.create_owned_dialog("TailRemote Studio — Mixer", 340, 420, true, true);
+        } else if !self.app.floating_mixer_open && !self.floating_mixer_hwnd.is_null() {
+            let h = self.floating_mixer_hwnd;
+            self.floating_mixer_hwnd = ptr::null_mut();
+            unsafe { DestroyWindow(h); }
+        }
+
+        if !self.floating_mixer_hwnd.is_null() {
+            let insert_after = if self.app.floating_mixer_pinned {
+                HWND_TOPMOST as HWND
+            } else {
+                HWND_NOTOPMOST as HWND
+            };
+            unsafe {
+                SetWindowPos(
+                    self.floating_mixer_hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
         }
     }
@@ -275,13 +442,11 @@ impl ShellWindowState {
             self.viewport_w,
             self.viewport_h,
             self.dpi_scale,
-            self.app.right_panel_open,
-            self.app.compact_mode,
+            self.app.sidebar_open,
             self.app.fullscreen,
-            self.app.settings_open,
         );
-
         let stage = layout.video_stage;
+
         if should_show && stage.w >= 16 && stage.h >= 16 {
             if stage != self.last_child_rect {
                 unsafe {
@@ -291,15 +456,11 @@ impl ShellWindowState {
                 self.last_child_rect = stage;
             }
             if !self.video_child_visible {
-                unsafe {
-                    ShowWindow(self.video_child_hwnd, SW_SHOW);
-                }
+                unsafe { ShowWindow(self.video_child_hwnd, SW_SHOW); }
                 self.video_child_visible = true;
             }
         } else if self.video_child_visible {
-            unsafe {
-                ShowWindow(self.video_child_hwnd, SW_HIDE);
-            }
+            unsafe { ShowWindow(self.video_child_hwnd, SW_HIDE); }
             self.video_child_visible = false;
             self.last_child_rect = Rect::empty();
         }
@@ -314,10 +475,8 @@ impl ShellWindowState {
             self.viewport_w,
             self.viewport_h,
             self.dpi_scale,
-            self.app.right_panel_open,
-            self.app.compact_mode,
+            self.app.sidebar_open,
             self.app.fullscreen,
-            self.app.settings_open,
         );
         let stage = layout.video_stage;
         let vp_w = stage.w.max(320) as u32;
@@ -330,8 +489,12 @@ impl ShellWindowState {
         self.video_child_visible = true;
         self.last_child_rect = stage;
 
-        // 640x368 @ 60fps for physical interactive smoothness (320x240 @ 30fps on CI WARP)
-        let (vid_w, vid_h, fps) = if self.config.ci_smoke { (320, 240, 30) } else { (640, 368, 60) };
+        let (vid_w, vid_h, fps) = if self.config.ci_smoke {
+            (320, 240, 30)
+        } else {
+            (self.app.settings.demo_video_width, self.app.settings.demo_video_height, self.app.settings.demo_fps)
+        };
+
         let res = self.viewer.start_embedded(
             self.video_child_hwnd,
             vp_w,
@@ -339,11 +502,12 @@ impl ShellWindowState {
             vid_w,
             vid_h,
             fps,
-            self.app.audio_settings.sample_rate,
-            self.app.audio_settings.bit_depth,
-            self.app.audio_settings.force_sw_decode,
+            self.app.settings.sample_rate,
+            self.app.settings.bit_depth,
+            self.app.settings.buffer_ms,
+            self.app.settings.force_sw_decode,
             self.config.force_warp,
-            self.app.audio_settings.use_null_audio_ci || self.config.use_null_audio_ci,
+            self.app.settings.use_null_audio_ci || self.config.use_null_audio_ci,
             self.config.allow_missing_mf || self.config.ci_smoke,
         );
 
@@ -356,31 +520,23 @@ impl ShellWindowState {
                     vid_w,
                     vid_h,
                     fps,
-                    self.app.audio_settings.sample_rate,
-                    self.app.audio_settings.bit_depth,
+                    self.app.settings.sample_rate,
+                    self.app.settings.bit_depth,
                 ));
                 self.app.telemetry.running = true;
                 self.app.telemetry.last_error.clear();
-                self.app.status_notice = format!(
-                    "Demo running via C ABI DLL child HWND ({}x{}@{}fps, {}).",
-                    vid_w,
-                    vid_h,
-                    fps,
-                    self.app.audio_settings.requested_audio_label()
-                );
+                self.app.status_notice = format!("Local Demo running ({}x{}@{}fps, {}).", vid_w, vid_h, fps, self.app.settings.requested_format_short());
             }
             Err(e) => {
                 self.app.telemetry.running = false;
                 self.app.telemetry.last_error = e.clone();
-                self.app.status_notice = format!("Start Demo error: {e}");
-                unsafe {
-                    ShowWindow(self.video_child_hwnd, SW_HIDE);
-                }
+                self.app.status_notice = format!("Start Local Demo error: {e}");
+                unsafe { ShowWindow(self.video_child_hwnd, SW_HIDE); }
                 self.video_child_visible = false;
             }
         }
         self.app.dirty = true;
-        self.request_repaint();
+        self.invalidate_all();
     }
 
     fn stop_demo(&mut self) {
@@ -388,7 +544,6 @@ impl ShellWindowState {
             prod.stop();
         }
         if self.viewer.is_started() {
-            // Brief drain pump so EOS metrics stay clean.
             let drain_start = Instant::now();
             while drain_start.elapsed() < Duration::from_millis(80) {
                 let _ = self.viewer.pump();
@@ -402,17 +557,15 @@ impl ShellWindowState {
         }
         self.app.telemetry.running = false;
         if self.video_child_visible {
-            unsafe {
-                ShowWindow(self.video_child_hwnd, SW_HIDE);
-            }
+            unsafe { ShowWindow(self.video_child_hwnd, SW_HIDE); }
             self.video_child_visible = false;
             self.last_child_rect = Rect::empty();
         }
-        for ch in &mut self.app.channels {
-            ch.meter.reset();
+        for src in &mut self.app.audio_sources {
+            src.meter.reset();
         }
         self.app.dirty = true;
-        self.request_repaint();
+        self.invalidate_all();
     }
 
     fn apply_fullscreen_state(&mut self, enable: bool) {
@@ -434,7 +587,10 @@ impl ShellWindowState {
                     SetWindowLongW(
                         self.hwnd,
                         GWL_STYLE,
-                        (self.saved_style & !(WS_OVERLAPPEDWINDOW as i32)) | (WS_POPUP as i32) | (WS_VISIBLE as i32) | (WS_CLIPCHILDREN as i32),
+                        (self.saved_style & !(WS_OVERLAPPEDWINDOW as i32))
+                            | (WS_POPUP as i32)
+                            | (WS_VISIBLE as i32)
+                            | (WS_CLIPCHILDREN as i32),
                     );
                     SetWindowPos(
                         self.hwnd,
@@ -456,7 +612,7 @@ impl ShellWindowState {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | 0x0001, // SWP_NOSIZE
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
                 );
             }
         }
@@ -465,7 +621,6 @@ impl ShellWindowState {
     fn refresh_telemetry_and_meters(&mut self) {
         let mut need_repaint = false;
 
-        // CPU & memory measurements
         let now = Instant::now();
         let elapsed_s = now.duration_since(self.cpu_sample_time).as_secs_f64();
         if elapsed_s >= 0.25 {
@@ -478,21 +633,22 @@ impl ShellWindowState {
             self.app.telemetry.private_bytes_mb = priv_mb;
             self.cpu_sample_time = now;
             self.cpu_sample_100ns = cur_cpu;
-            need_repaint = true;
+            if self.app.screen == ScreenMode::Session {
+                need_repaint = true;
+            }
         }
 
-        // Update live Music/DAW & Monitor stereo dBFS meters (quantized change detection!)
         if self.viewer.is_started() {
             let pl = f32::from_bits(self.shared_meters.peak_l_bits.load(Ordering::Relaxed));
             let pr = f32::from_bits(self.shared_meters.peak_r_bits.load(Ordering::Relaxed));
             let rl = f32::from_bits(self.shared_meters.rms_l_bits.load(Ordering::Relaxed));
             let rr = f32::from_bits(self.shared_meters.rms_r_bits.load(Ordering::Relaxed));
-            for ch in &mut self.app.channels {
-                if ch.kind == ChannelKind::MusicDaw || ch.kind == ChannelKind::Monitor {
-                    if ch.meter.update_levels(pl, pr, rl, rr) {
+            for src in &mut self.app.audio_sources {
+                if src.kind == SourceKind::MusicDaw {
+                    if src.meter.update_levels(pl, pr, rl, rr) {
                         need_repaint = true;
                     }
-                } else if ch.meter.decay_tick() {
+                } else if src.meter.decay_tick() {
                     need_repaint = true;
                 }
             }
@@ -517,63 +673,104 @@ impl ShellWindowState {
 
         if need_repaint || self.app.dirty {
             self.app.dirty = false;
-            self.request_repaint();
+            self.invalidate_all();
         }
     }
 
-    fn handle_mouse_down(&mut self, x: i32, y: i32) {
-        for hit in self.hits.iter().rev() {
+    fn dispatch_mouse_down(&mut self, source_hwnd: HWND, x: i32, y: i32) {
+        let hits = if source_hwnd == self.hwnd {
+            self.main_hits.clone()
+        } else if source_hwnd == self.invite_hwnd {
+            self.invite_hits.clone()
+        } else if source_hwnd == self.settings_hwnd {
+            self.settings_hits.clone()
+        } else if source_hwnd == self.floating_mixer_hwnd {
+            self.floating_mixer_hits.clone()
+        } else {
+            return;
+        };
+
+        let mut clicked_join = false;
+        for hit in hits.iter().rev() {
             if hit.rect.contains(x, y) {
                 match hit.kind {
                     HitKind::Action(act) => {
+                        self.app.focus_join_input = false;
                         self.apply_ui_action(act);
                     }
-                    HitKind::GainSlider { channel_idx, track_rect } => {
-                        self.dragging_slider = Some((channel_idx, track_rect));
-                        unsafe {
-                            SetCapture(self.hwnd);
-                        }
-                        self.update_slider_from_x(channel_idx, track_rect, x);
+                    HitKind::FocusJoinInput => {
+                        clicked_join = true;
+                        self.app.focus_join_input = true;
+                        self.invalidate_all();
+                    }
+                    HitKind::SourceGainSlider { source_id, track_rect } => {
+                        self.dragging_slider = Some((source_hwnd, source_id, track_rect));
+                        unsafe { SetCapture(source_hwnd); }
+                        self.update_slider_from_x(source_id, track_rect, x);
                     }
                 }
                 return;
             }
         }
+        if source_hwnd == self.hwnd && !clicked_join && self.app.focus_join_input {
+            self.app.focus_join_input = false;
+            self.invalidate_all();
+        }
     }
 
-    fn update_slider_from_x(&mut self, ch_idx: usize, track: Rect, x: i32) {
+    fn update_slider_from_x(&mut self, source_id: u32, track: Rect, x: i32) {
         if track.w <= 1 {
             return;
         }
         let norm = ((x - track.x) as f32 / (track.w as f32)).clamp(0.0, 1.0);
         let db = -60.0 + norm * 66.0;
-        self.apply_ui_action(UiAction::SetGainDb(ch_idx, db));
+        self.apply_ui_action(UiAction::SetSourceGainDb(source_id, db));
     }
 
     fn handle_keydown(&mut self, vk: usize) {
-        let ctrl_down = unsafe { (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0 };
-        let alt_down = unsafe { (GetKeyState(VK_MENU) as u16 & 0x8000) != 0 };
+        let ctrl = unsafe { (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0 };
+        let alt = unsafe { (GetKeyState(VK_MENU) as u16 & 0x8000) != 0 };
 
-        if vk == VK_F11 || (alt_down && vk == VK_RETURN) {
+        if self.app.focus_join_input && self.app.screen == ScreenMode::Home {
+            if vk == VK_BACK {
+                self.apply_ui_action(UiAction::JoinCodeBackspace);
+                return;
+            } else if vk == VK_RETURN {
+                self.apply_ui_action(UiAction::AttemptJoinOffline);
+                return;
+            } else if vk == VK_ESCAPE {
+                self.app.focus_join_input = false;
+                self.invalidate_all();
+                return;
+            }
+        }
+
+        if vk == VK_F11 || (alt && vk == VK_RETURN) {
             self.apply_ui_action(UiAction::ToggleFullscreen);
-        } else if vk == VK_SPACE {
-            self.apply_ui_action(UiAction::ToggleDemoPlayback);
         } else if vk == VK_ESCAPE {
-            self.apply_ui_action(UiAction::CloseOverlaysOrFullscreen);
-        } else if ctrl_down && vk == ('B' as usize) {
-            self.apply_ui_action(UiAction::ToggleRightPanel);
-        } else if ctrl_down && vk == ('M' as usize) {
-            self.apply_ui_action(UiAction::ToggleCompactMode);
-        } else if ctrl_down && vk == VK_OEM_COMMA {
-            self.apply_ui_action(UiAction::ToggleSettings);
-        } else if !ctrl_down && vk == ('M' as usize) {
-            self.apply_ui_action(UiAction::ToggleMute(0)); // Music/DAW mute
-        } else if !ctrl_down && vk == ('T' as usize) {
-            self.apply_ui_action(UiAction::ToggleMute(1)); // Talkback mute (demo)
-        } else if !ctrl_down && vk == ('1' as usize) {
-            self.apply_ui_action(UiAction::OpenHome);
-        } else if !ctrl_down && vk == ('2' as usize) {
-            self.apply_ui_action(UiAction::OpenSession);
+            self.apply_ui_action(UiAction::EscapeKey);
+        } else if ctrl && vk == VK_OEM_COMMA {
+            self.apply_ui_action(UiAction::OpenSettingsWindow(SettingsTab::Audio));
+        } else if ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
+        } else if !ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleSourceMute(2)); // Music/DAW mute
+        } else if !ctrl && vk == ('T' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleSourceMute(1)); // Talkback mute
+        } else if vk == VK_SPACE && self.app.screen == ScreenMode::Home && !self.app.focus_join_input {
+            self.apply_ui_action(UiAction::OpenPreflight);
+        }
+    }
+
+    fn aux_kind(&self, hwnd: HWND) -> Option<AuxWindowKind> {
+        if hwnd == self.invite_hwnd {
+            Some(AuxWindowKind::Invite)
+        } else if hwnd == self.settings_hwnd {
+            Some(AuxWindowKind::Settings)
+        } else if hwnd == self.floating_mixer_hwnd {
+            Some(AuxWindowKind::FloatingMixer)
+        } else {
+            None
         }
     }
 }
@@ -581,6 +778,101 @@ impl ShellWindowState {
 unsafe extern "system" fn video_child_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn aux_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = lp as *const CREATESTRUCTW;
+        if !cs.is_null() && !(*cs).lpCreateParams.is_null() {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ShellWindowState;
+    if msg == WM_NCDESTROY {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if state_ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    let state = &mut *state_ptr;
+
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_null() {
+                let mut rc = RECT::default();
+                GetClientRect(hwnd, &mut rc);
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                match state.aux_kind(hwnd) {
+                    Some(AuxWindowKind::Invite) => {
+                        state.invite_hits = paint_invite_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    Some(AuxWindowKind::Settings) => {
+                        state.settings_hits = paint_settings_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    Some(AuxWindowKind::FloatingMixer) => {
+                        state.floating_mixer_hits = paint_floating_mixer_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    None => {}
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lp & 0xFFFF) as i16 as i32;
+            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            state.dispatch_mouse_down(hwnd, x, y);
+            0
+        }
+        WM_MOUSEMOVE => {
+            if let Some((cap_h, src_id, track)) = state.dragging_slider {
+                if cap_h == hwnd {
+                    let x = (lp & 0xFFFF) as i16 as i32;
+                    state.update_slider_from_x(src_id, track, x);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if let Some((cap_h, _, _)) = state.dragging_slider {
+                if cap_h == hwnd {
+                    state.dragging_slider = None;
+                    ReleaseCapture();
+                }
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            if wp == VK_ESCAPE {
+                match state.aux_kind(hwnd) {
+                    Some(AuxWindowKind::Invite) => state.apply_ui_action(UiAction::CloseInviteWindow),
+                    Some(AuxWindowKind::Settings) => state.apply_ui_action(UiAction::CloseSettingsWindow),
+                    Some(AuxWindowKind::FloatingMixer) => state.apply_ui_action(UiAction::CloseFloatingMixer),
+                    None => {}
+                }
+            }
+            0
+        }
+        WM_CLOSE => {
+            match state.aux_kind(hwnd) {
+                Some(AuxWindowKind::Invite) => state.apply_ui_action(UiAction::CloseInviteWindow),
+                Some(AuxWindowKind::Settings) => state.apply_ui_action(UiAction::CloseSettingsWindow),
+                Some(AuxWindowKind::FloatingMixer) => state.apply_ui_action(UiAction::CloseFloatingMixer),
+                None => {
+                    DestroyWindow(hwnd);
+                }
+            }
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -617,7 +909,10 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             let mmi = lp as *mut MINMAXINFO;
             if !mmi.is_null() {
                 (*mmi).ptMinTrackSize.x = 760;
-                (*mmi).ptMinTrackSize.y = 500;
+                (*mmi).ptMinTrackSize.y = 520;
+                // Allow requested test sizes (e.g. 1280x800) even on smaller CI virtual monitors.
+                (*mmi).ptMaxTrackSize.x = (*mmi).ptMaxTrackSize.x.max(state.config.width + 128);
+                (*mmi).ptMaxTrackSize.y = (*mmi).ptMaxTrackSize.y.max(state.config.height + 128);
             }
             0
         }
@@ -637,7 +932,7 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 );
             }
             state.update_child_video_geometry();
-            state.request_repaint();
+            state.invalidate_all();
             0
         }
         WM_SIZE => {
@@ -645,14 +940,14 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             state.viewport_w = (lp & 0xFFFF) as i16 as i32;
             state.viewport_h = ((lp >> 16) & 0xFFFF) as i16 as i32;
             state.update_child_video_geometry();
-            state.request_repaint();
+            state.invalidate_all();
             0
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_null() && !state.minimized && state.viewport_w > 0 && state.viewport_h > 0 {
-                state.hits = paint_shell(
+                state.main_hits = paint_main_window(
                     hdc,
                     state.viewport_w,
                     state.viewport_h,
@@ -668,20 +963,34 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_LBUTTONDOWN => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
-            state.handle_mouse_down(x, y);
+            state.dispatch_mouse_down(hwnd, x, y);
             0
         }
         WM_MOUSEMOVE => {
-            if let Some((ch_idx, track)) = state.dragging_slider {
-                let x = (lp & 0xFFFF) as i16 as i32;
-                state.update_slider_from_x(ch_idx, track, x);
+            if let Some((cap_h, src_id, track)) = state.dragging_slider {
+                if cap_h == hwnd {
+                    let x = (lp & 0xFFFF) as i16 as i32;
+                    state.update_slider_from_x(src_id, track, x);
+                }
             }
             0
         }
         WM_LBUTTONUP => {
-            if state.dragging_slider.is_some() {
-                state.dragging_slider = None;
-                ReleaseCapture();
+            if let Some((cap_h, _, _)) = state.dragging_slider {
+                if cap_h == hwnd {
+                    state.dragging_slider = None;
+                    ReleaseCapture();
+                }
+            }
+            0
+        }
+        WM_CHAR => {
+            if state.app.focus_join_input && state.app.screen == ScreenMode::Home {
+                if let Some(ch) = char::from_u32(wp as u32) {
+                    if !ch.is_control() {
+                        state.apply_ui_action(UiAction::JoinCodeChanged(ch));
+                    }
+                }
             }
             0
         }
@@ -715,6 +1024,23 @@ fn pump_win32_messages() -> bool {
     true
 }
 
+fn resize_client_to(hwnd: HWND, client_w: i32, client_h: i32) {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let mut rc = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
+    unsafe {
+        AdjustWindowRectEx(&mut rc, style, 0, 0);
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {
@@ -739,54 +1065,48 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
     let viewer = EmbeddedViewer::new()?;
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
 
-    let parent_cls = to_wide_null("TailRemoteStudioShellWindowClass");
-    let child_cls = to_wide_null("TailRemoteStudioVideoStageClass");
+    let parent_cls = to_wide_null("TailRemoteStudioShellV2MainClass");
+    let child_cls = to_wide_null("TailRemoteStudioShellV2VideoClass");
+    let aux_cls = to_wide_null("TailRemoteStudioShellV2AuxClass");
 
     unsafe {
-        let wc_parent = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(shell_wndproc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: ptr::null_mut(),
-            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-            hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(),
-            lpszClassName: parent_cls.as_ptr(),
-            hIconSm: ptr::null_mut(),
-        };
-        if RegisterClassExW(&wc_parent) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return Err(format!("RegisterClassExW(parent) failed: {}", GetLastError()));
-        }
-
-        let wc_child = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(video_child_wndproc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: ptr::null_mut(),
-            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-            hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(),
-            lpszClassName: child_cls.as_ptr(),
-            hIconSm: ptr::null_mut(),
-        };
-        if RegisterClassExW(&wc_child) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return Err(format!("RegisterClassExW(child) failed: {}", GetLastError()));
+        for (cls, proc_fn) in [
+            (&parent_cls, shell_wndproc as WNDPROC),
+            (&child_cls, video_child_wndproc as WNDPROC),
+            (&aux_cls, aux_wndproc as WNDPROC),
+        ] {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(proc_fn),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: ptr::null_mut(),
+                hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+                hbrBackground: ptr::null_mut(),
+                lpszMenuName: ptr::null(),
+                lpszClassName: cls.as_ptr(),
+                hIconSm: ptr::null_mut(),
+            };
+            if RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(format!("RegisterClassExW failed: {}", GetLastError()));
+            }
         }
     }
 
     let mut app_state = StudioAppState::new();
-    app_state.audio_settings.use_null_audio_ci = config.use_null_audio_ci || config.ci_smoke;
+    app_state.settings.use_null_audio_ci = config.use_null_audio_ci || config.ci_smoke;
 
     let mut state = Box::new(ShellWindowState {
         config: config.clone(),
+        hinst,
         hwnd: ptr::null_mut(),
         video_child_hwnd: ptr::null_mut(),
+        invite_hwnd: ptr::null_mut(),
+        settings_hwnd: ptr::null_mut(),
+        floating_mixer_hwnd: ptr::null_mut(),
+        aux_class_name: aux_cls,
         viewport_w: config.width,
         viewport_h: config.height,
         dpi_scale: 1.0,
@@ -795,7 +1115,10 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         saved_placement: WINDOWPLACEMENT::default(),
         saved_style: 0,
         app: app_state,
-        hits: Vec::new(),
+        main_hits: Vec::new(),
+        invite_hits: Vec::new(),
+        settings_hits: Vec::new(),
+        floating_mixer_hits: Vec::new(),
         dragging_slider: None,
         viewer,
         producer: None,
@@ -808,12 +1131,10 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         redraw_count: 0,
     });
 
-    let title_w = to_wide_null("TailRemote Studio — Native Windows Shell (Demo)");
+    let title_w = to_wide_null("TailRemote Studio");
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: config.width, bottom: config.height };
-    unsafe {
-        AdjustWindowRectEx(&mut rc, style, 0, 0);
-    }
+    unsafe { AdjustWindowRectEx(&mut rc, style, 0, 0); }
 
     let state_raw = (&mut *state) as *mut ShellWindowState as *mut c_void;
     let hwnd = unsafe {
@@ -842,7 +1163,10 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         state.dpi_scale = (dpi as f32 / 96.0).clamp(1.0, 3.0);
     }
 
-    // Create the real central native child HWND that hosts tailremote_native_viewer.dll via external_hwnd.
+    // Ensure exact requested client dimensions even on small virtual runner displays.
+    resize_client_to(hwnd, config.width, config.height);
+
+    // Real central child HWND hosting tailremote_native_viewer.dll via external_hwnd.
     let child_hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -870,12 +1194,9 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         UpdateWindow(hwnd);
     }
 
-    let mut home_captured = false;
-    let mut session_captured = false;
     let mut smoke_stage = 0u32;
     let smoke_start = Instant::now();
     let mut last_tick = Instant::now();
-
     let mut pass1_frames_rendered = 0u64;
     let mut pass1_audio_rendered = 0u64;
     let mut pass2_frames_rendered = 0u64;
@@ -886,7 +1207,6 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         if !pump_win32_messages() {
             break;
         }
-
         let pump_flags = state.viewer.pump();
 
         if last_tick.elapsed() >= Duration::from_millis(80) {
@@ -898,70 +1218,105 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
             let elapsed_ms = smoke_start.elapsed().as_millis() as u64;
             let half_ms = ((config.duration_sec * 500.0) as u64).max(500);
 
-            if smoke_stage == 0 && elapsed_ms >= 150 {
-                // Capture Home screen screenshot before starting session.
-                if let Some(ref path) = config.capture_home_bmp {
-                    if !home_captured {
-                        let _ = capture_window_bmp(hwnd, path);
-                        home_captured = true;
-                    }
+            if smoke_stage == 0 && elapsed_ms >= 120 {
+                // 1. Capture Home screen
+                unsafe { UpdateWindow(hwnd); }
+                if let Some(ref p) = config.capture_home_bmp {
+                    let _ = capture_window_bmp(hwnd, p);
                 }
-                // Start synthetic demo via external_hwnd in Session screen!
-                state.apply_ui_action(UiAction::StartDemoPlayback);
+                // 2. Open Preflight screen
+                state.apply_ui_action(UiAction::OpenPreflight);
+                let _ = pump_win32_messages();
+                unsafe { UpdateWindow(hwnd); }
+                if let Some(ref p) = config.capture_preflight_bmp {
+                    let _ = capture_window_bmp(hwnd, p);
+                }
+                // 3. Start Local Demo (Session with sidebar COLLAPSED by default, real child HWND)
+                state.apply_ui_action(UiAction::StartLocalDemo);
                 if !state.viewer.is_started() {
-                    smoke_error = Some(format!(
-                        "CI smoke failed to start embedded viewer: {}",
-                        state.app.telemetry.last_error
-                    ));
+                    smoke_error = Some(format!("CI smoke failed to start embedded viewer: {}", state.app.telemetry.last_error));
                     state.close_requested = true;
                 } else {
                     smoke_stage = 1;
                 }
-            } else if smoke_stage == 1 && elapsed_ms >= 150 + half_ms {
-                // Capture live Session screen screenshot (with child HWND + meters + mixer + right panel)
+            } else if smoke_stage == 1 && elapsed_ms >= 120 + half_ms {
+                // 4. Capture Session (sidebar collapsed)
                 state.refresh_telemetry_and_meters();
+                let _ = pump_win32_messages();
                 unsafe { UpdateWindow(hwnd); }
-                if let Some(ref path) = config.capture_session_bmp {
-                    if !session_captured {
-                        let _ = capture_window_bmp(hwnd, path);
-                        session_captured = true;
-                    }
+                if let Some(ref p) = config.capture_session_collapsed_bmp {
+                    let _ = capture_window_bmp(hwnd, p);
                 }
                 let m1 = state.viewer.metrics();
                 pass1_frames_rendered = m1.video_frames_rendered;
                 pass1_audio_rendered = m1.audio_frames_rendered;
 
-                // Exercise real resize, compact mode, right panel toggle, fullscreen toggle, minimize/restore
-                state.apply_ui_action(UiAction::ToggleCompactMode);
-                state.apply_ui_action(UiAction::ToggleCompactMode);
-                state.apply_ui_action(UiAction::ToggleRightPanel);
-                state.apply_ui_action(UiAction::ToggleRightPanel);
-                state.apply_ui_action(UiAction::ToggleFullscreen);
+                // 5. Open Audio Mixer sidebar -> capture Mixer expanded
+                state.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
                 let _ = pump_win32_messages();
                 let _ = state.viewer.pump();
-                state.apply_ui_action(UiAction::ToggleFullscreen);
+                unsafe { UpdateWindow(hwnd); }
+                if let Some(ref p) = config.capture_mixer_expanded_bmp {
+                    let _ = capture_window_bmp(hwnd, p);
+                }
+
+                // 6. Test Floating/Pinned Mixer window (owned HWND, zero overlap with child HWND)
+                state.apply_ui_action(UiAction::ToggleFloatingMixer);
+                let _ = pump_win32_messages();
+                state.apply_ui_action(UiAction::ToggleFloatingMixerPin);
+                let _ = pump_win32_messages();
+                state.apply_ui_action(UiAction::CloseFloatingMixer);
                 let _ = pump_win32_messages();
 
-                unsafe { ShowWindow(hwnd, SW_MINIMIZE); }
+                // 7. Open separate Invite modal window -> capture Invite screenshot -> close
+                state.apply_ui_action(UiAction::OpenInviteWindow);
                 let _ = pump_win32_messages();
-                unsafe { ShowWindow(hwnd, SW_RESTORE); }
+                if !state.invite_hwnd.is_null() {
+                    unsafe { UpdateWindow(state.invite_hwnd); }
+                    if let Some(ref p) = config.capture_invite_bmp {
+                        let _ = capture_window_bmp(state.invite_hwnd, p);
+                    }
+                }
+                state.apply_ui_action(UiAction::CloseInviteWindow);
                 let _ = pump_win32_messages();
 
-                // Exercise Audio Settings change (44.1 kHz / 16-bit) + Stop -> Reconfigure -> Restart!
-                state.apply_ui_action(UiAction::ToggleSettings);
+                // 8. Open separate Settings window -> capture Settings -> reconfigure 44.1k/16b/80ms + restart
+                state.apply_ui_action(UiAction::OpenSettingsWindow(SettingsTab::Audio));
+                let _ = pump_win32_messages();
+                if !state.settings_hwnd.is_null() {
+                    unsafe { UpdateWindow(state.settings_hwnd); }
+                    if let Some(ref p) = config.capture_settings_bmp {
+                        let _ = capture_window_bmp(state.settings_hwnd, p);
+                    }
+                }
                 state.apply_ui_action(UiAction::SetSampleRate(44100));
                 state.apply_ui_action(UiAction::SetBitDepth(16));
-                state.apply_ui_action(UiAction::ApplyAudioSettingsAndRestart);
+                state.apply_ui_action(UiAction::SetBufferMs(80));
+                state.apply_ui_action(UiAction::ApplySettings);
+                state.apply_ui_action(UiAction::CloseSettingsWindow);
+                let _ = pump_win32_messages();
+
                 if !state.viewer.is_started() {
-                    smoke_error = Some(format!(
-                        "CI smoke failed on restart: {}",
-                        state.app.telemetry.last_error
-                    ));
+                    smoke_error = Some(format!("CI smoke failed on Settings restart: {}", state.app.telemetry.last_error));
                     state.close_requested = true;
                 } else {
+                    // 9. Exercise resize matrix (1200x700 -> 1024x768 -> 1280x800), fullscreen, minimize/restore
+                    for &(rw, rh) in &[(1200, 700), (1024, 768), (config.width, config.height)] {
+                        resize_client_to(hwnd, rw, rh);
+                        let _ = pump_win32_messages();
+                        let _ = state.viewer.pump();
+                    }
+                    state.apply_ui_action(UiAction::ToggleFullscreen);
+                    let _ = pump_win32_messages();
+                    state.apply_ui_action(UiAction::ToggleFullscreen);
+                    let _ = pump_win32_messages();
+                    unsafe { ShowWindow(hwnd, SW_MINIMIZE); }
+                    let _ = pump_win32_messages();
+                    unsafe { ShowWindow(hwnd, SW_RESTORE); }
+                    let _ = pump_win32_messages();
                     smoke_stage = 2;
                 }
-            } else if smoke_stage == 2 && elapsed_ms >= 150 + half_ms * 2 {
+            } else if smoke_stage == 2 && elapsed_ms >= 120 + half_ms * 2 {
                 state.refresh_telemetry_and_meters();
                 let m2 = state.viewer.metrics();
                 pass2_frames_rendered = m2.video_frames_rendered;
@@ -975,7 +1330,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         }
     }
 
-    // Measure clean shutdown / teardown latency
+    // Measure clean shutdown / teardown duration
     let close_t0 = Instant::now();
     state.stop_demo();
     let final_metrics = state.last_metrics;
@@ -985,20 +1340,24 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
     let dpi_final = state.dpi_scale;
 
     unsafe {
-        if !state.video_child_hwnd.is_null() {
-            DestroyWindow(state.video_child_hwnd);
-            state.video_child_hwnd = ptr::null_mut();
-        }
-        if !state.hwnd.is_null() {
-            DestroyWindow(state.hwnd);
-            state.hwnd = ptr::null_mut();
+        for h_ref in [
+            &mut state.invite_hwnd,
+            &mut state.settings_hwnd,
+            &mut state.floating_mixer_hwnd,
+            &mut state.video_child_hwnd,
+            &mut state.hwnd,
+        ] {
+            if !(*h_ref).is_null() {
+                DestroyWindow(*h_ref);
+                *h_ref = ptr::null_mut();
+            }
         }
     }
     let close_ms = close_t0.elapsed().as_secs_f64() * 1000.0;
 
     let report_json = format!(
         "{{\n  \"mode\": \"{}\",\n  \"external_hwnd_embedded\": true,\n  \"viewport_width\": {},\n  \"viewport_height\": {},\n  \"dpi_scale\": {:.2},\n  \"ui_redraw_count\": {},\n  \"cpu_percent\": {:.2},\n  \"working_set_mb\": {:.2},\n  \"private_bytes_mb\": {:.2},\n  \"close_duration_ms\": {:.2},\n  \"gpu_adapter\": \"{}\",\n  \"active_decode_path\": \"{}\",\n  \"physical_hw_verified\": {},\n  \"decode_p50_us\": {:.2},\n  \"decode_p95_us\": {:.2},\n  \"render_p50_us\": {:.2},\n  \"render_p95_us\": {:.2},\n  \"achieved_video_fps\": {:.2},\n  \"pass1_video_frames_rendered\": {},\n  \"pass1_audio_frames_rendered\": {},\n  \"pass2_video_frames_rendered\": {},\n  \"pass2_audio_frames_rendered\": {},\n  \"steady_state_audio_underruns\": {},\n  \"total_audio_underruns\": {}\n}}\n",
-        if config.ci_smoke { "ci_smoke_external_hwnd" } else { "interactive" },
+        if config.ci_smoke { "ci_smoke_external_hwnd_v2" } else { "interactive" },
         config.width,
         config.height,
         dpi_final,

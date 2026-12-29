@@ -1,4 +1,4 @@
-// TailRemote Native Studio Shell — Entry Point
+// TailRemote Native Studio Shell v2 — Entry Point
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
 mod app;
@@ -11,20 +11,24 @@ use std::env;
 use std::process;
 
 fn print_help() {
-    println!("TailRemote Native Studio Shell (Windows x64, AGPL-3.0)");
-    println!("Embeds tailremote_native_viewer.dll into a real central child HWND (external_hwnd).");
+    println!("TailRemote Native Studio Shell v2 (Windows x64, AGPL-3.0)");
+    println!("Embeds tailremote_native_viewer.dll into a central child HWND (external_hwnd).");
     println!("No Electron, no WebView, no network sockets, no mic/camera/screen capture.\n");
     println!("Usage: tailremote-studio-shell.exe [options]");
-    println!("  --width <W>                  Initial window client width (default: 1280)");
-    println!("  --height <H>                 Initial window client height (default: 800)");
-    println!("  --ci-smoke                   Automated external-HWND smoke (WARP + null audio, non-physical)");
-    println!("  --duration-sec <N>           Duration for --ci-smoke (default: 2.0)");
-    println!("  --force-warp                 Force D3D11 WARP software adapter");
-    println!("  --null-audio                 Use null paced CI audio sink instead of WASAPI");
-    println!("  --json-report <path>         Write telemetry + CPU/RAM JSON report");
-    println!("  --capture-home <path.bmp>    Capture Home screen screenshot in --ci-smoke");
-    println!("  --capture-session <path.bmp> Capture live Session screen screenshot in --ci-smoke");
-    println!("  -h, --help                   Show this help");
+    println!("  --width <W>                         Initial client width (default: 1280)");
+    println!("  --height <H>                        Initial client height (default: 800)");
+    println!("  --ci-smoke                          Automated v2 flow + external-HWND smoke (WARP + null)");
+    println!("  --duration-sec <N>                  Duration for --ci-smoke (default: 2.0)");
+    println!("  --force-warp                        Force D3D11 WARP software adapter");
+    println!("  --null-audio                        Use null paced CI audio sink instead of WASAPI");
+    println!("  --json-report <path>                Write telemetry + CPU/RAM JSON report");
+    println!("  --capture-home <path.bmp>           Capture Home screen screenshot");
+    println!("  --capture-preflight <path.bmp>      Capture Preflight screen screenshot");
+    println!("  --capture-invite <path.bmp>         Capture Invite window screenshot");
+    println!("  --capture-session-collapsed <p.bmp> Capture Session (sidebar collapsed) screenshot");
+    println!("  --capture-mixer-expanded <path.bmp> Capture Session (mixer sidebar open) screenshot");
+    println!("  --capture-settings <path.bmp>       Capture Settings window screenshot");
+    println!("  -h, --help                          Show this help");
 }
 
 fn main() {
@@ -55,7 +59,7 @@ fn main() {
             "--height" if i + 1 < args.len() => {
                 i += 1;
                 if let Ok(v) = args[i].parse::<i32>() {
-                    cfg.height = v.clamp(500, 2160);
+                    cfg.height = v.clamp(520, 2160);
                 }
             }
             "--duration-sec" if i + 1 < args.len() => {
@@ -72,9 +76,25 @@ fn main() {
                 i += 1;
                 cfg.capture_home_bmp = Some(args[i].clone());
             }
-            "--capture-session" if i + 1 < args.len() => {
+            "--capture-preflight" if i + 1 < args.len() => {
                 i += 1;
-                cfg.capture_session_bmp = Some(args[i].clone());
+                cfg.capture_preflight_bmp = Some(args[i].clone());
+            }
+            "--capture-invite" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_invite_bmp = Some(args[i].clone());
+            }
+            "--capture-session-collapsed" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_session_collapsed_bmp = Some(args[i].clone());
+            }
+            "--capture-mixer-expanded" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_mixer_expanded_bmp = Some(args[i].clone());
+            }
+            "--capture-settings" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_settings_bmp = Some(args[i].clone());
             }
             other => {
                 eprintln!("Unknown argument: {other}");

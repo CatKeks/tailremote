@@ -30,11 +30,17 @@ pub const CS_HREDRAW: u32 = 0x0002;
 pub const CS_VREDRAW: u32 = 0x0001;
 
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+
+pub const HWND_TOPMOST: isize = -1;
+pub const HWND_NOTOPMOST: isize = -2;
 
 pub const CW_USEDEFAULT: i32 = -0x8000_0000;
 pub const SW_HIDE: i32 = 0;
@@ -55,6 +61,7 @@ pub const WM_QUIT: u32 = 0x0012;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -63,13 +70,20 @@ pub const WM_DPICHANGED: u32 = 0x02E0;
 
 pub const SIZE_MINIMIZED: usize = 1;
 
+pub const VK_BACK: usize = 0x08;
+pub const VK_TAB: usize = 0x09;
 pub const VK_RETURN: usize = 0x0D;
+pub const VK_SHIFT: i32 = 0x10;
 pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12;
 pub const VK_ESCAPE: usize = 0x1B;
 pub const VK_SPACE: usize = 0x20;
 pub const VK_F11: usize = 0x7A;
 pub const VK_OEM_COMMA: usize = 0xBC;
+
+pub const SWP_NOSIZE: u32 = 0x0001;
+pub const CF_UNICODETEXT: u32 = 13;
+pub const GMEM_MOVEABLE: u32 = 0x0002;
 
 pub const PM_REMOVE: u32 = 0x0001;
 pub const IDC_ARROW: *const u16 = 32512usize as *const u16;
@@ -320,6 +334,15 @@ extern "system" {
     pub fn AdjustWindowRectEx(lpRect: *mut RECT, dwStyle: u32, bMenu: BOOL, dwExStyle: u32) -> BOOL;
     pub fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    pub fn ClientToScreen(hWnd: HWND, lpPoint: *mut POINT) -> BOOL;
+    pub fn SetFocus(hWnd: HWND) -> HWND;
+    pub fn OpenClipboard(hWndNewOwner: HWND) -> BOOL;
+    pub fn EmptyClipboard() -> BOOL;
+    pub fn SetClipboardData(uFormat: u32, hMem: HANDLE) -> HANDLE;
+    pub fn CloseClipboard() -> BOOL;
+    pub fn GlobalAlloc(uFlags: u32, dwBytes: usize) -> HANDLE;
+    pub fn GlobalLock(hMem: HANDLE) -> *mut c_void;
+    pub fn GlobalUnlock(hMem: HANDLE) -> BOOL;
     pub fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     pub fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
     pub fn GetWindowLongW(hWnd: HWND, nIndex: i32) -> i32;

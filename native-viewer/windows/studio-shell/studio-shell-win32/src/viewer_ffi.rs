@@ -458,6 +458,7 @@ impl EmbeddedViewer {
         fps: u32,
         sample_rate: u32,
         bit_depth: u16,
+        buffer_ms: u32,
         force_sw_decode: bool,
         force_warp: bool,
         use_null_audio_ci: bool,
@@ -482,14 +483,16 @@ impl EmbeddedViewer {
             return Err(format!("configure_video failed ({}): {}", status_name(st_v), self.last_error()));
         }
 
+        let ring_cap_ms = (buffer_ms * 3).clamp(80, 360);
+        let prebuf_ms = (buffer_ms / 2).clamp(10, ring_cap_ms / 3);
         let acfg = TrvAudioConfig {
             struct_size: size_of::<TrvAudioConfig>() as u32,
             sample_rate,
             channels: 2,
             reserved0: 0,
             sample_format: if bit_depth == 16 { TRV_AUDIO_FMT_PCM_S16LE } else { TRV_AUDIO_FMT_PCM_S24LE },
-            ring_buffer_capacity_ms: 120,
-            prebuffer_ms: 20,
+            ring_buffer_capacity_ms: ring_cap_ms,
+            prebuffer_ms: prebuf_ms,
             packet_queue_capacity: 32,
             overflow_policy: TRV_OVERFLOW_DROP_OLDEST,
             backend_mode: if use_null_audio_ci {
