@@ -150,6 +150,8 @@ Report results by exact source commit and platform. CI passing never substitutes
 
 ## Optional long-packet PCM (development build, not a release)
 
+**Verified CI artifact:** [Download unsigned Windows x64 development artifact](https://github.com/CatKeks/tailremote/actions/runs/52567441954/artifacts/18165231403) from [all four green CI jobs](https://github.com/CatKeks/tailremote/actions/runs/52567441954), exact source `5734e5788ea8810f9a7c27299cb56b84b6975187`. Outer archive 1,313,586 bytes, SHA-256 `155ea1136b3efb3fe65c7e70aca29f5b578d4eef97ea2b7568f8b21e16859eed`, expires 2027-01-12 16:52:23 UTC. The **inner portable ZIP is `TailRemote-2.0.0-windows-x64.zip`** (not the setup EXE). The version string is this experimental fork; do not install an upstream auto-update over it. Verify `SOURCE-COMMIT.txt` and `SHA256SUMS.txt` in the bundle if desired. All native and browser tests passed (110 JavaScript; exact C↔JS at all 4 v3 profiles; real source+minified worklet; 24 MSVC; 39 HTTP; local gate UI Automation; actual Windows host + bundled Chrome offer/DCEP, denied malformed profiles, explicit activation and hard mute; 8 transport CTests, 5 duplex sessions, 9 full-rate WAN and 16 concurrent media scenarios). CI's Windows machine had no available physical WASAPI output; real device playback remains to verify.
+
 This is an opt-in comparison build for the Windows x64 host and existing
 browser viewer. **Standard Opus stays the default.** The original TRP2 (120
 frames) quality choices remain available. No change to reverse microphone
@@ -222,3 +224,17 @@ See the [mixed benchmark evidence](https://github.com/CatKeks/tailremote/blob/st
 These are controlled synthetic comparisons, **not** tests on the user's actual
 WAN, Windows speaker, Intel Mac, or Cubase. This branch is an experimental
 development artifact only after all CI checks pass.
+
+### Repeated mixed-media verification on exact packaged commit
+
+The final packaged source's own paired actual native/Chromium run repeated
+the trend. 44.1/16 at no-loss delay spikes: 337,080→352,560/352,800 stereo
+frames (95.54%→99.93%), flight rejections 131→0, video decoded 210→210,
+reliable control p95 213→218 ms (171/171 probes both). With additionally
+0.5% encrypted-record loss: 292,080→345,840 (82.79%→98.03%); flight 332→20,
+cwnd 159→0, control p95 207→219 ms. 48/24 no-loss spikes:
+358,200→380,960/384,000 (93.28%→99.21%); injected loss + spikes:
+279,720→312,800 (72.84%→81.46%). Both severely overload the deliberate
+2.6 Mbps bottleneck; 44.1/16 control p95 319→567 ms in that condition.
+All probes delivered and samples that arrived were exact, but no claim
+that missing media or delayed control under capacity saturation is fixed.
