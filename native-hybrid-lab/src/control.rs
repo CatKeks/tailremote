@@ -79,7 +79,7 @@ pub async fn probes(streams:Streams,origin:Instant,s:Session,rx:SharedRx,fb:Shar
   let _=ss.finish();(invalid,error)
  };
  let read=async{
-  let mut received=0;let mut invalid=0;let mut rtt=Vec::new();let mut error=None;
+  let mut received=0;let mut invalid=0;let mut rtt=Vec::new();let mut error=None;let mut last=[adapter::ACTUAL_PCM,adapter::REASON_POLICY,4];
   for i in 0..count{
    let mut b=[0;PROBE];if !matches!(timeout_at(end,cr.read_exact(&mut b)).await,Ok(Ok(()))){error=Some("control reply deadline/error".into());break}
    let mut mode=[0u8;12];if !matches!(timeout_at(end,cr.read_exact(&mut mode)).await,Ok(Ok(()))){error=Some("control status deadline/error".into());break}
