@@ -1,5 +1,5 @@
 #include "sctp_internal.h"
-#include "../../shared/pcm_audio_wire.h"
+#include "../../shared/pcm_long_packet.h"
 
 #include <string.h>
 
@@ -207,7 +207,8 @@ void sctp_maybe_forward_studio(tailrtc_sctp_t *sctp, uint64_t now_ms)
 static int sctp_studio_tx_allowed(const tailrtc_sctp_t *sctp)
 {
     tr_pcm_format format = {sctp->cfg.studio_pcm_tx_rate, sctp->cfg.studio_pcm_tx_bits};
-    return sctp->cfg.studio_pcm_tx_enabled && sctp->peer_pr_sctp && tr_pcm_format_valid(format);
+    return sctp->cfg.studio_pcm_tx_enabled && sctp->peer_pr_sctp && tr_pcm_tx_profile_valid(format,sctp->cfg.studio_pcm_tx_version,sctp->cfg.studio_pcm_tx_frames) &&
+        (sctp->cfg.studio_pcm_tx_version!=TR_PCM_LONG_VERSION || !sctp->cfg.on_studio_pcm_message);
 }
 
 /* This test-stage primitive is called only on the I/O thread. It does not
@@ -223,8 +224,8 @@ int tailrtc_sctp_try_send_studio_pcm_reason(tailrtc_sctp_t *sctp, const uint8_t 
         sctp->studio_pcm_stream_id == UINT16_MAX) return -1;
     tr_pcm_format expected = {sctp->cfg.studio_pcm_tx_rate, sctp->cfg.studio_pcm_tx_bits};
     tr_pcm_position pos;
-    int32_t samples[TR_PCM_SAMPLES];
-    if (!tr_pcm_decode(data, len, expected, &pos, samples, TR_PCM_SAMPLES)) return -1;
+    int32_t samples[TR_PCM_TX_MAX_SAMPLES];
+    if (!tr_pcm_tx_decode(data,len,expected,sctp->cfg.studio_pcm_tx_version,sctp->cfg.studio_pcm_tx_frames,&pos,samples,TR_PCM_TX_MAX_SAMPLES))return -1;
     sctp_drain_user_queue(sctp, now_ms);
     sctp_flush_tx(sctp, now_ms);
     uint32_t limit = sctp->cwnd < sctp->peer_a_rwnd ? sctp->cwnd : sctp->peer_a_rwnd;
@@ -405,14 +406,17 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
             if (12u + (size_t)label_len <= len) {
                 const size_t studio_label_len = sizeof(SCTP_STUDIO_PCM_LABEL) - 1u;
                 const int studio_family = label_len >= studio_label_len &&
-                    memcmp(data + 12u, SCTP_STUDIO_PCM_LABEL, studio_label_len) == 0;
+                    (memcmp(data + 12u, SCTP_STUDIO_PCM_LABEL, studio_label_len) == 0 ||
+                     memcmp(data + 12u, SCTP_STUDIO_PCM_LONG_LABEL, studio_label_len) == 0);
                 if (studio_family) {
                     /* Reserve this namespace even for disabled, malformed or
                      * additional attempts. Never reclassify an existing legacy channel. */
                     if (sctp->opened_streams & stream_bit) return;
                     sctp->studio_reserved_streams |= stream_bit;
                     sctp->bulk_streams |= stream_bit;
-                    if ((!sctp->cfg.on_studio_pcm_message &&
+                    const int long_label=memcmp(data+12u,SCTP_STUDIO_PCM_LONG_LABEL,studio_label_len)==0;
+                    const int long_tx=sctp->cfg.studio_pcm_tx_version==TR_PCM_LONG_VERSION;
+                    if (long_label!=long_tx || (long_label && (!sctp_studio_tx_allowed(sctp)||sctp->cfg.on_studio_pcm_message)) || (!sctp->cfg.on_studio_pcm_message &&
                          !sctp_studio_tx_allowed(sctp)) ||
                         label_len != studio_label_len || proto_len != 0u ||
                         len != 12u + studio_label_len ||
@@ -472,6 +476,7 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
     }
 
     const int pcm_magic = len >= 4u && memcmp(data, "TRP2", 4u) == 0;
+    const int pcm_long_magic = len>=4u && memcmp(data,"TRP3",4u)==0;
     if (sctp_is_studio_reserved(sctp, stream_id)) {
         /* Only unfragmented, unordered binary PCM on the single accepted
          * stream enters the separate sink. Invalid traffic is never handed
@@ -486,7 +491,7 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
     }
     /* Unordered data can arrive before its DCEP OPEN. Never allow a Studio
      * packet on the legacy path even if the stream is not yet classified. */
-    if (pcm_magic) return;
+    if (pcm_magic || pcm_long_magic) return;
 
     if (ppid == SCTP_PPID_STRING || ppid == SCTP_PPID_BINARY) {
         if (sctp->cfg.on_dc_message) {

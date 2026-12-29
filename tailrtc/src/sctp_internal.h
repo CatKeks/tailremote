@@ -38,6 +38,7 @@
 #define DCEP_TYPE_OPEN 0x03u
 #define DCEP_CHANNEL_PR_REXMIT_UNORDERED 0x81u
 #define SCTP_STUDIO_PCM_LABEL "studio-pcm-v2"
+#define SCTP_STUDIO_PCM_LONG_LABEL "studio-pcm-v3"
 
 #define SCTP_COOKIE_MAGIC                0x54524331u /* "TRC1" */
 #define SCTP_COOKIE_MAGIC_PR             0x54524332u /* "TRC2": peer advertised Forward-TSN */

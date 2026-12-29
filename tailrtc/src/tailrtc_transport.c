@@ -263,7 +263,7 @@ static void drain_studio_pcm(tailrtc_t *rtc)
 {
     tr_pcm_spsc *q = rtc->studio_pcm_tx_queue;
     if (!q) return;
-    uint8_t packet[TR_PCM_MAX_PACKET];
+    uint8_t packet[TR_PCM_TX_MAX_PACKET];
     for (unsigned i = 0; i < 4u; ++i) {
         int n = tr_pcm_spsc_pop(q, tailrtc_now_us(), rtc->studio_pcm_tx_max_age_us,
                                  packet, sizeof(packet), NULL);

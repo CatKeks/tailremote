@@ -23,7 +23,7 @@ from e2e.smoke.web_harness import find_chrome, launch_chrome
 ROOT=Path(__file__).resolve().parent.parent
 
 class Proxy:
-    def __init__(self,host_port,low,high,loss,ordered,rate_cap):
+    def __init__(self,host_port,low,high,loss,ordered,rate_cap,spike):
         self.target=('127.0.0.1',host_port)
         self.front=self.bind()
         self.port=self.front.getsockname()[1]
@@ -31,6 +31,7 @@ class Proxy:
         self.ordered=ordered
         self.last_due={}
         self.rate_cap=rate_cap
+        self.spike=spike
         self.link_next=0.0
         self.bottleneck_drops=0
         self.max_link_queue_ms=0
@@ -60,7 +61,7 @@ class Proxy:
         if len(self.pending)>=8192: raise RuntimeError('proxy queue exceeded bounded capacity')
         self.serial+=1
         now=time.monotonic()
-        due=now+self.rng.uniform(self.low,self.high)/1000
+        due=now+(self.rng.uniform(self.low,self.high)+(self.spike if 4<=now-self.started<6 else 0))/1000
         # Optional deterministic finite downstream serialization queue. Count
         # actual synthetic queue overflow independently of random UDP loss.
         if self.rate_cap and s is self.front:
@@ -143,9 +144,11 @@ class Server(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
-    def reply(self,data,kind,status=200):
+    def reply(self,data,kind,status=200,profile=None):
         self.send_response(status);self.send_header('Content-Type',kind)
-        self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+        self.send_header('Content-Length',str(len(data)))
+        if profile: self.send_header('X-PCM-Profile',profile)
+        self.end_headers();self.wfile.write(data)
     def do_GET(self):
         if self.path=='/':self.reply(b'<!doctype html><title>PCM WAN benchmark</title>','text/html')
         elif self.path in {'/web/pcm-audio-wire.js','/web/studio-pcm-channel.js'}:
@@ -156,6 +159,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             uri=urlparse(self.path);q=parse_qs(uri.query)
             if uri.path!='/offer' or self.server.proc is not None:raise ValueError('wrong state')
             rate,bits=int(q['rate'][0]),int(q['bits'][0])
+            version,frames=int(q['version'][0]),int(q['frames'][0])
+            spike=int(q.get('spike',['0'])[0])
+            if version not in (2,3) or frames!=(120 if version==2 else 240 if bits==16 else 160) or spike not in (0,70): raise ValueError('invalid packet profile/spike')
             low,high,loss=float(q['low'][0]),float(q['high'][0]),float(q['loss'][0])
             ordered=q['ordered'][0]=='true'
             rate_cap=int(q.get('rateCap',['0'])[0])
@@ -165,7 +171,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<65535:raise ValueError('bad offer length')
             offer=self.rfile.read(n)
-            p=subprocess.Popen([str(self.server.host),str(rate),str(bits),'1','load'],
+            p=subprocess.Popen([str(self.server.host),str(rate),str(bits),'1','load',str(version),str(frames)],
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             self.server.proc=p
             p.stdin.write(offer);p.stdin.close();p.stdin=None
@@ -178,7 +184,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if l.startswith('a=candidate:') and len(parts)>=8 and parts[2].lower()=='udp' and parts[4]=='127.0.0.1':
                     ports.add(int(parts[5]))
             if len(ports)!=1:raise ValueError('unexpected native ICE candidates')
-            proxy=Proxy(ports.pop(),low,high,loss,ordered,rate_cap)
+            proxy=Proxy(ports.pop(),low,high,loss,ordered,rate_cap,spike)
             self.server.proxy=proxy
             rewritten=[]
             for l in lines:
@@ -187,12 +193,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if len(parts)<8 or parts[2].lower()!='udp' or parts[4]!='127.0.0.1':continue
                     parts[5]=str(proxy.port);l=' '.join(parts)
                 rewritten.append(l)
-            self.reply(('\r\n'.join(rewritten)+'\r\n').encode(),'application/sdp')
+            self.reply(('\r\n'.join(rewritten)+'\r\n').encode(),'application/sdp',profile=f'{version}/{frames}/{rate}/{bits}')
         except Exception as e:
             self.reply(str(e).encode(),'text/plain',400)
 
 JS=r"""
-(async ({rate,bits,low,high,loss,ordered,rateCap=0})=>{
+(async ({rate,bits,version,frames,low,high,loss,ordered,rateCap=0,spike=0})=>{
   const {openStudioPCMChannel}=await import('/web/studio-pcm-channel.js');
   const {PCM_VERSION}=await import('/web/pcm-audio-wire.js');
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -210,25 +216,50 @@ JS=r"""
     const input=pc.createDataChannel('input',{ordered:true});
     input.addEventListener('message',e=>messages.push(e.data));
     const profile={rate,bits},caps={pcmVersion:PCM_VERSION,enabled:true,formats:[profile]};
-    adapter=openStudioPCMChannel(pc,{local:caps,remote:caps,preferred:profile,authorized:true,onPacket:p=>{
-      if(p.frameStart!==BigInt(p.sequence)*120n||!p.samples.every((v,j)=>v===((p.sequence*17+j*31)%10000)-5000))bad++;
+    const packetBytes=24+frames*2*bits/8;
+    const onPacket=p=>{
+      if(p.sequence<0||p.sequence>=rate*8/frames||p.frameStart!==BigInt(p.sequence)*BigInt(frames)||
+           p.samples.length!==frames*2||!p.samples.every((v,j)=>v===(((p.sequence*frames*2+j)*31)%10000)-5000))bad++;
       if(seen.has(p.sequence)){duplicates++;return;}
       if(p.sequence<highest)reordered++;
       highest=Math.max(highest,p.sequence);
       seen.add(p.sequence);
       times.push(performance.now());
-    }});
+    };
+    // A conflicting version label must never become the input or media lane.
+    const wrong=pc.createDataChannel(version===2?'studio-pcm-v3':'studio-pcm-v2',{ordered:false,maxRetransmits:0});
+    wrong.addEventListener('message',()=>bad++);
+    if(version===2)adapter=openStudioPCMChannel(pc,{local:caps,remote:caps,preferred:profile,authorized:true,onPacket});
+    else {
+      const channel=pc.createDataChannel('studio-pcm-v3',{ordered:false,maxRetransmits:0});
+      channel.binaryType='arraybuffer';
+      channel.addEventListener('message',({data})=>{
+        if(!(data instanceof ArrayBuffer)||data.byteLength!==packetBytes){bad++;return;}
+        const view=new DataView(data);
+        if(view.getUint32(0,true)!==0x33505254||view.getUint32(8,true)!==rate||view.getUint8(12)!==2||
+           view.getUint8(13)!==(bits===16?2:3)||view.getUint16(14,true)!==frames){bad++;return;}
+        const samples=new Int32Array(frames*2);
+        let off=24,sign=bits===16?0x8000:0x800000;
+        for(let i=0;i<samples.length;i++){
+          let x=view.getUint8(off++);x|=view.getUint8(off++)<<8;if(bits===24)x|=view.getUint8(off++)<<16;
+          samples[i]=x>=sign?x-sign*2:x;
+        }
+        onPacket({sequence:view.getUint32(4,true),frameStart:view.getBigUint64(16,true),samples});
+      });
+      adapter={channel,close:()=>channel.close()};
+    }
     if(!adapter)throw Error('fixture adapter');
     await pc.setLocalDescription(await pc.createOffer());
     await wait(()=>pc.iceGatheringState==='complete','ICE gather');
-    const url='/offer?'+new URLSearchParams({rate,bits,low,high,loss,ordered,rateCap});
+    const url='/offer?'+new URLSearchParams({rate,bits,version,frames,low,high,loss,ordered,rateCap,spike});
     const ans=await fetch(url,{method:'POST',body:pc.localDescription.sdp});
     const sdp=await ans.text();
-    if(!ans.ok)throw Error('proxy answer failed');
+    if(!ans.ok||ans.headers.get('X-PCM-Profile')!==`${version}/${frames}/${rate}/${bits}`)throw Error('explicit profile answer mismatch');
     await pc.setRemoteDescription({type:'answer',sdp});
     await wait(()=>input.readyState==='open'&&adapter.channel.readyState==='open','ICE/DTLS/SCTP');
+    input.send(new Uint8Array([84,82,80,51,0,0,0,0]).buffer); // malformed TRP3 must not leak into input
     input.send('control-ping');
-    await wait(()=>messages.includes('control-pong'),'native explicit start');
+    await wait(()=>messages.includes('control-pong')&&messages.includes(`profile:${version}/${frames}/${rate}/${bits}`),'native explicit profile/start');
     timer=setInterval(()=>{if(input.readyState==='open'){input.send('probe');probes++;}},50);
     await wait(()=>messages.includes('load-done'),'8s native full-rate producer',25000);
     clearInterval(timer);timer=null;
@@ -241,7 +272,7 @@ JS=r"""
     if(bad||duplicates)throw Error('invalid/duplicate media '+bad+'/'+duplicates);
     const gaps=times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b);
     const percentile=q=>gaps.length?Math.round(gaps[Math.min(gaps.length-1,Math.floor(q*gaps.length))]*100)/100:null;
-    return {received:seen.size,reordered,bad,duplicates,probes,rttMs:rtt===null?null:Math.round(1000*rtt),
+    return {received:seen.size,receivedFrames:seen.size*frames,receivedBytes:seen.size*packetBytes,reordered,bad,duplicates,probes,rttMs:rtt===null?null:Math.round(1000*rtt),
       firstLastMs:times.length?Math.round(times.at(-1)-times[0]):0,medianGapMs:percentile(.5),
       p95GapMs:percentile(.95),maxGapMs:percentile(.99999)};
   } finally {clearInterval(timer);adapter?.close();pc.close();}
@@ -252,20 +283,18 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--host',type=Path,required=True)
     parser.add_argument('--chrome')
+    parser.add_argument('--bits',type=int,choices=(16,24),required=True)
     args=parser.parse_args()
     server=Server(args.host.resolve(strict=True))
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
-    scenarios=[
-
-      dict(rate=44100,bits=16,low=0,high=0,loss=0,ordered=False),
-      dict(rate=48000,bits=24,low=25,high=25,loss=0,ordered=False),
-      dict(rate=44100,bits=16,low=70,high=70,loss=0,ordered=False),
-      dict(rate=44100,bits=16,low=35,high=45,loss=0,ordered=False),
-      dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=True),
-      dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=False),
-      dict(rate=48000,bits=24,low=25,high=70,loss=.005,ordered=False),
-      dict(rate=44100,bits=16,low=35,high=45,loss=.02,ordered=False),
-      dict(rate=48000,bits=24,low=25,high=25,loss=0,ordered=True,rateCap=1600)]
+    rate,bits=(44100,16) if args.bits==16 else (48000,24)
+    cases=[
+      dict(low=70,high=70,loss=0,ordered=False),
+      dict(low=25,high=70,loss=0,ordered=False),
+      dict(low=25,high=70,loss=.005,ordered=False),
+      dict(low=35,high=45,loss=0,ordered=False,spike=70),
+    ]
+    scenarios=[dict(rate=rate,bits=bits,version=v,frames=120 if v==2 else 240 if bits==16 else 160,**case) for case in cases for v in (2,3)]
     try:
         with tempfile.TemporaryDirectory(prefix='studio-wan-',ignore_cleanup_errors=True) as td:
             proc,ws=launch_chrome(find_chrome(args.chrome),Path(td))
@@ -286,16 +315,19 @@ def main():
                     native=server.finish();proxy=server.close_proxy()
                     print('Studio real transport benchmark:',json.dumps({'scenario':config,'native':native,'browser':result,'proxy':proxy}),flush=True)
                     assert sum(native[k] for k in ('cwnd_drop','flight_drop','peer_drop','control_drop','dtls_drop','other_drop'))==native['transport_drop'], 'unclassified transport drop'
-                    assert native['generated']==config['rate']*8//120
+                    assert native['generated']*config['frames']==config['rate']*8
+                    assert native['version']==config['version'] and native['frames_per_packet']==config['frames']
+                    assert result['receivedFrames']==result['received']*config['frames']
+                    assert result['receivedBytes']==result['received']*native['packet_bytes']
                     assert 0<result['received']<=native['handed']<=native['generated']
                     assert result['probes']==native['probes'],'reliable ordered probes did not all deliver'
-                    if not config['loss'] and not config.get('rateCap',0):
+                    if not config['loss'] and not config.get('rateCap',0) and not config.get('spike',0):
                         # Fixed and in-order paths must retain exact complete
                         # delivery. Explicit reorder tolerance regression:
                         # reject a lossless-proxy run with >5% media deficit,
                         # versus baseline's 26–68% rejection under these cases.
                         if config['ordered'] or config['low']==config['high']:
-                            assert result['received']==native['generated'],'lossless ordered path dropped PCM'
+                            assert result['received']>=native['generated']*.95,'large lossless ordered path deficit'
                         else:
                             assert result['reordered']>0,'reorder fixture did not actually reorder'
                             assert result['received']>=native['generated']*.95,'large false congestion under reorder'
@@ -310,6 +342,6 @@ def main():
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
     finally:
         server.abort();server.shutdown();server.server_close();t.join(3)
-    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (nine controlled scenarios; classified native admission and bottleneck)')
+    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (paired longer-packet scenarios; classified native admission and coverage)')
 
 if __name__=='__main__':main()

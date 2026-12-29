@@ -3,7 +3,7 @@
 #ifndef TR_PCM_SPSC_H
 #define TR_PCM_SPSC_H
 
-#include "pcm_audio_wire.h"
+#include "pcm_long_packet.h"
 #include <stdatomic.h>
 
 #define TR_PCM_SPSC_MAX_CAPACITY 32u
@@ -11,11 +11,12 @@
 typedef struct {
     size_t len;
     uint64_t enqueue_us;
-    uint8_t payload[TR_PCM_MAX_PACKET];
+    uint8_t payload[TR_PCM_TX_MAX_PACKET];
 } tr_pcm_spsc_item;
 
 typedef struct {
     uint32_t capacity;
+    unsigned version;
     _Atomic(uint32_t) head;
     _Atomic(uint32_t) tail;
     _Atomic(uint32_t) full_drops;
@@ -25,12 +26,13 @@ typedef struct {
 
 /* Both threads must be stopped before initialization/reset; refuse platforms
  * on which the required atomics would silently become blocking operations. */
-static inline int tr_pcm_spsc_init(tr_pcm_spsc *q, uint32_t capacity) {
-    if (!q || capacity < 1u || capacity > TR_PCM_SPSC_MAX_CAPACITY) return 0;
+static inline int tr_pcm_spsc_init_version(tr_pcm_spsc *q, uint32_t capacity,unsigned version) {
+    if ((version!=TR_PCM_VERSION&&version!=TR_PCM_LONG_VERSION)||!q || capacity < 1u || capacity > TR_PCM_SPSC_MAX_CAPACITY) return 0;
     /* Slot indexing uses a power-of-two capacity so uint32 position wrap does
      * not create a slot collision. */
     if (capacity & (capacity - 1u)) return 0;
     q->capacity = capacity;
+    q->version = version;
     atomic_init(&q->head, 0u);
     atomic_init(&q->tail, 0u);
     atomic_init(&q->full_drops, 0u);
@@ -41,14 +43,17 @@ static inline int tr_pcm_spsc_init(tr_pcm_spsc *q, uint32_t capacity) {
     return lock_free;
 }
 
+static inline int tr_pcm_spsc_init(tr_pcm_spsc *q,uint32_t capacity){return tr_pcm_spsc_init_version(q,capacity,TR_PCM_VERSION);}
+
 /* Producer only. Copy into one preallocated slot; the producer never changes
  * the consumer's tail or overwrites unread memory. Use the same monotonic
  * time source in producer and consumer for queue age, separate from media time. */
 static inline int tr_pcm_spsc_push(tr_pcm_spsc *q, const uint8_t *packet, size_t len,
                                    uint64_t enqueue_us) {
     if (!q || !packet || !q->capacity || q->capacity > TR_PCM_SPSC_MAX_CAPACITY ||
-        (len != TR_PCM_HEADER + TR_PCM_SAMPLES * 2u && len != TR_PCM_MAX_PACKET) ||
-        memcmp(packet, "TRP2", 4u) != 0) return 0;
+        (q->version==TR_PCM_LONG_VERSION?
+            (len!=TR_PCM_TX_MAX_PACKET||memcmp(packet,"TRP3",4u)!=0):
+            ((len != TR_PCM_HEADER + TR_PCM_SAMPLES * 2u && len != TR_PCM_MAX_PACKET) || memcmp(packet,"TRP2",4u)!=0))) return 0;
     uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
     uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
     if (head - tail >= q->capacity) {
