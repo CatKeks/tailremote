@@ -74,9 +74,17 @@ bool ViewerSession::Start(const ViewerSessionOptions& options) {
 
     clocks_.Reset();
     metrics_.Reset();
-    encoded_video_queue_.Reset(video_config_.encoded_queue_capacity, QueueOverflowPolicy::DropOldest);
+    const QueueOverflowPolicy video_policy =
+        (video_config_.overflow_behavior == QueueOverflowBehavior::RejectNewest)
+            ? QueueOverflowPolicy::DropNewest
+            : QueueOverflowPolicy::DropOldest;
+    const QueueOverflowPolicy audio_policy =
+        (audio_config_.overflow_behavior == QueueOverflowBehavior::RejectNewest)
+            ? QueueOverflowPolicy::DropNewest
+            : QueueOverflowPolicy::DropOldest;
+    encoded_video_queue_.Reset(video_config_.encoded_queue_capacity, video_policy);
     decoded_video_queue_.Reset(video_config_.decoded_queue_capacity, QueueOverflowPolicy::DropOldest);
-    audio_packet_queue_.Reset(audio_config_.packet_queue_capacity, QueueOverflowPolicy::DropOldest);
+    audio_packet_queue_.Reset(audio_config_.packet_queue_capacity, audio_policy);
 
     video_source_frames_generated_.store(0, std::memory_order_relaxed);
     video_packets_submitted_.store(0, std::memory_order_relaxed);
@@ -145,10 +153,16 @@ SubmitStatus ViewerSession::SubmitVideoAccessUnit(VideoAccessUnit unit) {
     video_packets_submitted_.fetch_add(1, std::memory_order_relaxed);
     bool evicted = false;
     if (!encoded_video_queue_.Push(std::move(unit), &evicted)) {
+        if (callbacks_.on_request_keyframe) {
+            callbacks_.on_request_keyframe("encoded video bounded queue full (packet rejected)");
+        }
         return SubmitStatus::DroppedQueueFull;
     }
-    if (evicted && callbacks_.on_request_keyframe) {
-        callbacks_.on_request_keyframe("encoded video bounded queue overflow");
+    if (evicted) {
+        if (callbacks_.on_request_keyframe) {
+            callbacks_.on_request_keyframe("encoded video bounded queue overflow (oldest evicted)");
+        }
+        return SubmitStatus::OkEvictedOldest;
     }
     return SubmitStatus::Ok;
 }
@@ -163,10 +177,11 @@ SubmitStatus ViewerSession::SubmitAudioPacket(AudioPacket packet) {
         return SubmitStatus::InvalidConfigOrPayload;
     }
     audio_packets_submitted_.fetch_add(1, std::memory_order_relaxed);
-    if (!audio_packet_queue_.Push(std::move(packet))) {
+    bool evicted = false;
+    if (!audio_packet_queue_.Push(std::move(packet), &evicted)) {
         return SubmitStatus::DroppedQueueFull;
     }
-    return SubmitStatus::Ok;
+    return evicted ? SubmitStatus::OkEvictedOldest : SubmitStatus::Ok;
 }
 
 void ViewerSession::NotifyVideoEndOfStream(uint64_t total_source_frames) {

@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-and-smoke-windows-x64:
-    name: MSVC x64 Build, Synthetic Smoke & Portable Artifact
+    name: MSVC x64 Build, C ABI + Rust FFI Smoke & Portable Artifact
     if: github.ref == 'refs/heads/native-windows-viewer-antigravity'
     runs-on: windows-2022
     steps:
@@ -32,17 +32,35 @@ jobs:
             -G "Visual Studio 17 2022" -A x64 `
             -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
 
-      - name: Build Release x64
+      - name: Build Release x64 (DLL, CLI, C++ & C11 ABI tests)
         shell: pwsh
         run: |
           cmake --build build-native-viewer --config Release --parallel
 
-      - name: Run CTest unit and synthetic pipeline tests
+      - name: Run CTest (C++ unit/window/smoke + pure C11 ABI tests)
         shell: pwsh
         run: |
           ctest --test-dir build-native-viewer -C Release --output-on-failure
 
-      - name: Run CI synthetic smoke (windowed non-headless WARP + headless 48k/24-bit & 44.1k/16-bit)
+      - name: Build and run Rust FFI smoke harness against C ABI DLL
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          $releaseDir = (Resolve-Path "build-native-viewer\Release").Path
+          $env:TRV_LIB_DIR = $releaseDir
+          cargo build --release --manifest-path "native-viewer\windows\rust-ffi-smoke\Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "Rust FFI smoke build failed with exit code $LASTEXITCODE" }
+
+          $rustExe = "native-viewer\windows\rust-ffi-smoke\target\release\tailremote-rust-ffi-smoke.exe"
+          if (-not (Test-Path -LiteralPath $rustExe)) {
+            throw "Rust FFI smoke executable not found: $rustExe"
+          }
+          $env:PATH = "$releaseDir;$env:PATH"
+          & $rustExe
+          if ($LASTEXITCODE -ne 0) { throw "Rust FFI smoke harness failed with exit code $LASTEXITCODE" }
+
+      - name: Run CLI synthetic smoke (windowed non-headless WARP + headless 48k/24-bit & 44.1k/16-bit)
         shell: pwsh
         run: |
           $exe = "build-native-viewer\Release\tailremote-native-viewer.exe"
@@ -84,16 +102,35 @@ jobs:
             throw "Windowed smoke test unexpectedly reported is_headless_render=true"
           }
 
-      - name: Package portable ZIP and SHA256
+      - name: Package portable ZIP (DLL, headers, CLI, tests, Rust FFI harness) and SHA256
         shell: pwsh
         run: |
           $stageDir = "dist-native-viewer\stage"
           $zipPath = "dist-native-viewer\tailremote-native-viewer-windows-x64.zip"
           $shaPath = "dist-native-viewer\tailremote-native-viewer-windows-x64.zip.sha256"
 
-          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stageDir\include\tailremote_viewer" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stageDir\rust-ffi-smoke\src" | Out-Null
+
+          # Binaries & import lib
           Copy-Item "build-native-viewer\Release\tailremote-native-viewer.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote_native_viewer.dll" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote_native_viewer.lib" $stageDir
           Copy-Item "build-native-viewer\Release\tailremote-viewer-tests.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote-c-abi-tests.exe" $stageDir
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\target\release\tailremote-rust-ffi-smoke.exe" $stageDir
+
+          # Public C ABI headers
+          Copy-Item "native-viewer\windows\include\tailremote_viewer\viewer_c_abi.h" "$stageDir\include\tailremote_viewer"
+          Copy-Item "native-viewer\windows\include\tailremote_viewer\viewer_synthetic_c_abi.h" "$stageDir\include\tailremote_viewer"
+
+          # Rust FFI harness source (for reference / future Rust client integration)
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\Cargo.toml" "$stageDir\rust-ffi-smoke"
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\build.rs" "$stageDir\rust-ffi-smoke"
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\src\ffi.rs" "$stageDir\rust-ffi-smoke\src"
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\src\main.rs" "$stageDir\rust-ffi-smoke\src"
+
+          # Docs, scripts, licenses, and CI smoke reports
           Copy-Item "native-viewer\windows\README.md" $stageDir
           Copy-Item "native-viewer\windows\run-local-benchmark.ps1" $stageDir
           Copy-Item "LICENSE" $stageDir

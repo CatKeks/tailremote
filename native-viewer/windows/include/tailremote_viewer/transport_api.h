@@ -46,9 +46,15 @@ enum class AudioBackendMode : uint32_t {
 
 enum class SubmitStatus : uint32_t {
     Ok = 0,
-    DroppedQueueFull = 1,
-    InvalidConfigOrPayload = 2,
-    NotRunning = 3,
+    OkEvictedOldest = 1,
+    DroppedQueueFull = 2,
+    InvalidConfigOrPayload = 3,
+    NotRunning = 4,
+};
+
+enum class QueueOverflowBehavior : uint32_t {
+    DropOldest = 0,
+    RejectNewest = 1,
 };
 
 struct VideoStreamConfig {
@@ -58,6 +64,7 @@ struct VideoStreamConfig {
     uint32_t fps_num = 60;
     uint32_t fps_den = 1;
     DecodePreference decode_preference = DecodePreference::AutoHardwareThenSoftware;
+    QueueOverflowBehavior overflow_behavior = QueueOverflowBehavior::DropOldest;
     size_t encoded_queue_capacity = 8;
     size_t decoded_queue_capacity = 3;
 };
@@ -69,6 +76,7 @@ struct AudioStreamConfig {
     uint32_t ring_buffer_capacity_ms = 120;
     uint32_t prebuffer_ms = 20;
     size_t packet_queue_capacity = 32;
+    QueueOverflowBehavior overflow_behavior = QueueOverflowBehavior::DropOldest;
     AudioBackendMode backend = AudioBackendMode::WasapiSharedEvent;
 };
 

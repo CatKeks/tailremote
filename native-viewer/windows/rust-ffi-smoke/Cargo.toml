@@ -1,0 +1,8 @@
+[package]
+name = "tailremote-rust-ffi-smoke"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Zero-dependency Rust FFI smoke harness for tailremote_native_viewer.dll C ABI"
+
+[dependencies]
