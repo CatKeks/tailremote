@@ -167,6 +167,47 @@ ADAPTIVE_JS = r"""
 })()
 """
 
+COMFORT_JS = r"""
+(async ({rate,bits,silent=false,enabled=true})=>{
+  const frames=bits===16?240:160,format={version:3,rate,bits,frames},scale=2**(bits-1),length=5*frames+128;
+  const packet=i=>({format,sequence:i,frameStart:BigInt(i*frames),
+    samples:Int32Array.from({length:2*frames},(_,j)=>silent?0:Math.round(scale*(j%2?-1:1)*(.25+.125*Math.sin((i*frames+j/2)*.07))))});
+  const real=[packet(0),packet(2),packet(4)];
+  const ctx=new OfflineAudioContext(2,length,rate);
+  await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
+  const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    processorOptions:{format,authorized:enabled,target:2,capacity:8,initialPackets:real,concealment:'strict'}});
+  node.connect(ctx.destination);
+  let acknowledged=false;
+  node.port.onmessage=({data})=>{if(data?.type==='concealment'&&data.mode==='comfort')acknowledged=true;};
+  const pause=ctx.suspend(Math.ceil(2*frames/128)*128/rate),rendering=ctx.startRendering();
+  await pause;
+  node.port.postMessage({type:'concealment',mode:'comfort'});
+  await new Promise(r=>setTimeout(r,40));await ctx.resume();
+  const actual=await rendering;
+  await new Promise(r=>setTimeout(r,30));
+  if(enabled&&!acknowledged)throw Error('Live concealment mode not acknowledged');
+  if(!enabled&&acknowledged)throw Error('Unauthorized worklet accepted concealment change');
+  const ramp=Math.round(rate*.0007);
+  let strictPeak=0,comfortPeak=0;
+  for(let ch=0;ch<2;ch++){
+    const data=actual.getChannelData(ch);
+    if(!enabled||silent){if(data.some(v=>v!==0))throw Error('Generated sound in disabled or digital silence');continue;}
+    for(let i=0;i<length;i++){
+      const n=Math.floor(i/frames),offset=i%frames;
+      if(n<5&&n%2===0&&data[i]!==real[n/2].samples[offset*2+ch]/scale)throw Error('Received PCM altered '+i);
+      if(n===1&&data[i]!==0)throw Error('Strict gap not zero');
+      if(n===3&&offset>=ramp&&offset<frames-ramp&&data[i]!==0)throw Error('Comfort generated audio outside bounded edges');
+      if(i>=5*frames+ramp&&data[i]!==0)throw Error('Comfort underrun synthetic tail outside bound');
+    }
+    for(const n of [1,2])strictPeak=Math.max(strictPeak,Math.abs(data[n*frames]-data[n*frames-1]));
+    for(const n of [3,4])comfortPeak=Math.max(comfortPeak,Math.abs(data[n*frames]-data[n*frames-1]));
+  }
+  if(enabled&&!silent&&!(comfortPeak<strictPeak*.15))throw Error('No observed boundary improvement '+strictPeak+' -> '+comfortPeak);
+  return {rate,bits,frames,enabled,silent,acknowledged,strictPeak,comfortPeak,receivedFrames:enabled?3*frames:0,missingFrames:enabled?2*frames:0,rampFrames:ramp};
+})
+"""
+
 MIC_JS = r"""
 (async () => {
   const ctx=new OfflineAudioContext(2,480,48000);
@@ -232,6 +273,11 @@ def main() -> int:
                     cfg=json.dumps({"rate":rate,"bits":bits,"version":version})
                     adaptive=cdp.evaluate(ADAPTIVE_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
                     print("Offline AudioWorklet adaptive target with exact refill:",adaptive)
+                for rate,bits in [(44100,16),(48000,24)]:
+                    for silent,enabled in [(False,True),(True,True),(False,False)]:
+                        cfg=json.dumps({"rate":rate,"bits":bits,"silent":silent,"enabled":enabled})
+                        comfort=cdp.evaluate(f"({COMFORT_JS})({cfg})",sid,timeout=30.0)
+                        print("Offline AudioWorklet optional comfort mode:",comfort)
                 if (WEB_DIR / "studio-pcm-mic-worklet.js").is_file():
                     mic = cdp.evaluate(MIC_JS,sid,timeout=30.0)
                     print("Offline Mic Worklet default-deny/silent monitor:",mic)
@@ -255,7 +301,7 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
-    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (10 profiles/states + 8 underrun recovery + 8 adaptive target profiles)")
+    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (10 profiles/states + 8 underrun recovery + 8 adaptive target profiles + 6 comfort mode cases)")
     return 0
 
 

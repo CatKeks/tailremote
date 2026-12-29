@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
-import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig, parseAudioProfile, audioProfileLabel, studioActualAudio, studioReasonText } from './studio-pcm-session.js';
+import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, normalizeStudioConcealment, studioBufferConfig, parseAudioProfile, audioProfileLabel, studioActualAudio, studioReasonText } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (typeof path !== 'string'||!path) return '';
@@ -90,6 +90,7 @@ export function renderStreamPanel({
   selectAudioProfile,
   startStudioPCM,
   selectStudioBuffer,
+  selectStudioConcealment,
   refreshHud,
   subscribeRtcStats,
   getLatestRtcStats,
@@ -140,6 +141,19 @@ export function renderStreamPanel({
   const bufferStatus=el('p',null,'sub');
   bufferStatus.id='studioBufferStatus';
   content.append(bufferStatus);
+  const concealRow=el('div',null,'field');
+  const concealLabel=el('label','PCM gaps');concealLabel.htmlFor='studioConcealment';
+  const concealSelect=el('select');concealSelect.id='studioConcealment';
+  for(const [key,title] of [['strict','Strict (missing frames silent)'],['comfort','Smooth edges (synthetic only)']]){
+    const option=el('option',title);option.value=key;concealSelect.append(option);
+  }
+  concealSelect.value=normalizeStudioConcealment(prefs.studioConcealment);
+  concealRow.append(concealLabel,concealSelect);content.append(concealRow);
+  const concealHelp=el('p',null,'sub');content.append(concealHelp);
+  concealSelect.onchange=()=>{
+    if(!selectStudioConcealment(concealSelect.value))choiceError=true;
+    renderStudioControl(getCurrent());
+  };
   const audioStatus=el('p',null,'sub');
   audioStatus.id='studioAudioStatus';
   audioStatus.setAttribute('role','status');
@@ -196,12 +210,18 @@ export function renderStreamPanel({
     if(!p||disposed)return;
     const value=effectiveAudioProfile({search:location.search,audioProfile:p.audioProfile});
     const mode=normalizeStudioBufferMode(p.studioBufferMode);
-    if(!profilePending){audioSelect.value=value;bufferSelect.value=mode;}
-    audioSelect.disabled=bufferSelect.disabled=profilePending||actionPending;
+    const conceal=normalizeStudioConcealment(p.studioConcealment);
+    if(!profilePending){audioSelect.value=value;bufferSelect.value=mode;concealSelect.value=conceal;}
+    audioSelect.disabled=bufferSelect.disabled=concealSelect.disabled=profilePending||actionPending;
     audioSelect.setAttribute('aria-busy',String(profilePending||actionPending));
     bufferSelect.setAttribute('aria-busy',String(profilePending||actionPending));
     const host=getHost();
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
+    const actualConceal=d?.concealmentMode;
+    const concealText=value==='opus'?'Only PCM uses this setting.':
+      (conceal==='comfort'?'Smooths missing-media edges with short synthetic ramps; received PCM remains exact, missing frames still counted.':'Missing frames play as silence; no synthetic audio.')+
+      (actualConceal&&actualConceal!==conceal?(session?.studio?.active?' Applying…':' Saved for next PCM start.'):'');
+    if(concealHelp.textContent!==concealText)concealHelp.textContent=concealText;
     const policy=session?.audioPolicySnapshot?.();
     const stage=d?.stage;
     const profile=parseAudioProfile(value),longPacket=profile?.version===3;
@@ -324,7 +344,8 @@ export function renderStreamPanel({
       `arrival max gap ${d.selected?.rate?Math.round(count(q.maxArrivalGapFrames)*1000/d.selected.rate):0}ms, burst ${count(q.maxArrivalBurstPackets)} packets`,
       `reanchors ${count(q.reanchors)}, skipped ${count(q.skippedPackets)}, discarded ${count(q.discardedOnReanchor)}`,
       `played ${count(q.playedPacketFrames)} frames, buffering ${count(q.bufferedSilenceFrames)} (preroll ${count(q.preStartSilenceFrames)}, after start ${count(q.postStartSilenceFrames)}), underruns ${count(q.underruns)}`,
-      `signal frames ${count(q.nonzeroRenderedFrames)}, peak ${db(q.renderPeakDbfs)}, RMS ${db(q.renderRmsDbfs)}`
+      `received signal frames ${count(q.nonzeroRenderedFrames)}, peak ${db(q.renderPeakDbfs)}, RMS ${db(q.renderRmsDbfs)}`,
+      `gap mode ${d.concealmentMode==='comfort'?'smooth edges':'strict'}, synthetic ramp-eligible frames ${count(q.concealedGapFrames)} gap / ${count(q.concealedUnderrunFrames)} underrun`
     ):'Waiting for Worklet stats…';
   }
   function renderStudioHost(record) {

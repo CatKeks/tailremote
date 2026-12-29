@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,createStudioRetirementGuard,waitStudioHostReady,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
+import {normalizeStudioConcealment, chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,createStudioRetirementGuard,waitStudioHostReady,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES,pcmFrames} from '../web/pcm-audio-wire.js';
 import {StudioPCMPlayout} from '../web/studio-pcm-playout-worklet.js';
 import {formatStudioSourceDiagnostics} from '../web/panel-stream.js';
@@ -79,6 +79,7 @@ function fakeEnvironment({startFails=false,stopFails=false,wireProfile=profile}=
     return {active:body.start};
   };
   return {pc,channel,calls,states,fallback,posted,diagnostics,contexts,resumeCalls:()=>resumeCalls,closeCalls:()=>closeCalls,gainAtTransition,gainValue:()=>gainNode.gain.value,
+    emitConcealment:mode=>worklet.port.onmessage?.({data:{type:'concealment',mode}}),
     emitStats:stats=>worklet.port.onmessage?.({data:{type:'stats',stats}}),opts:{pc,profile:wireProfile,api,
     onActive:v=>{states.push(v);gainAtTransition.push(gainNode.gain.value);},onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node,gestureCheck:()=>true}};
 }
@@ -718,4 +719,26 @@ test('retired owner-local output, fresh explicit retry and continuous exact zero
       await oldSession?.retire();await newSession?.retire();
     }
   });
+});
+
+test('concealment choice is local only, default strict, acknowledged, and does not authorize or change audio lane',async()=>{
+  for(const value of [null,undefined,'bad',42])assert.equal(normalizeStudioConcealment(value),'strict');
+  const env=fakeEnvironment(),s=await prepareStudioPCM(env.opts);
+  assert.equal(s.diagnostics().concealmentMode,'strict');
+  assert.equal(s.setConcealment('bad'),false);
+  assert.equal(s.setConcealment('comfort'),true);
+  assert.deepEqual(env.posted.at(-1),{type:'concealment',mode:'comfort'});
+  assert.equal(s.diagnostics().concealmentRequested,'comfort');
+  assert.equal(s.diagnostics().concealmentMode,'strict');
+  env.emitConcealment('comfort');assert.equal(s.diagnostics().concealmentMode,'comfort');
+  env.emitConcealment('untrusted');assert.equal(s.diagnostics().concealmentMode,'comfort');
+  assert.equal(env.calls.length,0);assert.equal(env.gainValue(),0);assert.equal(env.resumeCalls(),0);
+  assert(s.confirm({studioPCM:{version:2,...profile}}));
+  assert.equal(await s.start('id'),true);packets(env.channel);
+  assert.equal(s.active,true);assert.equal(env.gainValue(),1);
+  assert.equal(s.setConcealment('strict'),true);env.emitConcealment('strict');
+  assert.equal(s.diagnostics().concealmentMode,'strict');assert.equal(env.gainValue(),1);assert.equal(env.calls.length,1);
+  await s.stop();assert.equal(env.gainValue(),0);
+  assert.equal(s.setConcealment('comfort'),false);env.emitConcealment('comfort');
+  assert.equal(s.diagnostics().concealmentMode,'strict');assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
 });

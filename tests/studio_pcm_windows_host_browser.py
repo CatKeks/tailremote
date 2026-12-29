@@ -31,7 +31,7 @@ PROF = {"version": 2, "rate": 48000, "bits": 24}
 LONG = {"version": 3, "rate": 44100, "bits": 16, "frames": 240}
 PROBE = r"""
 (() => {
-  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[],resumes:[],contexts:[],readyProbes:[],deletes:[]};
+  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[],resumes:[],contexts:[],readyProbes:[],deletes:[],gapModes:[],gapModeRequests:[],gapModeAcks:[]};
   const realFetch=window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
@@ -76,6 +76,15 @@ PROBE = r"""
       if(name==='studio-pcm-playout') {
         const {target,maxTarget,capacity,adaptiveStep}=opts?.processorOptions??{};
         x.buffers.push({target,maxTarget,capacity,adaptiveStep});
+        x.gapModes.push(opts?.processorOptions?.concealment??null);
+        const port=this.port,send=port.postMessage.bind(port);
+        port.postMessage=(msg,...args)=>{
+          if(msg?.type==='concealment')x.gapModeRequests.push(msg.mode);
+          return send(msg,...args);
+        };
+        port.addEventListener('message',e=>{
+          if(e.data?.type==='concealment')x.gapModeAcks.push(e.data.mode);
+        });
       }
     }
   };
@@ -298,6 +307,18 @@ def main():
                 assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
                 assert ev("window.__studioHostTest.starts.length")==0
                 print("Actual packaged AudioWorklet receives selected robust and low bounded settings; buffer changes reconnect without capture")
+                stream_panel()
+                assert ev("document.getElementById('studioConcealment').value")== "strict"
+                assert ev("window.__studioHostTest.gapModes.at(-1)")== "strict"
+                counts_before=ev("(()=>{const x=window.__studioHostTest;return [x.offers.length,x.starts.length,x.channels.length,x.audioRenegotiations];})()")
+                ev("""(() => {const e=document.getElementById('studioConcealment'); e.value='comfort';
+                         e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                wait_for(lambda:ev("window.__studioHostTest.gapModeRequests.at(-1)==='comfort'"),"actual packaged gap mode posted without capture")
+                time.sleep(0.3)
+                assert ev("(()=>{const x=window.__studioHostTest;return [x.offers.length,x.starts.length,x.channels.length,x.audioRenegotiations];})()")==counts_before
+                same=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
+                assert same.get("txReady") is True and not same.get("captureRunning") and same.get("queued")==0
+                print("Optional missing-only smoothing posted locally; same native session, no offer/start/audio or device change")
                 # Owner revocation must also invalidate negotiated but not-started epochs.
                 # A subsequent local ON cannot authorize that old session.
                 rc,body=post("/api/studio/pcm",{"enabled":False})
@@ -329,6 +350,7 @@ def main():
                 assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==1
                 assert ev("window.__studioHostTest.resumes.length")==resumes_before+1, "retry needed another AudioContext resume"
                 assert ev("window.__studioHostTest.resumes.at(-1).activation===true"), "retry resume ran outside user activation"
+                assert ev("window.__studioHostTest.gapModes.at(-1)")=="comfort", "explicit local gap preference not retained through retry"
                 assert ev("window.__studioHostTest.channels.filter(c=>c.label==='studio-pcm-v2').at(-2).channel.readyState==='closed'")
                 print("One-click v2 Retry: exact fresh offer, old data channel retired, one gesture resume, one native start; no second click")
                 assert start["status"] in (200,409), "unexpected start response"
@@ -440,6 +462,20 @@ def main():
                     h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
                     assert h.get("state")=="capture-init-failed" and not h.get("captureRunning")
                 print("One-click v3 Retry: owner deny no capture/requested preference retained, re-enable exact new offer+one gesture/start, no second click")
+                # Actual live change if the runner has a physical/virtual render
+                # endpoint. The standard hosted runner legitimately refuses
+                # capture; local message + Offline actual worklet are tested
+                # independently even without that endpoint.
+                if retry["status"]==200:
+                    stream_panel()
+                    counts_before=ev("(()=>{const x=window.__studioHostTest;return [x.offers.length,x.starts.length,x.channels.length,x.audioRenegotiations];})()")
+                    ev("""(()=>{const e=document.getElementById('studioConcealment');e.value='strict';
+                                 e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                    wait_for(lambda:ev("window.__studioHostTest.gapModeAcks.at(-1)==='strict'"),"active packaged worklet applies strict")
+                    assert ev("(()=>{const x=window.__studioHostTest;return [x.offers.length,x.starts.length,x.channels.length,x.audioRenegotiations];})()")==counts_before
+                    h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
+                    assert h.get("captureRunning") is True and not h.get("revoked")
+                    print("Active native PCM session retained while worklet switches local gap mode")
                 ev("if(document.getElementById('panel').open)document.getElementById('panel').close()")
                 wait_for(lambda:ev("document.getElementById('sound').getAttribute('aria-pressed')==='true'"),"audio enabled before v3 hard mute")
                 ev("document.getElementById('sound').click()",True)

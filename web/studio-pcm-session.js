@@ -15,6 +15,7 @@ export const STUDIO_BUFFER_MODES=Object.freeze({
   balanced:Object.freeze({target:24,maxTarget:40,capacity:128,adaptiveStep:4}),
   robust:Object.freeze({target:40,maxTarget:56,capacity:128,adaptiveStep:4}),
 });
+export function normalizeStudioConcealment(value) {return value==='comfort'?'comfort':'strict';}
 export function normalizeStudioBufferMode(value) {
   return typeof value==='string' && Object.hasOwn(STUDIO_BUFFER_MODES,value)?value:'balanced';
 }
@@ -317,12 +318,12 @@ export function studioActualAudio({wanted,pcmActive,opusEnabled,videoMuted,ready
 }
 
 export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
-                                         bufferMode='balanced', clock=()=>performance.now(), AudioContextClass=globalThis.AudioContext,
+                                         bufferMode='balanced', concealment='strict', clock=()=>performance.now(), AudioContextClass=globalThis.AudioContext,
                                          WorkletNodeClass=globalThis.AudioWorkletNode, startIntent=null, gestureCheck=studioUserGesture,
                                          isCaptureAuthorized=()=>true,verifyHostReady=false} = {}) {
   const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode,profile);
   const diagnostic={requested:isPCMFormat(profile)?pcmFormat(profile):null,
-    bufferMode:mode,
+    bufferMode:mode,concealmentRequested:normalizeStudioConcealment(concealment),concealmentMode:normalizeStudioConcealment(concealment),
     selected:null,stage:'preparing',reason:'',interrupted:false,receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
   const transition=(stage,reason='')=>{
     diagnostic.stage=stage; diagnostic.reason=reason;
@@ -423,18 +424,21 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     prepareFailure='worklet-setup';
     node=new WorkletNodeClass(ctx,'studio-pcm-playout',{
       numberOfInputs:0, numberOfOutputs:1,outputChannelCount:[2],
-      processorOptions:{format:profile,authorized:true,...buffer},
+      processorOptions:{format:profile,authorized:true,concealment:diagnostic.concealmentRequested,...buffer},
     });
     node.port.onmessage = ({data}) => {
       if (closed) return;
       if (data?.type === 'primed') { primed=true; maybeActivate(); }
+      else if(data?.type==='concealment'&&['strict','comfort'].includes(data.mode)){
+        diagnostic.concealmentMode=data.mode;onDiagnostic?.({...diagnostic});
+      }
       else if(data?.type==='stats') {
         const stats={};
         for(const key of ['accepted','dropped','invalidDrops','lateDrops','duplicateDrops','farDrops','gaps',
           'mediaFrames','playedPacketFrames','bufferedSilenceFrames','nonzeroRenderedFrames','underruns',
           'reanchors','skippedPackets','discardedOnReanchor','recoveryCandidates','highWater','target','queued','recoveryPending',
           'capacity','targetFloor','maxTarget','targetIncreases','preStartSilenceFrames','postStartSilenceFrames',
-          'renderClockFrames','maxArrivalGapFrames','maxArrivalBurstPackets']) {
+          'renderClockFrames','maxArrivalGapFrames','maxArrivalBurstPackets','concealedGapFrames','concealedUnderrunFrames']) {
           if(Number.isSafeInteger(data.stats?.[key])&&data.stats[key]>=0) stats[key]=data.stats[key];
         }
         for(const key of ['renderPeakDbfs','renderRmsDbfs']){
@@ -548,6 +552,10 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       requestStats();
       return {...diagnostic,channelState:adapter.channel.readyState,contextState:ctx.state,
         pcmGain:gain?.gain.value>0.5?'on':'off'};
+    },
+    setConcealment(value){
+      if(closed||!['strict','comfort'].includes(value))return false;
+      try{node.port.postMessage({type:'concealment',mode:value});diagnostic.concealmentRequested=value;return true;}catch{return false;}
     },
     offer:{version:pcmWireVersion(profile),...pcmFormat(profile)},
     confirm(answer) {
