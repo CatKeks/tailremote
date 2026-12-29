@@ -2,9 +2,15 @@
 
 **Experimental test builds only**, not an official release or a production install. See [roadmap](STUDIO-ROADMAP.md).
 
+## Current baseline build status
+
+- **Windows x64: verified CI artifact available.** The [successful Windows-only baseline run](https://github.com/CatKeks/tailremote/actions/runs/52502161044) on branch `studio-build-windows`, commit `36e6c0dea4f26141d6123775ced3e6a3eadaac55`, passed 22/22 native CTest and 36/36 HTTP contract tests, package verification and upload. [Download its unsigned ZIP artifact](https://github.com/CatKeks/tailremote/actions/runs/52502161044/artifacts/18135274266) (GitHub login may be required). It expires **2027-01-12 at 10:39:18 UTC**. Extract the outer ZIP, then the inner `TailRemote-2.0.0-windows-x64.zip`. This is the upstream Opus baseline, not the Studio PCM/microphone implementation.
+- **macOS Intel and ARM: no verified package yet.** The [original baseline run](https://github.com/CatKeks/tailremote/actions/runs/52489393004) did not produce native macOS artifacts. A supported CI build and physical Ventura host test are still required. Intel Macs can be browser viewers without any TailRemote host installation.
+- **Studio PCM feature branch** (`studio-pcm-win-mic`): portable/native transport and browser synthetic CI tests passed; native platform builds and physical endpoint testing are outstanding. Do not confuse those test results with the baseline ZIP.
+
 ## Find the correct build
 
-After a successful [Studio development builds workflow](https://github.com/CatKeks/tailremote/actions/workflows/studio-builds.yml?query=branch%3Astudio), open its run page, confirm the branch is `studio`, and download the matching artifact:
+Use the exact successful run and artifact link above for the current Windows baseline. For future builds, verify the run's recorded branch, full source commit, successful platform job, and matching artifact name. The [Studio builds workflow](https://github.com/CatKeks/tailremote/actions/workflows/studio-builds.yml) can run on several development branches; the branch alone is not proof of the features or successful packaging.
 
 | Device hosting remote desktop | Artifact |
 |---|---|
@@ -24,6 +30,14 @@ Use a test account or disposable lab device, and keep any existing TailRemote pr
 - Windows: prefer extracting the portable ZIP into a test directory and running `TailRemote.exe`. The installer is unsigned and available for later isolated testing. If SmartScreen or other security policy blocks it, record the message; do not disable security protections. Do not use the installer to replace an existing installation.
 - Connect the two endpoints on your own authenticated LAN/Tailscale network. Turn on the host, open the local interface's displayed address in the viewer browser, and authenticate using the app's actual access controls. Do not expose the host port on the public internet. Start with ordinary desktop picture, keyboard/mouse and existing Opus audio. Only connect devices that you own or are authorized to administer.
 - Record platform/OS, commit, viewer browser, connection path, RTT, display/audio device, observed results and exact failures. Test Mac Intel, Mac ARM and Windows x64 as both host and viewer; test each direction of each cross-platform pair. The initial milestone is **existing audio only**; do not expect PCM, mic, synchronized studio mode or rooms until the corresponding stage has end-to-end proof.
+
+## First real Windows-to-Mac test
+
+1. Keep your existing Parsec/RustDesk connection available until the new connection is confirmed. Start the extracted portable host on the Windows desktop.
+2. For internet access, join both devices to the same authenticated Tailscale network, enable MagicDNS and HTTPS certificates in the Tailscale DNS admin console, select Tailscale mode, then open the exact HTTPS address displayed by TailRemote (typically port 7443) in Chrome on the Mac. For the same private LAN, LAN/VPN mode is an alternative. No public port forwarding is required.
+3. Verify keyboard/mouse and ordinary Windows audio first. Then open Cubase using the existing FlexASIO shared-output configuration and compare audio/visual responsiveness. If only Cubase is silent, check that FlexASIO is using an output endpoint passed through WASAPI shared mode and captured by loopback; don't change unrelated codecs or install drivers prematurely.
+4. Record direct P2P versus DERP relay and network RTT separately from audible delay, glitches and end-to-end audiovisual timing. Compare on the same path/conditions with Parsec and RustDesk.
+5. Later microphone acceptance requires the local Mac mic to be usable as a Windows input (for instance dictation in ChatGPT on the host), not just packet receipt. Later room acceptance requires two invited viewers hearing the same host mix and each other, without talkback leaking into the DAW master.
 
 ## Build+test from source
 
