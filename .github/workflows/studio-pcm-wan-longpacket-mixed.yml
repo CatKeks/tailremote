@@ -1,0 +1,40 @@
+name: Test-only Studio PCM long-packet mixed-media A/B
+on:
+  push:
+    branches: [studio-pcm-wan-longpacket-mixed]
+permissions:
+  contents: read
+concurrency:
+  group: studio-pcm-wan-longpacket-mixed
+  cancel-in-progress: true
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        bits: [16,24]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/pcm-long"
+          "$RUNNER_TEMP/pcm-long"
+          cmake -S tailrtc -B "$RUNNER_TEMP/studio-long" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/studio-long" --parallel 2
+      - name: Native SCTP protocol regression
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          ctest --test-dir "$RUNNER_TEMP/studio-long" -R '^test_sctp$' --output-on-failure --timeout 120
+          python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/studio-long/studio_pcm_browser_host"
+      - name: Install synthetic media encoder
+        run: python3 -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+      - name: Real native and Chromium paired mixed-media frame coverage
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-long/studio_pcm_browser_host" --bits ${{ matrix.bits }}

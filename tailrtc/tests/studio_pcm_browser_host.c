@@ -77,10 +77,50 @@ static void pcm_message(void *opaque, uint32_t seq, uint64_t frame_start,
     atomic_fetch_or_explicit(&fx->valid_mask, bit, memory_order_release);
 }
 
+/* Synthetic ffmpeg-generated 8s H264 and constant bitrate Opus fixture
+ * (packed by the test script). No proprietary/user media, no device access. */
+typedef struct { const uint8_t *data; uint32_t len; uint8_t key; } load_packet_t;
+typedef struct { uint8_t *bytes; load_packet_t video[240], audio[400]; } load_media_t;
+
+static void read_load_media(load_media_t *m,const char *path)
+{
+    memset(m,0,sizeof(*m));
+    if(!path)return;
+    FILE *f=fopen(path,"rb");CHECK(f);
+    CHECK(fseek(f,0,SEEK_END)==0);
+    long n=ftell(f);CHECK(n>12&&n<16*1024*1024);
+    CHECK(fseek(f,0,SEEK_SET)==0);
+    m->bytes=(uint8_t*)malloc((size_t)n);CHECK(m->bytes);
+    CHECK(fread(m->bytes,1,(size_t)n,f)==(size_t)n);fclose(f);
+    CHECK(memcmp(m->bytes,"SIM1",4)==0&&tr_pcm_get32(m->bytes+4)==240u&&tr_pcm_get32(m->bytes+8)==400u);
+    size_t off=12;
+    for(unsigned i=0;i<640u;i++){
+        CHECK(off+5u<=(size_t)n);
+        uint32_t len=tr_pcm_get32(m->bytes+off);uint8_t key=m->bytes[off+4u];off+=5u;
+        CHECK(len>0u&&off+len<=(size_t)n);
+        load_packet_t *p=i<240u?&m->video[i]:&m->audio[i-240u];
+        p->data=m->bytes+off;p->len=len;p->key=key;
+        if(i>=240u)CHECK(len<=TAILRTC_AUDIO_MAX_PAYLOAD);
+        off+=len;
+    }
+    CHECK(off==(size_t)n);
+}
+
+static void reply_probes(tailrtc_t *rtc,fixture_t *fx,unsigned *answered)
+{
+    const unsigned count=atomic_load(&fx->probes);
+    while(*answered<count) {
+        char msg[40];int n=snprintf(msg,sizeof(msg),"probe-ack:%u",*answered);
+        CHECK(n>0&&n<(int)sizeof(msg));
+        CHECK(tailrtc_send_datachannel(rtc,msg,(size_t)n)==0);
+        (*answered)++;
+    }
+}
+
 /* Test-only 8s full-rate program-output producer. No audio device/speaker
  * or user input, no production transport changes. Emulates batches arriving
  * each 10ms using the explicitly selected packetization cadence. */
-static void run_load(tailrtc_t *rtc, fixture_t *fx)
+static void run_load(tailrtc_t *rtc, fixture_t *fx,const char *media_path)
 {
     uint64_t deadline = tailrtc_now_ms()+15000u;
     while ((atomic_load(&fx->control)<1u || !tailrtc_studio_pcm_tx_ready(rtc)) &&
@@ -97,8 +137,11 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
     char profile[64];
     int plen=snprintf(profile,sizeof(profile),"profile:%u/%u/%u/%u",fx->version,fx->frames,fx->fmt.rate,fx->fmt.bits);
     CHECK(plen>0&&plen<(int)sizeof(profile)&&tailrtc_send_datachannel(rtc,profile,(size_t)plen)==0);
+    load_media_t media;read_load_media(&media,media_path);
     uint64_t start=tailrtc_now_us()+100000u;
-    unsigned generated=0, admitted=0;
+    tailrtc_set_media_clock(rtc,start*1000u);
+    unsigned generated=0, admitted=0,video_idx=0,video_enqueued=0,video_rejected=0,opus_idx=0,opus_queued=0,probe_acked=0;
+
     for (unsigned batch=1u;batch<=800u;batch++) {
         const uint64_t due=start+(uint64_t)batch*10000u;
         while (tailrtc_now_us()<due && !atomic_load(&fx->errors)) test_usleep(500u);
@@ -117,13 +160,34 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
             if(tailrtc_studio_pcm_enqueue(rtc,bytes,len)==0)admitted++;
             generated++;
         }
+        reply_probes(rtc,fx,&probe_acked);
+        if(media.bytes){
+            const unsigned vtarget=(batch*30u)/100u,atarget=batch/2u;
+            while(video_idx<vtarget) {
+                const load_packet_t *pkt=&media.video[video_idx];
+                tailrtc_video_frame_t frame={0};
+                frame.codec=TAILRTC_CODEC_H264;frame.data=pkt->data;frame.len=pkt->len;
+                frame.rtp_timestamp_90khz=(uint32_t)(start*90u/1000u)+video_idx*3000u;
+                frame.is_keyframe=pkt->key;
+                if(tailrtc_send_video_frame_ex(rtc,&frame)>0)video_enqueued++;else video_rejected++;
+                video_idx++;
+            }
+            while(opus_idx<atarget) {
+                const load_packet_t *pkt=&media.audio[opus_idx];
+                if(tailrtc_send_audio_packet(rtc,pkt->data,pkt->len,(uint32_t)(start*48u/1000u)+opus_idx*960u)==0)opus_queued++;
+                opus_idx++;
+            }
+        }
     }
     const uint64_t generated_us=tailrtc_now_us()-start;
-    test_usleep(500000u); // bounded queue drained before reporting
+    const uint64_t finish_at=tailrtc_now_us()+500000u;
+    while(tailrtc_now_us()<finish_at){reply_probes(rtc,fx,&probe_acked);test_usleep(1000u);} // drain bounded queue
     CHECK(tailrtc_send_datachannel(rtc,"load-done",9u)==0);
     deadline=tailrtc_now_ms()+15000u;
-    while(atomic_load(&fx->control)<2u && tailrtc_now_ms()<deadline && !atomic_load(&fx->errors))
-        test_usleep(1000u);
+    while(atomic_load(&fx->control)<2u && tailrtc_now_ms()<deadline && !atomic_load(&fx->errors)){
+        reply_probes(rtc,fx,&probe_acked);test_usleep(1000u);
+    }
+    reply_probes(rtc,fx,&probe_acked);
     CHECK(atomic_load(&fx->control)==2u && !atomic_load(&fx->errors));
     CHECK(tailrtc_send_datachannel(rtc,"done-ack",8u)==0);
     test_usleep(500000u);
@@ -139,16 +203,24 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
             generated,(unsigned long long)generated_us,admitted,stats.handed_to_dtls,stats.full_drops,
             stats.stale_drops,stats.transport_drops,stats.revoked_drops,stats.cwnd_drops,stats.flight_drops,
             stats.peer_drops,stats.control_drops,stats.dtls_drops,stats.other_drops,atomic_load(&fx->probes));
+    tailrtc_stats_t media_stats;
+    tailrtc_get_stats(rtc,&media_stats);
+    fprintf(stderr,"load_media video_attempts=%u video_enqueued=%u video_rejected=%u video_packets=%llu video_bytes=%llu video_frames=%llu opus_attempts=%u opus_queued=%u opus_packets=%llu opus_bytes=%llu video_slab_drops=%llu probe_acks=%u\n",
+            video_idx,video_enqueued,video_rejected,(unsigned long long)media_stats.packets_sent,(unsigned long long)media_stats.bytes_sent,
+            (unsigned long long)media_stats.frames_sent,opus_idx,opus_queued,(unsigned long long)media_stats.audio_packets_sent,
+            (unsigned long long)media_stats.audio_bytes_sent,(unsigned long long)media_stats.slab_drops,probe_acked);
+    if(media.bytes){CHECK(video_idx==240u&&opus_idx==400u);free(media.bytes);}
     tailrtc_destroy(rtc);
     puts("PASS");
 }
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4 || ((argc == 5 || argc == 7) && strcmp(argv[4],"load")==0));
+    CHECK(argc == 4 || ((argc == 5 || argc == 7 || argc == 8) && strcmp(argv[4],"load")==0));
     const int load=argc>=5;
-    const unsigned version=argc==7?(unsigned)strtoul(argv[5],NULL,10):TR_PCM_VERSION;
-    const unsigned frames=argc==7?(unsigned)strtoul(argv[6],NULL,10):TR_PCM_FRAMES;
+    const unsigned version=argc>=7?(unsigned)strtoul(argv[5],NULL,10):TR_PCM_VERSION;
+    const unsigned frames=argc>=7?(unsigned)strtoul(argv[6],NULL,10):TR_PCM_FRAMES;
+    const char *media_path=argc==8?argv[7]:NULL;
     tr_pcm_format fmt = {(uint32_t)strtoul(argv[1], NULL, 10), (uint8_t)strtoul(argv[2], NULL, 10)};
     CHECK(tr_pcm_format_valid(fmt));
     CHECK((version==TR_PCM_VERSION||version==TR_PCM_LONG_VERSION)&&tr_pcm_tx_profile_valid(fmt,version,frames));
@@ -178,6 +250,7 @@ int main(int argc, char **argv)
     cfg.on_datachannel_open = opened;
     cfg.on_datachannel_message = control_message;
     cfg.mtu = 1200u;
+    if(media_path){cfg.max_bitrate_bps=2800000u;cfg.min_bitrate_bps=500000u;}
     if (enabled) {
         if(!load) {
             cfg.studio_pcm_rx_rate = fmt.rate;
@@ -199,7 +272,7 @@ int main(int argc, char **argv)
     printf("%zu\n", answer_size);
     CHECK(fwrite(answer, 1u, answer_size, stdout) == answer_size);
     CHECK(fflush(stdout) == 0);
-    if(load) { run_load(rtc,&fx); return 0; }
+    if(load) { run_load(rtc,&fx,media_path); return 0; }
 
     unsigned expect_mask = enabled ? STUDIO_TEST_MASK : 0u;
     uint64_t deadline = tailrtc_now_ms() + 15000u;
