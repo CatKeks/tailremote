@@ -387,6 +387,7 @@ struct RenderCache {
     std::string updateState;
     double updateProgress = 0.0;
     std::wstring footerTooltip;
+    std::wstring audioTooltip;
     bool login = false;
     bool remoteUnlock = false;
     bool studioPCMAllowed = false;
@@ -433,7 +434,6 @@ void render(bool forceLayout) {
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
-        updateTooltipText(AudioOutput, L"Choose the local Windows render endpoint for remote PC audio (Opus and PCM). Changing it disconnects viewers. Inputs are listed only; no microphone capture.");
         updateTooltipText(StudioPCM, L"Allow remote viewers to request uncompressed PC audio. Does not enable microphone capture. Uncheck to revoke immediately.");
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
@@ -658,9 +658,15 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
-    set(AudioOutput, audioBusy ? L"PC audio: working…" : !model.audioRenderSupported ? L"PC audio: unavailable" :
+    std::wstring audioLabel=audioBusy ? L"PC audio: working…" : !model.audioRenderSupported ? L"PC audio: unavailable" :
         L"PC audio: " + (model.audioRender.explicitSelection && !model.audioRender.name.empty()
-            ? model.audioRender.name : L"System default"));
+            ? model.audioRender.name : L"System default");
+    if(!audioBusy&&!audioError.empty())audioLabel+=L" · selection failed";
+    set(AudioOutput,audioLabel);
+    const std::wstring audioTip=audioError.empty()
+        ? L"Choose the local Windows render endpoint for remote PC audio (Opus and PCM). Changing it disconnects viewers. Inputs are listed only; no microphone capture."
+        : audioError;
+    if(!c.initialized||c.audioTooltip!=audioTip){c.audioTooltip=audioTip;updateTooltipText(AudioOutput,audioTip);}
     enableIfChanged(AudioOutput, model.reachable && model.audioRenderSupported && !audioBusy);
     enableIfChanged(StudioPCM, model.reachable && !studioBusy);
     if (!c.initialized || model.login != c.login) {

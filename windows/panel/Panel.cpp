@@ -41,6 +41,7 @@ bool isPeerConnecting(const std::wstring &dns) {
 }
 int scrollY = 0;
 bool busy = false, settingsBusy = false, serviceBusy = false, studioBusy = false, audioBusy = false;
+std::wstring audioError;
 int width = 520, height = 464;
 std::optional<QrCode> qr;
 

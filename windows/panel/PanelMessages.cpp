@@ -355,10 +355,9 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             reinterpret_cast<std::optional<panel::AudioEndpointInventory>*>(b));
         if(!window||!IsWindow(w))return 0;
         if(!result||!result->has_value()){
-            audioBusy=false;render();
-            MessageBoxW(window,L"Could not list audio endpoints. Check the host connection.",
-                T(tv::i18n::Key::AppTitle).c_str(),MB_ICONWARNING);
-            refresh();return 0;
+            audioBusy=false;
+            audioError=L"Could not list audio endpoints. Check the host connection and click PC audio to retry.";
+            render();refresh();return 0;
         }
         model.audioRender=(*result)->selected;
         showAudioEndpointMenu(**result);
@@ -369,11 +368,14 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             reinterpret_cast<std::optional<panel::AudioRenderChoice>*>(b));
         audioBusy=false;
         if(!window||!IsWindow(w))return 0;
-        if(result&&result->has_value())model.audioRender=**result;
-        render();
-        if(!result||!result->has_value())MessageBoxW(window,L"Could not change the selected audio output. It may have been disconnected. Refresh the list and try again.",
-            T(tv::i18n::Key::AppTitle).c_str(),MB_ICONWARNING);
-        refresh();return 0;
+        if(result&&result->has_value()){
+            model.audioRender=**result;audioError.clear();
+        }else{
+            // The previous source stays selected. Give actionable local
+            // feedback without another modal dialog blocking the panel.
+            audioError=L"Could not change the selected audio output. It may have been disconnected. Click PC audio to refresh and retry.";
+        }
+        render();refresh();return 0;
     }
     case studioPCMDone: {
         studioBusy = false;

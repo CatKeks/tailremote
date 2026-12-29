@@ -546,7 +546,7 @@ void activate(int id) {
     }
     switch (id) {
     case AudioOutput: {
-        audioBusy=true;render();
+        audioError.clear();audioBusy=true;render();
         HWND owner=window;
         std::thread([owner]{
             auto result=std::make_unique<std::optional<panel::AudioEndpointInventory>>(panel::fetchAudioEndpoints());

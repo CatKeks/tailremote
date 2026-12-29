@@ -60,6 +60,7 @@ inline std::wstring peerFeedbackKey(const Peer &p) {
 }
 extern int scrollY;
 extern bool busy, settingsBusy, serviceBusy, studioBusy, audioBusy;
+extern std::wstring audioError;
 extern int width, height;
 extern std::optional<QrCode> qr;
 

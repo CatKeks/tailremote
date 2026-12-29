@@ -250,6 +250,9 @@ and revokes their capture/mic sessions. Reconnect in the browser and press
 Start PCM again if needed. If an explicitly selected endpoint is unplugged,
 disabled or no longer matches the selected identity, the app does not open a
 different output or input; the owner can restore System default or reselect.
+A rejected/unavailable selection leaves the previous choice visible, marks
+the local PC audio selector "selection failed", and gives a retry hint in its
+tooltip; no extra modal error dialog blocks the panel.
 Any in-flight stale session is denied after the selection epoch changes.
 
 The menu's **Windows inputs (listed only)** section shows the active input

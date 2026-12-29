@@ -423,7 +423,8 @@ public sealed class MockHostServer : IDisposable {
     public string SelectedAudioRenderId { get; private set; } = "";
     public int AudioSelectionCount { get; private set; }
     public int AudioEndpointFetchCount { get; private set; }
-    public bool RejectAudioSelection { get; set; }
+    public volatile bool RejectAudioSelection;
+    public int AudioRejectedSelectionCount { get; private set; }
     public bool DirectEnabled { get; set; }
     public int DirectPort { get; set; }
     public int RotateCount { get; private set; }
@@ -578,6 +579,7 @@ public sealed class MockHostServer : IDisposable {
                                 body.Contains("\"renderID\":\"render-interface\"") ? "render-interface" :
                                 body.Contains("\"renderID\":\"\"") ? "" : null;
                             if (next == null || !body.Contains("\"confirmDisconnect\":true") || RejectAudioSelection) {
+                                AudioRejectedSelectionCount++;
                                 code = 409; json = "{\"error\":\"selection rejected\"}";
                             } else {
                                 bool changed = next != SelectedAudioRenderId;
@@ -885,11 +887,14 @@ try {
     $menu=& $openAudio
     & $chooseAudioRow $menu 2 # try another named output
     & $replyAudioDialog 6
-    Write-Host "[Audio UI] awaiting asynchronous rejection dialog"
-    & $replyAudioDialog 1 # failed selection message
-    Wait-Until -Label 'failed output selection recovered UI' -Condition $readyAudio | Out-Null
+    Wait-Until -Label 'actual rejected endpoint request and visible inline failure' -TimeoutMs 7000 -Condition {
+        $p=$uia.Snapshot($hwnd)
+        return $server.AudioRejectedSelectionCount -eq 1 -and $p.ContainsKey('AudioOutput') -and
+            $p['AudioOutput'].Enabled -and $p['AudioOutput'].Name.StartsWith('PC audio: USB Interface (fixture)') -and
+            $p['AudioOutput'].Name.Contains('selection failed')
+    } | Out-Null
     if ($server.SelectedAudioRenderId -ne 'render-interface' -or $server.AudioSelectionCount -ne 1) { throw 'Rejected switch changed output' }
-    Write-Host "[Audio UI] rejected switch retained prior output"
+    Write-Host "[Audio UI] rejected switch retained prior output with visible failure feedback"
     $server.RejectAudioSelection=$false
 
     $menu=& $openAudio
