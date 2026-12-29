@@ -1,0 +1,61 @@
+name: Quinn native A/V deadline laboratory
+
+on:
+  push:
+    branches: [native-quinn-av-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-quinn-av-lab
+  cancel-in-progress: true
+
+jobs:
+  native-research:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    defaults:
+      run:
+        working-directory: native-quinn-lab
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Toolchain and locked dependency graph
+        run: |
+          set -euxo pipefail
+          rustc -Vv
+          cargo --version
+          if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
+          cargo tree --locked
+          echo 'LOCK_BEGIN'; cat Cargo.lock; echo 'LOCK_END'
+      - name: Wire, queue priority, adaptation and mutual TLS tests
+        run: cargo test --locked --release -- --nocapture
+      - name: Actual encrypted UDP, bandwidth limit, jitter, loss and mixed A/V
+        run: |
+          set -euxo pipefail
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo run --locked --release -- --seconds 5 | tee quinn-av-report.jsonl
+          else
+            cargo run --locked --release -- --seconds 2 --quick | tee quinn-av-report.jsonl
+          fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then file target/release/tailremote-quinn-lab.exe; else file target/release/tailremote-quinn-lab; fi
+      - name: Preserve reports and exact dependency lock (no binary release)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quinn-av-lab-${{ matrix.os }}
+          path: |
+            native-quinn-lab/quinn-av-report.jsonl
+            native-quinn-lab/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7

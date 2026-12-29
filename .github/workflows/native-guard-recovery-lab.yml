@@ -1,0 +1,65 @@
+name: Native Guard PCM recovery laboratory
+
+on:
+  push:
+    branches: [native-guard-recovery-adapter-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-guard-recovery-adapter-lab
+  cancel-in-progress: true
+
+jobs:
+  hybrid-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    defaults:
+      run:
+        working-directory: native-hybrid-lab
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned Rust graph, real bundled libopus, native toolchain
+        run: |
+          set -euxo pipefail
+          rustc -Vv
+          cargo --version
+          cmake --version
+          cargo fetch --locked
+          cargo tree --locked
+          sha256sum Cargo.lock
+      - name: Authenticated media, XOR repair, codec alignment and deadline tests
+        run: cargo test --locked --release -- --nocapture
+      - name: Actual encrypted UDP, real libopus, protection and mixed A/V
+        run: |
+          set -euxo pipefail
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo run --locked --release -- --seconds 5 --guarded-only | tee hybrid-report.jsonl
+          else
+            cargo run --locked --release -- --seconds 2 --quick --guarded-only | tee hybrid-report.jsonl
+            if [[ "$RUNNER_OS" == "Windows" ]]; then
+              cargo run --locked --release -- --case guard-transient-12s-192 | tee -a hybrid-report.jsonl
+            fi
+          fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then file target/release/tailremote-hybrid-pcm-lab.exe; else file target/release/tailremote-hybrid-pcm-lab; fi
+      - name: Preserve reports and exact dependency graph only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guard-recovery-lab-${{ matrix.os }}
+          path: |
+            native-hybrid-lab/hybrid-report.jsonl
+            native-hybrid-lab/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7
