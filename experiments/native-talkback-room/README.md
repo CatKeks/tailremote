@@ -73,3 +73,35 @@ driver, UI and interoperability with the current app remain future work.
 In particular program loopback capture of the OS mixer can pick up
 locally played voice unless a future endpoint/application route excludes
 it; the isolated software bus does not prove physical mix-minus.
+
+
+## Verified checkpoint
+
+Exact tested source: [`57eac0cefb162f9b579e12f9f516ba13f70698ae`](https://github.com/CatKeks/tailremote/commit/57eac0cefb162f9b579e12f9f516ba13f70698ae).
+[CI run 52621011589](https://github.com/CatKeks/tailremote/actions/runs/52621011589):
+Windows 2022 Release (job 162835246678), Ubuntu 24.04 Release and Debug
+(job 162835246527), all green. **10/10 tests per run**, 3 codec-failure unit
+regressions plus 7 actual integration tests. Rust 1.100.1, pinned crate
+graph fetched with `--locked`, actual bundled **libopus 1.6.1**.
+
+The first isolated run at `9453c8b9` had 7/7 passing, but independent code
+review identified a real exceptional-path failure: a local codec error
+could clear the only local permit before revoking the room's pending
+voice. This was fixed in `cb67f83b`; the final cumulative run exercises
+real pending Opus plus forced codec error, wrong generated shape, and
+fresh encoder-initialization failure. All revoke exact active grant,
+purge queued voice, invalidate earlier mix and deny stale reactivation.
+
+| Test | Result |
+| --- | --- |
+| Three-member route | 160 ticks × three uplinks and three mix-minus downlinks, 80 bytes per packet; 38,400 bytes each direction and 460,800 real decoded mono samples total (3.2 s per listener) |
+| One active speaker | zero self contributor/samples/downlink bytes; identical real downlink payload and decoded samples for both other listeners; no bytes before consent |
+| Three distinct mathematical tones | after host + client lossy Opus stages, minimum self-frequency exclusion 59.82 dB (Windows), 59.91 dB (Ubuntu) relative to weaker wanted tone; 14 dB test floor. Host mix exclusion 61.71–69.27 dB. Spectral measurements are synthetic, not acoustic echo-cancellation or isolation guarantees |
+| Gain and revoke | listener-only 0.25 gain exact against independent current decoded source, zero-gain listener mute leaves other listener unaffected; fresh vs reused downstream codecs byte/sample equal after revoke |
+| Safety and bounds | 3 slots/source (60 ms of samples, not measured latency), wrong sender/epoch/sequence/time, replay, invalid packet structure/stereo/duration rejected; missing packet zero; no auto re-enable on rejoin |
+| Program independence | 24 ticks separately encoded stereo PCM/real Opus fixture bytes identical to independent reference across mode transitions; 17 authorized Talkback packets and abstract priority Control > Voice > Program |
+
+No real voice capture, wave/audio file, external recipient or socket was
+used. No application installer is produced by this lab. The measured
+fixture duration is not end-to-end delay; physical and network validation
+remain unperformed.
