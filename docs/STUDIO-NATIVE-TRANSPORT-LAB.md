@@ -42,11 +42,57 @@ Run in disposable lab only:
     go test -v .
     go run . -seconds 8
 
-The branch CI checks Linux real QUIC, native Windows smoke and cross-compilation of Linux/Windows/macOS Intel/ARM. Results to be recorded from the run, not presumed.
+The branch CI checks Linux real QUIC, native Windows smoke and cross-compilation of Linux/Windows/macOS Intel/ARM. Verified run and exact results are below.
 
 ## Lab 2: upstream AOO callback-only comparator
 
 Build exact upstream commit dc2a5be2962ba02d6cebe297f31f2774f34e7bc7 with CMake, networking, Opus, server, physical-device examples and plugins disabled; C++ harness routes the source/sink packets **in memory only**, not on the network. Test fixed 120-frame 44.1/16 or 48/24 capture/receive blocks using distinct ascending stereo sample markers; dynamic resampling and resend disabled for clear initial comparison. The harness estimates approximate unique played markers, not exact integer bits or real audio quality. It simulates local, fixed RTT50 and reorder 25–70 ms; uses buffer sizes explicitly reported in source. Distinguish AOO event counters from network packet loss and note startup/tail silence. Actual secure AOO-over-QUIC, clock drift tests, retransmit time budgets, sample-level A/V alignment and native device APIs are future gates. If AOO compiles but the callback comparator fails, record the exact blocker rather than claiming integration.
+
+## Measured result (29 Dec 2026)
+
+All three jobs in [run 52559676911](https://github.com/CatKeks/tailremote/actions/runs/52559676911) passed at source commit **afc9eee716e89a0cb6452f29bab59dc453cf054a**. The Linux benchmark [job log](https://github.com/CatKeks/tailremote/actions/runs/52559676911/job/162623268295) used Go 1.26.12 / quic-go v0.66.0; go mod verify, Go race detector tests (wire profiles, replay, profile validation and mTLS wrong client CA / missing client cert / wrong server CA), and go vet passed. No unauthorized session reached Start. This is measured in the test harness, not user's computers.
+
+### QUIC actual UDP encrypted experiment — Linux, 8 s per row
+
+| Case | Generated / valid exact received | App queue / expiry / API drops | Reordered received | Capture-to-arrival p95 / max (ms) | Received ≤150 ms | Control echoed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 44.1/16 local | 2940 / 2940 | 0 / 0 / 0 | 0 | 10.18 / 11.16 | 2940 | 171/171 |
+| 48/24 fixed 25 ms each way | 3200 / 3200 | 0 / 0 / 0 | 0 | 34.26 / 34.82 | 3200 | 171/171 |
+| 44.1/16 fixed 70 ms each way | 2940 / 2940 | 0 / 0 / 0 | 0 | 80.52 / 82.16 | 2940 | 171/171 |
+| 44.1/16 25–70 ms ordered | 2940 / 2940 | 0 / 0 / 0 | 0 | 75.03 / 80.41 | 2940 | 171/171 |
+| 44.1/16 25–70 ms reordered, zero injected loss | **2940 / 2940** | **0 / 0 / 0** | **1743** | **75.40 / 81.61** | **2940** | 171/171 |
+| 48/24 25–70 ms reordered, nominal 0.5% encrypted UDP loss | **3200 / 2592** | **590 / 0 / 0** | 1833 | **230.67 / 294.13** | **1394** | 171/171 |
+
+No malformed packets, replay-window rejects, unexpected proxy peers, oversized UDP packets or proxy queue overflow in any case. The loss case proxy actually dropped 31 of 5052 encrypted UDP packets (both directions, not PCM packets); of 2610 admitted media messages, 2592 were received before the 800 ms drain limit. Peak blocking SendDatagram call 62.17 ms; app queue reached 8, QUIC cwnd 20,843 bytes, p99 age 255.13 ms, control p99 RTT 222.56 ms. Compare with zero-loss reordered 44.1/16: max send API call 0.219 ms, QUIC cwnd 48,000 bytes, p99 capture-to-arrival age 78.89 ms, control p99 RTT 138.93 ms.
+
+**Interpretation:** correct QUIC loss accounting under reordering successfully kept all datagrams in the zero-loss synthetic path. Prior [SCTP classified experiment](https://github.com/CatKeks/tailremote/actions/runs/52556887418) reported 2006 of 2940 sender admission rejects under a similar variable reordering workload, despite zero simulated network loss; all were congestion-window rejects. Current QUIC proof is encouraging for *this specific failure mode*. However, runs use different transport/coalescing, scheduling and random UDP packet traces; no simultaneous video, real endpoint or network bandwidth measurement. They are **not a fair final product benchmark**. At 48/24 plus injected loss, QUIC still had 608 missing messages (19% of generated), and 1198 of the valid received messages arrived after 150 ms. Lossless delivery/low delay cannot be guaranteed under congestion. Do not present this as stable studio playback yet.
+
+A further QUIC candidate is [Quinn](https://github.com/quinn-rs/quinn) (Rust, MIT/Apache-2.0, tested on Linux/macOS/Windows). Its [nonblocking send_datagram and send-buffer configuration](https://docs.rs/quinn/latest/quinn/struct.TransportConfig.html) explicitly allow dropping oldest unsent datagrams to admit latest data, unlike quic-go's fixed 32-message blocking queue. Compare the same constrained/reordered/loss test with a small bounded byte queue and make intentional expiry visible. This may reduce stale *age*, not recreate lost PCM. Add congestion feedback, low-bandwidth profiles/Opus selection, and playout deadline budget rather than silently dropping samples. Preserve strict raw PCM mode without hidden resampling or concealment.
+
+### Native Windows smoke and executable architecture
+
+The [native Windows runner](https://github.com/CatKeks/tailremote/actions/runs/52559676911/job/162623268109) passed the same strict wire/auth tests and real two-second loopback runs: 735/735 exact at 44.1/16 local; 735/735 under zero-loss 25–70 ms reordering, 411 received out of order, zero drops/replay/malformed, p95 74.92 ms / max 79.53 ms; 42/42 reliable probes. The isolated Linux job cross-built stripped pure-Go executables:
+
+| Target | Verified file format / architecture | bytes |
+| --- | --- | ---: |
+| Windows x64 | PE32+ x86-64 console | 6,635,008 |
+| Mac Intel | Mach-O 64-bit x86_64 | 6,622,080 |
+| Mac Apple Silicon | Mach-O 64-bit arm64 | 6,058,146 |
+| Linux x64 | stripped static ELF x86-64 | 6,512,802 |
+
+No signed release, Mac runtime test, native hardware capture or user-device install. These sizes are an audio transport **lab** including its test harness, not the existing 0.5 MB host. Evaluate native app packaging and size independently.
+
+### AOO callback-only result — Linux, 2 s per row
+
+The [AOO job](https://github.com/CatKeks/tailremote/actions/runs/52559676911/job/162623267732) compiled the pinned library with AOO_NET=OFF and no Opus/physical audio. Static libaoo.a 841,824 bytes and probe executable 461,792 bytes, as built. AOO binary messages were ≤504 bytes (16-bit), ≤744 (24-bit).
+
+| Synthetic callback path | profile; configured AOO sink latency | Unique approximate marker blocks / generated | Drop events | underrun / overrun events |
+| --- | --- | ---: | ---: | ---: |
+| local | 44.1/16; 60 ms | 735 / 735 | 0 | 0 / 0 |
+| fixed 25 ms each way | 48/24; 100 ms | 800 / 800 | 0 | 0 / 0 |
+| variable 25–70 ms, reordered | 44.1/16; 110 ms | 733 / 735 | 2 | 0 / 0 |
+
+All forward messages reached the simulated endpoints (741/741, 806/806, 743/743 respectively), zero queue overflow, unexpected endpoints, duplicate markers or non-marker blocks; measured all **approximate** float marker samples, no assertion about raw PCM bit-for-bit conversion. Dynamic resampling and resend disabled. Silent blocks across initial buffer and a 650 ms drain are not an audible glitch measurement. This is not a network comparison with QUIC; it establishes actual AOO source/sink packet callbacks and playout with the proposed embedding mechanism. AOO's own library remains alpha; secure AOO-over-carrier integration is the next experiment.
 
 ## Next milestones
 
