@@ -47,7 +47,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
                  Input::InputSink inputSink, void* inputSinkCtx, std::optional<StudioPCMProfile> studioPCM,
                  std::optional<StudioMicSelection> studioMic)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
-      studioProfile_(studioPCM), studioMicSelection_(std::move(studioMic)), fps_(fps), maxBitrate_(maxBitrate),
+      renderSelection_(audioRenderSelection()),studioProfile_(studioPCM), studioMicSelection_(std::move(studioMic)), fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
       lastTargetBitrate_(std::min(kDefaultBweStartBps, std::max(kMinBitrateBps, maxBitrate))),
       displayId_(display_.id) {
@@ -137,6 +137,17 @@ void Session::closeSession() {
     input_.close();
 }
 
+void Session::retireAudioRenderSelection(){
+    // The local owner changed the endpoint epoch. Do not destroy transport
+    // under the host map lock; close and stop producers before releasing refs.
+    if(audioRenderSelectionCurrent(renderSelection_))return;
+    closeSession();
+    std::lock_guard lock(negotiation_);
+    loopback_.stop();
+    studioLoopback_.stop();
+    studioMicRenderer_.stop();
+}
+
 StudioPCMHostDiag Session::studioPCMDiagnostics() const {
     StudioPCMHostDiag d;
     if (!studioProfile_) return d;
@@ -152,6 +163,8 @@ bool Session::startStudioPCM() {
     std::lock_guard lock(negotiation_);
     auto fail=[this](const char* reason){studioState_.store(reason,std::memory_order_release);return false;};
     if (!studioProfile_) return fail("not-selected");
+    if (!audioRenderSelectionCurrent(renderSelection_)) return fail("render-selection-changed");
+    if (renderEndpointFailed_.load(std::memory_order_acquire)) return fail("render-endpoint-unavailable");
     if (!studioPCMHostAuthorized(studioProfile_->authorization)) return fail("host-opt-in-off");
     if (!transport_ || closed_.load(std::memory_order_acquire)) return fail("session-closed");
     if (studioRevoked_.load(std::memory_order_acquire)) return fail("revoked");
@@ -162,10 +175,12 @@ bool Session::startStudioPCM() {
     const bool started = studioLoopback_.start(*studioProfile_,
         [this](const uint8_t* packet,size_t len) {
             return !closed_.load(std::memory_order_acquire) && !studioRevoked_.load(std::memory_order_acquire) &&
+                audioRenderSelectionCurrent(renderSelection_)&&!renderEndpointFailed_.load(std::memory_order_acquire)&&
                 studioPCMHostAuthorized(studioProfile_->authorization) && tailrtc_studio_pcm_enqueue(transport_,packet,len)==0;
         },
         [this] {
             return !closed_.load(std::memory_order_acquire) && !studioRevoked_.load(std::memory_order_acquire) &&
+                audioRenderSelectionCurrent(renderSelection_)&&!renderEndpointFailed_.load(std::memory_order_acquire)&&
                 studioPCMHostAuthorized(studioProfile_->authorization) && tailrtc_studio_pcm_tx_ready(transport_);
         },
         [this] {
@@ -173,12 +188,16 @@ bool Session::startStudioPCM() {
             studioRevoked_.store(true,std::memory_order_release);
             tailrtc_studio_pcm_revoke_tx(transport_);
             if (!closed_.load(std::memory_order_acquire)) sendMessage("studio-pcm-failed");
-        });
-    if (!started || closed_.load(std::memory_order_acquire) || !studioPCMHostAuthorized(studioProfile_->authorization)) {
+        },renderSelection_);
+    if (!started || closed_.load(std::memory_order_acquire) || !studioPCMHostAuthorized(studioProfile_->authorization) ||
+        !audioRenderSelectionCurrent(renderSelection_) || renderEndpointFailed_.load(std::memory_order_acquire)) {
         studioRevoked_.store(true,std::memory_order_release);
         tailrtc_studio_pcm_revoke_tx(transport_);
         studioLoopback_.stop();
-        return fail(!studioPCMHostAuthorized(studioProfile_->authorization)?"host-opt-in-off":started?"session-closed":"capture-init-failed");
+        return fail(!studioPCMHostAuthorized(studioProfile_->authorization)?"host-opt-in-off":
+            !audioRenderSelectionCurrent(renderSelection_)?"render-selection-changed":
+            renderEndpointFailed_.load(std::memory_order_acquire)?"render-endpoint-unavailable":
+            started?"session-closed":"capture-init-failed");
     }
     auto opening=studioState_.load(std::memory_order_acquire);
     if (std::string_view(opening)=="capture-opening")
@@ -200,18 +219,19 @@ void Session::stopStudioPCM() {
 bool Session::startStudioMic() {
     std::lock_guard lock(negotiation_);
     auto current=studioMicHostSelection();
-    if(!studioMicSelection_||!current||current->id!=studioMicSelection_->id||
+    if(!audioRenderSelectionCurrent(renderSelection_)||!studioMicSelection_||!current||
+       (renderSelection_.explicitSelection()&&renderSelection_.id==current->id)||current->id!=studioMicSelection_->id||
        current->name!=studioMicSelection_->name||!transport_||
        studioMicRevoked_.load(std::memory_order_acquire)||closed_.load(std::memory_order_acquire)||
        !tailrtc_studio_pcm_rx_ready(transport_))return false;
     if(studioMicRenderer_.running())return true;
     bool started=studioMicRenderer_.start(*studioMicSelection_,
-        [this]{return !closed_.load(std::memory_order_acquire)&&!studioMicRevoked_.load(std::memory_order_acquire)&&
+        [this]{return audioRenderSelectionCurrent(renderSelection_)&&!closed_.load(std::memory_order_acquire)&&!studioMicRevoked_.load(std::memory_order_acquire)&&
                        tailrtc_studio_pcm_rx_ready(transport_);},
         [this]{studioMicRevoked_.store(true,std::memory_order_release);tailrtc_studio_pcm_revoke_rx(transport_);
                if(!closed_.load(std::memory_order_acquire))sendMessage("studio-mic-failed");});
     // Renderer validation and initialization completed BEFORE any PCM callback is authorized.
-    if(!started||closed_.load(std::memory_order_acquire)||!tailrtc_studio_pcm_activate_rx(transport_)){
+    if(!started||!audioRenderSelectionCurrent(renderSelection_)||closed_.load(std::memory_order_acquire)||!tailrtc_studio_pcm_activate_rx(transport_)){
         studioMicRevoked_.store(true,std::memory_order_release);
         tailrtc_studio_pcm_revoke_rx(transport_);
         studioMicRenderer_.stop();
@@ -227,7 +247,7 @@ void Session::stopStudioMic() {
 }
 void Session::onStudioMicPacketCb(void* ud,uint32_t seq,uint64_t frame,const int32_t* samples,size_t count) {
     auto* self=static_cast<Session*>(ud);
-    if(!self||self->closed_.load(std::memory_order_acquire)||self->studioMicRevoked_.load(std::memory_order_acquire))return;
+    if(!self||!audioRenderSelectionCurrent(self->renderSelection_)||self->closed_.load(std::memory_order_acquire)||self->studioMicRevoked_.load(std::memory_order_acquire))return;
     self->studioMicRenderer_.submit(seq,frame,samples,count);
 }
 
@@ -370,13 +390,27 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
 }
 
 void Session::syncAudioLocked(bool wantAudio) {
-    if (wantAudio) {
+    if (!audioRenderSelectionCurrent(renderSelection_) || closed_.load(std::memory_order_acquire))
+        wantAudio=false;
+    if (wantAudio&&!renderEndpointFailed_.load(std::memory_order_acquire)) {
+        auto failEndpoint=[this]{
+            if(!audioRenderSelectionCurrent(renderSelection_)||closed_.load(std::memory_order_acquire))return;
+            if(renderEndpointFailed_.exchange(true,std::memory_order_acq_rel))return;
+            if(studioProfile_&&transport_){
+                studioState_.store("render-endpoint-unavailable",std::memory_order_release);
+                studioRevoked_.store(true,std::memory_order_release);
+                tailrtc_studio_pcm_revoke_tx(transport_);
+                sendMessage("studio-pcm-failed");
+            }
+        };
         if (!loopback_.running()) {
-            loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
-                if (closed_.load(std::memory_order_acquire) ||
+            const bool started=loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
+                if (closed_.load(std::memory_order_acquire) || !audioRenderSelectionCurrent(renderSelection_) ||
+                    renderEndpointFailed_.load(std::memory_order_acquire) ||
                     !connected_.load(std::memory_order_acquire) || !transport_ || !opusData || len == 0) return;
                 tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
-            });
+            },renderSelection_,failEndpoint);
+            if(!started&&renderSelection_.explicitSelection())failEndpoint();
         }
     } else if (loopback_.running()) {
         loopback_.stop();
@@ -388,6 +422,10 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
                      const std::string& codec, const std::string& preferredCodec, bool direct,
                      int hevcLevel, int maxWidth, int maxHeight, bool hdr) {
     std::lock_guard lock(negotiation_);
+    if(!audioRenderSelectionCurrent(renderSelection_)||closed_.load(std::memory_order_acquire)){
+        errOut="Audio render selection changed; reconnect";
+        return false;
+    }
     if (!transport_) {
         errOut = "Session is closed";
         return false;

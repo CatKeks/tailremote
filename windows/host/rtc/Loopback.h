@@ -5,17 +5,26 @@
 #include <functional>
 #include <thread>
 #include "StudioPCMOptions.h"
+#include "AudioRenderSelection.h"
 #include "StudioMicBuffer.h"
 #include <string>
 #include <vector>
 
 namespace tv {
+// Host-local only: IDs and labels must never be exposed to a remote viewer.
+std::vector<AudioRenderEndpoint> audioRenderEndpoints();
+std::vector<AudioCaptureEndpoint> audioCaptureEndpoints();
+AudioRenderSelection audioRenderSelection();
+bool setAudioRenderSelection(const std::wstring& id);
+bool audioRenderSelectionCurrent(const AudioRenderSelection& selection);
+
 class Loopback {
 public:
     using PacketCallback = std::function<void(const uint8_t* opusData, size_t len, uint32_t rtpTs48k)>;
 
     ~Loopback() { stop(); }
-    bool start(PacketCallback onPacket);
+    using FailureCallback = std::function<void()>;
+    bool start(PacketCallback onPacket, AudioRenderSelection selection=audioRenderSelection(), FailureCallback failure={});
     void stop();
     bool running() const { return running_.load(std::memory_order_relaxed); }
 
@@ -30,7 +39,8 @@ public:
     using KeepRunning = std::function<bool()>;
     using FailureCallback = std::function<void()>;
     ~StudioLoopback() { stop(); }
-    bool start(StudioPCMProfile profile, PacketCallback emit, KeepRunning keepRunning, FailureCallback failure);
+    bool start(StudioPCMProfile profile, PacketCallback emit, KeepRunning keepRunning, FailureCallback failure,
+               AudioRenderSelection selection=audioRenderSelection());
     void stop();
     bool running() const { return running_.load(std::memory_order_acquire); }
 private:
@@ -39,7 +49,7 @@ private:
 };
 
 struct StudioMicSelection { std::wstring id,name; };
-struct StudioRenderEndpoint { std::wstring id,name; bool isDefault=false; };
+using StudioRenderEndpoint = AudioRenderEndpoint;
 std::optional<StudioMicSelection> studioMicHostSelection();
 std::vector<StudioRenderEndpoint> studioMicRenderEndpoints();
 

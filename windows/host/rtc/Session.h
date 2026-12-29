@@ -59,6 +59,9 @@ public:
             std::optional<StudioMicSelection> studioMic = std::nullopt);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+    const AudioRenderSelection& audioRenderSelectionSnapshot() const {return renderSelection_;}
+    bool audioRenderEndpointFailed() const {return renderEndpointFailed_.load(std::memory_order_acquire);}
+    void retireAudioRenderSelection();
     std::optional<StudioPCMProfile> studioProfile() const { return studioProfile_; }
     StudioPCMHostDiag studioPCMDiagnostics() const;
     bool startStudioPCM();
@@ -109,6 +112,8 @@ private:
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;
+    const AudioRenderSelection renderSelection_;
+    std::atomic_bool renderEndpointFailed_{false};
     Loopback loopback_;
     StudioLoopback studioLoopback_;
     const std::optional<StudioPCMProfile> studioProfile_;
