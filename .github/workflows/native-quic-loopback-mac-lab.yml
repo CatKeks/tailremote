@@ -1,0 +1,51 @@
+name: Native localhost QUIC process laboratory (macOS)
+on:
+  push:
+    branches: [native-quic-loopback-mac-lab]
+permissions:
+  contents: read
+concurrency:
+  group: native-quic-loopback-mac-lab
+  cancel-in-progress: true
+jobs:
+  mac-transport:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native arm64 or x86_64 locked Rust, Opus and OpenH264
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p ci-reports
+          cd native-hybrid-lab
+          rustc -Vv | tee ../ci-reports/rust-platform.txt
+          cargo fetch --locked
+          cargo test --locked --release --features loopback -- --nocapture | tee ../ci-reports/loopback-mac.log
+          cargo build --locked --release --features loopback --bin tailremote-loopback-host
+          file target/release/tailremote-loopback-host | tee ../ci-reports/host-architecture.txt
+          otool -L target/release/tailremote-loopback-host | tee ../ci-reports/host-linked-libs.txt
+          otool -l target/release/tailremote-loopback-host | tee ../ci-reports/host-load-commands.txt
+          minos="$(otool -l target/release/tailremote-loopback-host | awk '/LC_BUILD_VERSION/{found=1} found&&/minos/{print $2;exit}')"
+          python3 - "$minos" <<'PY'
+          import sys
+          v=tuple(map(int,sys.argv[1].split('.')))
+          assert v <= (13,0,0), v
+          print("Binary deployment minimum",sys.argv[1],"; runner executes macOS 15, not physical Ventura.")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-independent-quic-${{ matrix.os }}
+          path: ci-reports/
+          retention-days: 7
+          if-no-files-found: warn
