@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
+import { AUDIO_PROFILES, effectiveAudioProfile } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -55,6 +56,7 @@ export function renderStreamPanel({
   getCurrent,
   save,
   setDataSaver,
+  selectAudioProfile,
   refreshHud,
   subscribeRtcStats,
   getLatestRtcStats,
@@ -77,6 +79,95 @@ export function renderStreamPanel({
     if (modeButtons[1]) modeButtons[1].setAttribute('aria-pressed', String(Boolean(isSaver)));
   };
   content.append(el('p', t('panel.streamModeDesc'), 'sub'));
+  const audioRow=el('div',null,'field');
+  const audioLabel=el('label','Audio quality');
+  audioLabel.htmlFor='studioAudioProfile';
+  const audioSelect=el('select');
+  audioSelect.id='studioAudioProfile';
+  const audioTitle=value=>value==='opus'?'Standard Opus':`PCM ${Number(value.split('-')[0])/1000} kHz / ${value.split('-')[1]}-bit`;
+  for(const value of AUDIO_PROFILES) {
+    const option=el('option',audioTitle(value));
+    option.value=value; audioSelect.append(option);
+  }
+  audioSelect.value=effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile});
+  audioRow.append(audioLabel,audioSelect);
+  content.append(audioRow);
+  const audioStatus=el('p',null,'sub');
+  audioStatus.id='studioAudioStatus';
+  audioStatus.setAttribute('role','status');
+  content.append(audioStatus);
+  const audioHelp=el('p',null,'sub');
+  content.append(audioHelp);
+  const studioStartRow=el('div',null,'modeActions');
+  studioStartRow.hidden=true;
+  const studioStart=el('button','Start PCM','panelActionBtn');
+  studioStart.id='studioAudioAction';
+  studioStart.type='button';
+  studioStartRow.append(studioStart);
+  content.append(studioStartRow);
+  let profilePending=false, choiceError=false, disposed=false;
+  async function changeAudioProfile(value,retry=false) {
+    if(profilePending)return;
+    profilePending=true;choiceError=false;renderStudioControl(getCurrent());
+    try {
+      if(!await selectAudioProfile(value,retry))choiceError=true;
+    } catch { choiceError=true; }
+    finally {
+      profilePending=false;
+      if(!disposed)renderStudioControl(getCurrent());
+    }
+  }
+  audioSelect.onchange=()=>void changeAudioProfile(audioSelect.value);
+  studioStart.onclick=()=>{
+    const session=getCurrent();
+    const stage=session?.studio?.diagnostics?.().stage;
+    if(!getPrefs()?.audio)return;
+    if(stage==='waiting-gesture'&&session.pc?.connectionState==='connected') {
+      // Only this explicit button can authorize capture, not changing
+      // quality, opening the panel, moving the remote mouse or typing.
+      studioStart.disabled=true;
+      void session.studio.start(session.id);
+    } else if(['starting','awaiting-packets','active'].includes(stage)) {
+      studioStart.disabled=true;
+      void session.studio.stop();
+    } else {
+      void changeAudioProfile(audioSelect.value,true);
+    }
+    renderStudioControl(getCurrent());
+  };
+  function renderStudioControl(session) {
+    const p=getPrefs();
+    if(!p||disposed)return;
+    const value=effectiveAudioProfile({search:location.search,audioProfile:p.audioProfile});
+    if(!profilePending)audioSelect.value=value;
+    audioSelect.disabled=profilePending;
+    audioSelect.setAttribute('aria-busy',String(profilePending));
+    const host=getHost();
+    const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
+    const policy=session?.audioPolicySnapshot?.();
+    const stage=d?.stage;
+    const enabled=host?.studioPCMVersion===2;
+    const supported=host?.platform==='windows' || (host?.platform==='macos' && host?.studioPCMRates?.includes(Number(value.split('-')[0])));
+    const selected=audioTitle(value);
+    const opus=policy?.wanted&&policy.opusEnabled&&!policy.videoMuted;
+    const actual=!p.audio?'Sound off':session?.studio?.active?'PCM active':opus?'Opus output':session?.id?'Awaiting audio':'Connecting…';
+    const currentProfile=d?.selected&&`PCM ${d.selected.rate/1000} kHz / ${d.selected.bits}-bit`;
+    const detail=profilePending?'Changing quality…':choiceError?'Connection could not be refreshed. Retry PCM.':
+      [actual, currentProfile&&'Negotiated: '+currentProfile, value!=='opus'&&stage&&stage!=='active'&&stage!=='opus'?stage:'',value!=='opus'&&d?.reason].filter(Boolean).join(' · ');
+    const status=`Selected: ${selected} · ${detail}`;
+    if(audioStatus.textContent!==status)audioStatus.textContent=status;
+    const hint=value==='opus'?
+      (host?.platform==='windows'?'Standard compressed stereo (128 kbps on this Windows host).':'Standard compressed stereo.'):
+      !supported?'This PCM profile is not supported on this host. Opus stays available.':
+      !enabled?'On the remote PC, enable “Allow Studio PCM audio” in the local TailRemote panel, then press Retry PCM.':
+      !p.audio?'Turn Sound on, then explicitly press Start PCM.':
+      'Uncompressed stereo. Opus plays until PCM starts; Stop PCM returns to Opus. A quality change reconnects.';
+    if(audioHelp.textContent!==hint)audioHelp.textContent=hint;
+    const busy=['starting','awaiting-packets','active'].includes(stage);
+    studioStartRow.hidden=value==='opus'||!p.audio;
+    studioStart.textContent=busy?'Stop PCM':stage==='waiting-gesture'?'Start PCM':'Retry PCM';
+    studioStart.disabled=profilePending || !session || (stage==='waiting-gesture'&&session.pc?.connectionState!=='connected');
+  }
   segmentedField(
     content,
     t('panel.statsHud'),
@@ -121,19 +212,6 @@ export function renderStreamPanel({
   const studioViewer = reading('Studio PCM');
   const studioPlayout = reading('Studio Playout');
   const studioHost = reading('Studio Host');
-  const studioStartRow=el('dd',null,'relay-fix-row');
-  studioStartRow.hidden=true;
-  const studioStart=el('button','Start PCM','relay-fix-btn');
-  studioStart.type='button';
-  studioStartRow.append(studioStart);
-  readings.append(studioStartRow);
-  studioStart.onclick=()=>{
-    const session=getCurrent();
-    if(getPrefs()?.audio && session?.studio?.diagnostics?.().stage==='waiting-gesture') {
-      studioStart.disabled=true;
-      void session.studio.start(session.id);
-    }
-  };
   const relayFixRow = el('dd', null, 'relay-fix-row');
   relayFixRow.hidden = true;
   const relayFixBtn = el('button', t('panel.relayFixAction'), 'relay-fix-btn');
@@ -148,8 +226,7 @@ export function renderStreamPanel({
   const count = v => Number.isSafeInteger(v)&&v>=0 ? v : 0;
   function renderStudioViewer(session) {
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
-    studioStartRow.hidden=!(d?.stage==='waiting-gesture' && getPrefs()?.audio);
-    studioStart.disabled=!session || session.pc?.connectionState!=='connected';
+    renderStudioControl(session);
     if(!d||d.stage==='opus'){
       studioViewer.textContent='Opus (not requested)';
       studioPlayout.textContent='No PCM playout';
@@ -320,9 +397,15 @@ export function renderStreamPanel({
     });
   }
 
+  renderStudioControl(getCurrent());
+  const audioTimer=setInterval(()=> {
+    if(panel.open&&audioSelect.isConnected)renderStudioControl(getCurrent());
+  },400);
   return {
     syncDataSaverUi,
     dispose() {
+      disposed=true;
+      clearInterval(audioTimer);
       stopStats?.();
       stopStats = null;
       clearTimeout(relayCopyTimer);

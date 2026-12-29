@@ -205,8 +205,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const auto requestedStudio = offer["studioPCM"];
         if (requestedStudio.isObject() && requestedStudio["version"].isInt() &&
             requestedStudio["rate"].isInt() && requestedStudio["bits"].isInt()) {
-            studio = selectStudioPCM(studioPCMHostEnabled(), offer.boolean("audio",false),
+            const auto authorization = studioPCMHostAuthorization();
+            studio = selectStudioPCM((authorization & 1u) != 0, offer.boolean("audio",false),
                 requestedStudio["version"].i64(), requestedStudio["rate"].i64(), requestedStudio["bits"].i64());
+            if (studio) studio->authorization = authorization;
         }
         std::optional<StudioMicSelection> mic;
         auto micSelected=studioMicHostSelection();

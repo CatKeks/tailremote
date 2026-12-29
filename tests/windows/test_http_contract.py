@@ -455,6 +455,35 @@ class HTTPContract(unittest.TestCase):
             self.assertEqual(self.request(path, 'POST', {}, b'{"start":true}')[0], 403)
             self.assertEqual(self.post(path, b'{"start":true}')[0], 404)
 
+    def test_studio_pcm_permission_is_local_volatile_and_reversible(self):
+        path = '/api/studio/pcm'
+        caps = json.loads(self.request('/api/status')[2])
+        self.assertIs(caps['studioPCMAllowed'], False)
+        self.assertNotIn('studioPCMVersion', caps)
+        self.assertEqual(self.post(path, b'{"enabled":true}', include_local_key=False)[0], 403)
+        self.assertEqual(self.post(path, b'{"enabled":true}', headers={'Origin':'http://wrong.test'})[0], 403)
+        for payload in [b'{}', b'{"enabled":"true"}', b'{"enabled":1}', b'{']:
+            self.assertEqual(self.post(path, payload)[0], 400)
+        p, token = self.enable()
+        direct = {'Cookie':'tr_direct='+token, 'Origin':f'http://127.0.0.1:{p}'}
+        self.assertEqual(self.post(path,b'{"enabled":true}',headers=direct,port=p)[0],403)
+        caps = json.loads(self.request('/api/status',headers=direct,port=p)[2])
+        self.assertNotIn('studioPCMAllowed',caps)
+        self.assertNotIn('studioPCMVersion',caps)
+        for enabled in (True, False, True, False):
+            result = self.post(path,json.dumps({'enabled':enabled}).encode())
+            self.assertEqual(result[0],200)
+            self.assertIs(json.loads(result[2])['enabled'],enabled)
+            caps = json.loads(self.request('/api/status')[2])
+            self.assertIs(caps['studioPCMAllowed'],enabled)
+            self.assertEqual(caps.get('studioPCMVersion'),2 if enabled else None)
+            self.assertNotIn('studioMicVersion',caps)
+            remote = json.loads(self.request('/api/status',headers=direct,port=p)[2])
+            self.assertNotIn('studioPCMAllowed',remote)
+            self.assertEqual(remote.get('studioPCMVersion'),2 if enabled else None)
+            self.assertNotIn('studioMicVersion',remote)
+        self.assertEqual(self.post(path,b'{"enabled":true}',headers=direct,port=p)[0],403)
+
     def test_studio_mic_endpoint_list_is_host_local(self):
         path = '/api/studio/mic-endpoints'
         self.assertEqual(self.request(path, include_local_key=False)[0], 403)

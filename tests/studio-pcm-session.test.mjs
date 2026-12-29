@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard} from '../web/studio-pcm-session.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
@@ -18,6 +18,23 @@ test('gates require host opt-in, exact Windows/Mac profile, explicit URL, audio 
   assert.equal(chooseStudioPCM({...offer,host:mac,search:'?studioPCM=44100-24'}),null);
 });
 
+test('explicit quality preference all PCM profiles, mute/default-deny, legacy query precedence',()=>{
+  const base={host,audio:true,search:'',secureContext:true};
+  assert.equal(effectiveAudioProfile({}), 'opus');
+  assert.equal(chooseStudioPCM(base),null);
+  for(const key of AUDIO_PROFILES.filter(key=>key!=='opus')){
+    const [rate,bits]=key.split('-').map(Number);
+    assert.deepEqual(chooseStudioPCM({...base,audioProfile:key}),{rate,bits});
+    assert.equal(chooseStudioPCM({...base,audioProfile:key,audio:false}),null);
+    assert.equal(chooseStudioPCM({...base,audioProfile:key,host:{platform:'windows'}}),null);
+    assert.equal(chooseStudioPCM({...base,audioProfile:key,suppressed:true}),null);
+  }
+  assert.equal(chooseStudioPCM({...offer,audioProfile:'opus'}),null);
+  assert.deepEqual(chooseStudioPCM({...offer,audioProfile:'44100-16'}),{rate:44100,bits:16});
+  assert.equal(effectiveAudioProfile({search:offer.search,audioProfile:'opus'}),'opus');
+  assert.equal(effectiveAudioProfile({search:offer.search,audioProfile:null}),'48000-24');
+  assert.equal(normalizeAudioProfile('256'),null);
+});
 function fakeEnvironment({startFails=false,stopFails=false}={}) {
   const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[], gainAtTransition=[];
   let gainNode=null;

@@ -32,6 +32,7 @@ struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
+    bool studioPCMAllowed = false;
     bool directEnabled = false;
     int directPort = 7444;
     std::wstring directError;
@@ -146,6 +147,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
         if (!pid.empty()) s.controllingPeerIds.push_back(std::move(pid));
     });
     s.login = status.boolean("launchAtLogin", false);
+    s.studioPCMAllowed = status.boolean("studioPCMAllowed", false);
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
@@ -170,6 +172,14 @@ inline Snapshot fetch(std::optional<bool> setting) {
     }
     s.reachable = true;
     return s;
+}
+inline bool setStudioPCM(bool enabled) {
+    auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);
+    if (!conn) return false;
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("enabled", enabled);
+    auto result = request(conn, L"/api/studio/pcm", body.dump());
+    return result && result.root()["enabled"].isBool() && result.root().boolean("enabled") == enabled;
 }
 inline bool postSettings(const std::string &payload) {
     auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);

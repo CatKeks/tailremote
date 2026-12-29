@@ -221,7 +221,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto buildStatusDoc = [&, isDirect](const Req& r) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
-        if (studioPCMHostEnabled()) payload.set("studioPCMVersion",2);
+        const bool pcmEnabled = studioPCMHostEnabled();
+        if (pcmEnabled) payload.set("studioPCMVersion",2);
         if (studioMicHostSelection()) payload.set("studioMicVersion",2);
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();
@@ -400,7 +401,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (hostLocal) {
-            payload.set("skippedUpdateVersion", skippedVer);
+            payload.set("skippedUpdateVersion", skippedVer).set("studioPCMAllowed", pcmEnabled);
         }
         return doc;
     };
@@ -408,6 +409,34 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
         auto doc = buildStatusDoc(r);
         reply(res, doc);
+    });
+    // Authenticated host owner panel only. The gate is deliberately volatile
+    // and is independent of the separately disabled microphone experiment.
+    srv.Post("/api/studio/pcm", [&, isDirect](const Req& r, Res& res){
+        if (isDirect || !local(r)) return replyError(res,"Host-local Studio permission only",403);
+        const auto body = parseBody(r.body);
+        if (!body || !body.root().isObject() || !body.root()["enabled"].isBool())
+            return replyError(res,"Expected a Studio enabled boolean",400);
+        const bool enabled = body.root().boolean("enabled");
+        std::vector<std::shared_ptr<Session>> revoke;
+        {
+            std::lock_guard lock(mutex);
+            setStudioPCMHostEnabled(enabled);
+            if (!enabled) {
+                for (const auto& [id, active] : sessions) {
+                    if (active.session->studioProfile()) revoke.push_back(active.session);
+                }
+            }
+        }
+        // Never block the host session map on WASAPI shutdown. Old epochs
+        // reject future starts even if the gate is enabled again concurrently.
+        for (const auto& session : revoke) {
+            session->stopStudioPCM();
+            session->sendMessage("studio-pcm-host-disabled");
+        }
+        auto doc = MutJsonDoc::object();
+        doc.root().set("enabled",studioPCMHostEnabled());
+        reply(res,doc);
     });
     // Device identifiers/names are local-only: never advertise them to remote peers.
     srv.Get("/api/studio/mic-endpoints", [&, isDirect](const Req& r, Res& res){

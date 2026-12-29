@@ -4,7 +4,8 @@ param(
     [int]$Seed = 133742,
     [int]$FuzzActions = 220,
     [int]$LeakCycles = 20,
-    [int]$MaxSeconds = 15
+    [int]$MaxSeconds = 15,
+    [switch]$StudioPCMOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -415,6 +416,7 @@ public sealed class MockHostServer : IDisposable {
 
     public int Port { get; private set; }
     public bool LaunchAtLogin { get; set; }
+    public bool StudioPCMAllowed { get; set; }
     public bool DirectEnabled { get; set; }
     public int DirectPort { get; set; }
     public int RotateCount { get; private set; }
@@ -514,6 +516,7 @@ public sealed class MockHostServer : IDisposable {
                             "\"displays\":[{\"id\":\"disp0\",\"isVirtual\":false}],\"connections\":0," +
                             "\"launchAtLogin\":" + (LaunchAtLogin ? "true" : "false") + "," +
                             "\"remoteUnlock\":false," +
+                            "\"studioPCMAllowed\":" + (StudioPCMAllowed ? "true" : "false") + "," +
                             "\"virtualDisplayDriverInstalled\":true," +
                             "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
                             ",\"error\":\"\",\"addresses\":" + addrs + "}," +
@@ -548,6 +551,12 @@ public sealed class MockHostServer : IDisposable {
                             if (body.Contains("\"launchAtLogin\":true")) LaunchAtLogin = true;
                             else if (body.Contains("\"launchAtLogin\":false")) LaunchAtLogin = false;
                             json = "{}";
+
+                        } else if (path == "/api/studio/pcm") {
+                            if (body.Contains("\"enabled\":true")) StudioPCMAllowed = true;
+                            else if (body.Contains("\"enabled\":false")) StudioPCMAllowed = false;
+                            else code = 400;
+                            json = "{\"enabled\":" + (StudioPCMAllowed ? "true" : "false") + "}";
                         } else if (path == "/api/direct") {
                             if (body.Contains("\"enabled\":true")) DirectEnabled = true;
                             else if (body.Contains("\"enabled\":false")) DirectEnabled = false;
@@ -724,6 +733,29 @@ try {
         $s = $uia.Snapshot($hwnd)
         return (-not $server.LaunchAtLogin) -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 0
     } | Out-Null
+
+    $snap = Wait-Until -Label 'Studio PCM checkbox ready' -TimeoutMs 5000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        if ($s.ContainsKey('StudioPCM') -and $s['StudioPCM'].Enabled) { return $s }
+        return $null
+    }
+    if ($snap['StudioPCM'].ToggleState -ne 0) { throw "Studio PCM must start OFF" }
+    if (-not $uia.Toggle($hwnd, 'StudioPCM')) { throw "UIA Toggle(StudioPCM) ON failed" }
+    Wait-Until -Label 'Studio PCM permission ON' -TimeoutMs 5000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.StudioPCMAllowed -and $s.ContainsKey('StudioPCM') -and $s['StudioPCM'].Enabled -and $s['StudioPCM'].ToggleState -eq 1
+    } | Out-Null
+    if (-not $uia.Toggle($hwnd, 'StudioPCM')) { throw "UIA Toggle(StudioPCM) OFF failed" }
+    Wait-Until -Label 'Studio PCM permission OFF' -TimeoutMs 5000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return (-not $server.StudioPCMAllowed) -and $s.ContainsKey('StudioPCM') -and $s['StudioPCM'].Enabled -and $s['StudioPCM'].ToggleState -eq 0
+    } | Out-Null
+    Write-Host "[PASS] Native panel UIA Studio PCM permission default off / on / off"
+    if ($StudioPCMOnly) {
+        Close-IsolatedPanel -Session $activeSession
+        $activeSession = $null
+        return
+    }
 
     if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) failed" }
     Wait-Until -Label 'Direct tab active' -TimeoutMs 4000 -Condition {

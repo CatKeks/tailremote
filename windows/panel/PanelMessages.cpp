@@ -350,6 +350,18 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         refresh();
         return 0;
     }
+    case studioPCMDone: {
+        studioBusy = false;
+        if (!window || !IsWindow(w)) return 0;
+        if (b) model.studioPCMAllowed = a != 0;
+        render();
+        if (!b) {
+            MessageBoxW(window,L"Could not change Studio PCM permission. Check the host status.",
+                        T(tv::i18n::Key::AppTitle).c_str(),MB_ICONWARNING);
+        }
+        refresh();
+        return 0;
+    }
     case serviceDone: {
         serviceBusy = false;
         if (!window || !IsWindow(w))

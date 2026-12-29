@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Real Windows Host.cpp HTTP fixture + bundled production Chrome viewer.
 
-Tests the user's audio=false -> Sound enabled -> new PCM offer case. Uses a
+Tests the local-only consent gate and actual viewer quality selector, including
+user's audio=false -> Sound enabled -> new PCM offer case. Uses a
 fresh loopback-only process, temporary local key and actual production /api
 routes/DTLS/SCTP with the packaged viewer. No user devices, drivers, settings,
 mic permissions or synthesized audio. Native CI may have no audio endpoint:
@@ -143,7 +144,6 @@ def main():
         files = root / "files"; files.mkdir()
         keypath = root / "local.key"
         env = {k:v for k,v in os.environ.items() if not k.upper().startswith("TAILREMOTE_STUDIO_")}
-        env["TAILREMOTE_STUDIO_PCM_OUT"] = "1"
         with (root / "host.log").open("w", encoding="utf-8") as log:
             host = subprocess.Popen([str(hostexe), str(web), str(files), str(keypath)],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -162,11 +162,17 @@ def main():
                     req=urllib.request.Request(url+path,headers={"X-TailRemote-Local":key})
                     with urllib.request.urlopen(req,timeout=5) as res:
                         return json.load(res)
+                def post(path,body):
+                    req=urllib.request.Request(url+path,data=json.dumps(body).encode(),method="POST",
+                        headers={"X-TailRemote-Local":key,"Origin":url,"Content-Type":"application/json"})
+                    try: res=urllib.request.urlopen(req,timeout=10)
+                    except urllib.error.HTTPError as error: res=error
+                    with res: return res.status,json.load(res)
                 status=get("/api/status")
-                assert status.get("studioPCMVersion")==2, "Fixture host PCM opt-in absent"
+                assert status.get("studioPCMAllowed") is False and "studioPCMVersion" not in status, "PCM must default off"
                 display_ids=[d["id"] for d in status.get("displays",[]) if isinstance(d.get("id"),str)]
                 assert display_ids, "Windows CI has no enumerated display; actual signaling test could not run"
-                print("Windows fixture: host PCM opt-in visible; local display available")
+                print("Windows fixture: default-deny PCM with local display available")
                 profile=root / "chrome"; profile.mkdir()
                 browser,ws=launch_chrome(chrome,profile)
                 cdp=CDPClient(ws,timeout=35.0,handshake_timeout=15.0)
@@ -176,7 +182,7 @@ def main():
                 viewer_url=f"http://127.0.0.1:{proxy.server_port}"
                 init=PROBE + "\nfor (const id of "+json.dumps(display_ids)+") localStorage.setItem('tailremote.display.'+id, JSON.stringify({audio:false,dataSaver:true}));"
                 cdp.call("Page.addScriptToEvaluateOnNewDocument",{"source":init},session_id=sid)
-                cdp.call("Page.navigate",{"url":viewer_url+"/?studioPCM=48000-24&codec=h264"},session_id=sid)
+                cdp.call("Page.navigate",{"url":viewer_url+"/?codec=h264"},session_id=sid)
                 def ev(js,gesture=False):
                     return cdp.evaluate(js,sid,user_gesture=gesture,timeout=30)
                 first=wait_for(lambda:ev("window.__studioHostTest?.offers?.[0]"),"muted initial offer")
@@ -186,6 +192,25 @@ def main():
                 wait_for(lambda:ev("document.getElementById('sound')?.disabled===false && window.__studioHostTest.channels.some(c=>c.label==='input'&&c.channel.readyState==='open')"),"first connection ready")
                 assert not get("/api/sessions/"+first["sid"]+"/stats").get("studioPCM")
                 print("Muted initial offer: audio=false, no PCM request/ack, no selected host lane")
+                # Authorize on the local host after the actual viewer has loaded.
+                # The profile change must refresh status, not rely on stale cached capability.
+                rc,body=post("/api/studio/pcm",{"enabled":True})
+                assert rc==200 and body.get("enabled") is True
+                assert get("/api/status").get("studioPCMVersion")==2
+                def stream_panel():
+                    ev("if(!document.getElementById('panel').open)document.getElementById('qualityButton').click()")
+                    wait_for(lambda:ev("!!document.getElementById('studioAudioProfile')"),"actual Stream audio quality selector")
+                stream_panel()
+                assert ev("Array.from(document.getElementById('studioAudioProfile').options).map(o=>o.value)") == ["opus","44100-16","44100-24","48000-16","48000-24"]
+                assert ev("document.getElementById('studioAudioProfile').value")=="opus", "standard Opus default"
+                ev("""(() => {const e=document.getElementById('studioAudioProfile'); e.value='48000-24';
+                        e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                muted=wait_for(lambda:ev("window.__studioHostTest.offers[1]"),"explicit quality change reconnect while muted")
+                assert muted["audio"] is False and muted["requested"] is None and muted["selected"] is None
+                assert muted["sid"]!=first["sid"] and ev("!location.search.includes('studioPCM')")
+                wait_for(lambda:ev("document.getElementById('sound')?.disabled===false && window.__studioHostTest.channels.some(c=>c.label==='input'&&c.channel.readyState==='open')"),"quality change connection ready")
+                assert ev("window.__studioHostTest.starts.length")==0
+                ev("if(document.getElementById('panel').open)document.getElementById('panel').close()")
                 ev("document.getElementById('sound').click()",True)
                 second=wait_for(lambda:ev("window.__studioHostTest.offers.find(o=>o.audio===true)"),
                                 "Sound enable selects a fresh Studio offer, not legacy /audio")
@@ -201,7 +226,7 @@ def main():
                     print("Worklet HTTP status:",proxy.worklets)
                     raise AssertionError("PCM offer/answer mismatch")
                 assert second["audioLine"] is True, "Opus fallback missing from SDP"
-                assert second["sid"]!=first["sid"], "expected distinct replacement session"
+                assert second["sid"] not in (first["sid"],muted["sid"]), "expected distinct replacement session"
                 assert ev("window.__studioHostTest.audioRenegotiations") == 0
                 print("Sound enable: new audio=true offer, exact 48000/24 selection and fallback audio")
                 def tx_ready():
@@ -215,13 +240,30 @@ def main():
                 assert hostdiag["queued"]==0 and hostdiag["handed"]==0
                 assert ev("window.__studioHostTest.starts.length")==0
                 print("Actual Windows TX-only lane ready via ICE/DTLS/DCEP, no capture or packets before gesture")
-                # Inspect real Stream panel, not mocks. No audio activation on opening diagnostics.
-                ev("document.getElementById('qualityButton').click(); document.querySelector('#panel details').open=true;")
+                # Owner revocation must also invalidate negotiated but not-started epochs.
+                # A subsequent local ON cannot authorize that old session.
+                rc,body=post("/api/studio/pcm",{"enabled":False})
+                assert rc==200 and body.get("enabled") is False
+                assert "studioPCMVersion" not in get("/api/status")
+                rc,body=post("/api/studio/pcm",{"enabled":True})
+                assert rc==200 and body.get("enabled") is True
+                rc,_=post("/api/sessions/"+second["sid"]+"/studio",{"start":True})
+                assert rc==409, "old authorization epoch was resurrected"
+                stream_panel()
+                wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'"),"revoked viewer shows explicit retry")
+                ev("document.getElementById('studioAudioAction').click()",True)
+                second=wait_for(lambda:ev("window.__studioHostTest.offers[3]"),"retry picks new authorized offer")
+                assert second["requested"]==PROF and second["selected"]==PROF and second["audio"] is True
+                hostdiag=wait_for(tx_ready,"new authorized native TX lane ready")
+                assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
+                # Opening diagnostics, remote input and ordinary keydown are NOT capture consent.
+                ev("document.getElementById('stage').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})); window.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift'}))",True)
+                stream_panel()
+                ev("document.querySelector('#panel details').open=true")
                 line=wait_for(lambda:ev("Array.from(document.querySelectorAll('#panel dt')).find(e=>e.textContent==='Studio PCM')?.nextElementSibling?.textContent?.includes('waiting-gesture')"),"Stream/Advanced waiting-gesture diagnostic")
                 assert ev("window.__studioHostTest.starts.length")==0
-                # Explicit Start PCM control in the actual Stream panel uses
-                # the same gesture/start path as a click on the picture. No
-                # auto-start/mic/browser permission or unrelated input.
+                # Separate explicit Start PCM control in the actual Stream panel.
+                # No auto-start/mic/browser permission or unrelated input.
                 wait_for(lambda:ev("Array.from(document.querySelectorAll('#panel button')).some(b=>b.textContent==='Start PCM'&&!b.disabled&&!b.parentElement.hidden)"),"explicit Start PCM control")
                 ev("Array.from(document.querySelectorAll('#panel button')).find(b=>b.textContent==='Start PCM').click()",True)
                 start=wait_for(lambda:ev("window.__studioHostTest.starts.find(s=>s.start===true)"),"explicit authenticated Studio start",15)
@@ -249,7 +291,14 @@ def main():
                 time.sleep(0.5)
                 assert ev(hard_muted), "late callback undid explicit mute"
                 print("Sound OFF: video muted, Opus tracks disabled; no late UI transition unmutes")
-                print("Windows production signaling + TX-only transport + diagnostic + consent regression: PASS")
+                # Changing profile while muted reconnects without audio consent.
+                stream_panel()
+                ev("""(() => {const e=document.getElementById('studioAudioProfile'); e.value='44100-16';
+                        e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                final=wait_for(lambda:ev("window.__studioHostTest.offers[4]"),"new muted quality preference")
+                assert final["audio"] is False and final["requested"] is None and final["selected"] is None
+                assert ev("!location.search.includes('studioPCM')")
+                print("Windows local gate/default deny/revocation + real UI selector + TX-only transport + explicit consent/mute: PASS")
             except Exception:
                 # Deliberately omit keys, addresses, SDP and session identifiers.
                 if cdp:

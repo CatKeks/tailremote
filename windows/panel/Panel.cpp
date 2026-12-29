@@ -40,7 +40,7 @@ bool isPeerConnecting(const std::wstring &dns) {
     return it != connectingPeers.end() && GetTickCount64() < it->second;
 }
 int scrollY = 0;
-bool busy = false, settingsBusy = false, serviceBusy = false;
+bool busy = false, settingsBusy = false, serviceBusy = false, studioBusy = false;
 int width = 520, height = 434;
 std::optional<QrCode> qr;
 
@@ -48,7 +48,7 @@ static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole, TsGetTailscale,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
-    order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
+    order.insert(order.end(), {StudioPCM, FooterVersion, RemoteUnlock, Login});
     return order;
 }
 
@@ -131,7 +131,7 @@ static LRESULT onCreate(HWND w) {
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
                                   0, 0, 0, 0, w, nullptr, GetModuleHandleW(nullptr), nullptr);
-    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
+    for (int id : {int(StudioPCM), int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
         TOOLINFOW tool{sizeof tool};
         tool.uFlags = TTF_SUBCLASS;
         tool.hwnd = w;

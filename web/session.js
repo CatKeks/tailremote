@@ -12,7 +12,7 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
-import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy } from './studio-pcm-session.js';
+import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, effectiveAudioProfile } from './studio-pcm-session.js';
 import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
@@ -361,8 +361,8 @@ export function initSession({
           session.studioMic?.fallback();
           return;
         }
-        if (data === 'studio-pcm-failed') {
-          session.studio?.fallback();
+        if (data === 'studio-pcm-failed' || data === 'studio-pcm-host-disabled') {
+          session.studio?.fallback(data === 'studio-pcm-host-disabled'?'host-opt-in-off':'host-capture-failed');
           return;
         }
         if (data === 'display-configuration-changed') {
@@ -396,7 +396,7 @@ export function initSession({
         }
       };
       session.studioPCMStatus = inspectStudioPCM({
-        host, audio:prefs.audio, search:location.search, secureContext:globalThis.isSecureContext,
+        host, audio:prefs.audio, search:location.search, audioProfile:prefs.audioProfile, secureContext:globalThis.isSecureContext,
         suppressed:studioSuppressed,
       });
       const studioProfile = session.studioPCMStatus.stage==='preparing' ? session.studioPCMStatus.requested : null;
@@ -424,7 +424,7 @@ export function initSession({
         if (generation !== version) { prepared?.retire(); return; }
         session.studio = prepared;
       }
-      const micProfile = studioMicSuppressed ? null : chooseStudioMic({
+      const micProfile = studioMicSuppressed || effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})!=='opus' ? null : chooseStudioMic({
         host,search:location.search,secureContext:globalThis.isSecureContext,
       });
       if (micProfile) {
@@ -774,7 +774,6 @@ export function initSession({
 
   const unlockAutoplayAudio = () => {
     current?.tryAutoUnmute?.();
-    if (current?.studio && current.id && getPrefs()?.audio) void current.studio.start(current.id);
     if (current?.pc?.connectionState === 'connected' && video.paused && video.srcObject) {
       clearTimeout(pauseResumeTimer);
       pauseResumeAttempts = 0;

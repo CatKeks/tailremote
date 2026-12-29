@@ -475,6 +475,17 @@ void activate(int id) {
         return;
     }
     switch (id) {
+    case StudioPCM: {
+        const bool enabled = !model.studioPCMAllowed;
+        studioBusy = true;
+        render();
+        HWND owner = window;
+        std::thread([owner, enabled] {
+            const bool ok = setStudioPCM(enabled);
+            PostMessageW(owner, studioPCMDone, enabled ? 1 : 0, ok ? 1 : 0);
+        }).detach();
+        return;
+    }
     case RemoteUnlock: {
         bool enable = !model.remoteUnlock;
         serviceBusy = true;

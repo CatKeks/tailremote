@@ -5,8 +5,19 @@ import {openStudioPCMChannel} from './studio-pcm-channel.js';
 
 // Only fixed reason codes and validated numeric profiles go to diagnostics.
 // Never expose raw URL queries, SDP, tokens, endpoint identities or error text.
-export function inspectStudioPCM({host, audio, search, secureContext, suppressed=false}) {
-  const text = new URLSearchParams(search ?? '').get('studioPCM');
+export const AUDIO_PROFILES=Object.freeze(['opus','44100-16','44100-24','48000-16','48000-24']);
+export function normalizeAudioProfile(profile) {
+  return AUDIO_PROFILES.includes(profile)?profile:null;
+}
+export function effectiveAudioProfile({search, audioProfile}={}) {
+  const saved=normalizeAudioProfile(audioProfile);
+  if(saved)return saved;
+  const query=new URLSearchParams(search ?? '').get('studioPCM');
+  return normalizeAudioProfile(query) || 'opus';
+}
+export function inspectStudioPCM({host, audio, search, audioProfile, secureContext, suppressed=false}) {
+  const saved=normalizeAudioProfile(audioProfile);
+  const text = saved==='opus'?null:saved ?? new URLSearchParams(search ?? '').get('studioPCM');
   const match = /^(44100|48000)-(16|24)$/.exec(text ?? '');
   const requested = match ? {rate:Number(match[1]),bits:Number(match[2])} : null;
   let stage = 'blocked', reason = '';
@@ -267,7 +278,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       }
     },
     stop(){return dispose(true,false,true,'stopped-by-viewer');},
-    fallback(){return dispose(true,true,true,'host-capture-failed');},
+    fallback(reason='host-capture-failed'){return dispose(true,true,true,reason==='host-opt-in-off'?reason:'host-capture-failed');},
     retire(){return dispose(true,false,false,'session-retired');},
   };
 }

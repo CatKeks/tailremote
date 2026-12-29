@@ -343,11 +343,12 @@ void layout() {
         ? 26
         : std::clamp(int(std::ceil(measureTextWidth(controls[FooterVersion].text, fmtMono ? fmtMono.Get() : fmtSmall.Get()) / scaleF)) + 16,
                      48, std::max(48, unlockX - 32));
+    put(StudioPCM, 20, height - 63, width - 40, 24);
     put(FooterVersion, 20, height - 35, verW, 24);
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {StudioPCM, RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -387,6 +388,7 @@ struct RenderCache {
     std::wstring footerTooltip;
     bool login = false;
     bool remoteUnlock = false;
+    bool studioPCMAllowed = false;
     bool fastPoll = false;
     size_t peerCount = 0;
     bool tsAiCopied = false;
@@ -426,9 +428,11 @@ void render(bool forceLayout) {
         set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
         set(TsGetTailscale, T(tv::i18n::Key::TailscaleGetTailscale));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
+        set(StudioPCM, L"Allow Studio PCM audio (until host exits)");
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
+        updateTooltipText(StudioPCM, L"Allow remote viewers to request uncompressed PC audio. Does not enable microphone capture. Uncheck to revoke immediately.");
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
@@ -652,9 +656,14 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
+    enableIfChanged(StudioPCM, model.reachable && !studioBusy);
     if (!c.initialized || model.login != c.login) {
         c.login = model.login;
         invalidateControl(Login);
+    }
+    if (!c.initialized || model.studioPCMAllowed != c.studioPCMAllowed) {
+        c.studioPCMAllowed = model.studioPCMAllowed;
+        invalidateControl(StudioPCM);
     }
     if (!c.initialized || model.remoteUnlock != c.remoteUnlock) {
         c.remoteUnlock = model.remoteUnlock;

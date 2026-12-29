@@ -10,7 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
-import { studioPCMNeedsNewOffer } from './studio-pcm-session.js';
+import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile } from './studio-pcm-session.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -44,6 +44,7 @@ function measureViewerHz() {
 const DEFAULTS = {
   dataSaver: false,
   audio: true,
+  audioProfile: null, // standard Opus unless explicitly selected (legacy query compatible)
   touch: 'mouse',
   view: 'fit',
   hud: false,
@@ -195,18 +196,16 @@ function startViewer() {
     sound.title = t('toolbar.sound');
     if(studioPCMNeedsNewOffer({
       status:activeSession.studio?.diagnostics?.() || activeSession.studioPCMStatus,
-      host, search:location.search, secureContext:globalThis.isSecureContext,
+      host, search:location.search, audioProfile:prefs.audioProfile, secureContext:globalThis.isSecureContext,
     })) {
       // The old session has no authorized PCM lane (or the user revoked it).
       // Reconnect only on this explicit Sound click; the new lane remains off
-      // until the user deliberately clicks the remote picture after connect.
+      // until the user presses the separate Start PCM control.
       await session.connect();
       restoreStageFocus(sound);
       return;
     }
     const playing = video.play().then(() => null, (error) => error);
-    if(activeSession.studio?.diagnostics?.().stage==='waiting-gesture')
-      void activeSession.studio.start(activeSession.id);
     try {
       if (!activeSession.audio) {
         sound.disabled = true;
@@ -382,6 +381,38 @@ function startViewer() {
     }
   }
 
+  // A quality choice is preference/negotiation, not consent to capture.
+  // Refresh host capability on explicit UI actions so the local owner can
+  // authorize PCM without a page reload or a query string.
+  let audioProfileIntent=0;
+  async function selectAudioProfile(value, retry=false) {
+    const next=normalizeAudioProfile(value);
+    if(!next||!prefs||!display)return false;
+    const previous=effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile});
+    if(previous===next&&!retry&&prefs.audioProfile===next)return true;
+    const intent=++audioProfileIntent;
+    const currentPrefs=prefs, currentDisplay=display;
+    prefs.audioProfile=next;
+    save();
+    const url=new URL(location.href);
+    url.searchParams.delete('studioPCM');
+    history.replaceState(null,'',url.pathname+url.search+url.hash);
+    // Retire old PCM immediately on explicit profile change. It must not
+    // continue while status negotiation or UI reconfiguration is pending.
+    session.stopSession();
+    try {
+      const fresh=await api('/api/status');
+      if(intent!==audioProfileIntent||prefs!==currentPrefs||display!==currentDisplay)return false;
+      host=fresh;
+    } catch {
+      // The usual connection flow reports network/auth trouble; stale
+      // capability is not authorization, and the host still rejects offers.
+    }
+    if(intent!==audioProfileIntent||prefs!==currentPrefs||display!==currentDisplay)return false;
+    await session.connect();
+    return true;
+  }
+
   async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
     if (!isSelectionCurrent(generation)) return;
     if (next.isVirtual && matchViewer && !phoneViewer) {
@@ -401,6 +432,7 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     const prevSession = getCurrent();
     const prevCodec = prefs?.codec;
+    const prevAudioProfile=effectiveAudioProfile({search:location.search,audioProfile:prefs?.audioProfile});
     display = next;
     syncCursorBaked();
     let saved = {};
@@ -409,6 +441,7 @@ function startViewer() {
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
+    prefs.audioProfile=normalizeAudioProfile(prefs.audioProfile);
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -443,6 +476,7 @@ function startViewer() {
       prevSession.pc?.connectionState === 'connected' &&
       !overlay.hostUpdating &&
       prevCodec === prefs.codec &&
+      prevAudioProfile===effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile}) &&
       !session.hdrChanged() &&
       !(prefs.audio && !prevSession.audio) &&
       sameOfferMaxSize(prevSession.offerMaxSize, resolveOfferMaxSize(touchViewer, display, Boolean(prefs.dataSaver)))
@@ -646,6 +680,7 @@ function startViewer() {
     getCurrent,
     save,
     streamMode,
+    selectAudioProfile,
     selectDisplay,
     beginSelection,
     getSelectionGeneration,

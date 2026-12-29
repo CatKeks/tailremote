@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -8,13 +9,35 @@ namespace tv {
 struct StudioPCMProfile {
     uint32_t rate = 0;
     uint8_t bits = 0;
+    uint64_t authorization = 0; // local gate epoch; never serialized
 };
 
-// Host-local, explicit experimental send permission; never enabled by an offer.
-// The user must start the host process with this opt-in environment setting.
-inline bool studioPCMHostEnabled() {
-    const char* value = std::getenv("TAILREMOTE_STUDIO_PCM_OUT");
-    return value && std::string_view(value) == "1";
+// Process-local host-owner consent, default OFF. The old explicit developer
+// opt-in still works, but the authenticated native panel can change the gate.
+// Revocation increments the local epoch: re-enabling never resurrects an
+// already-authorized session or a concurrently negotiated old offer.
+inline std::atomic<uint64_t>& studioPCMHostGate() {
+    static std::atomic<uint64_t> gate{[] {
+        const char* value = std::getenv("TAILREMOTE_STUDIO_PCM_OUT");
+        return uint64_t(2) | uint64_t(value && std::string_view(value) == "1");
+    }()};
+    return gate;
+}
+inline uint64_t studioPCMHostAuthorization() {
+    return studioPCMHostGate().load(std::memory_order_acquire);
+}
+inline bool studioPCMHostEnabled() { return (studioPCMHostAuthorization() & 1u) != 0; }
+inline bool studioPCMHostAuthorized(uint64_t authorization) {
+    return (authorization & 1u) && studioPCMHostAuthorization() == authorization;
+}
+inline uint64_t setStudioPCMHostEnabled(bool enabled) {
+    auto& gate = studioPCMHostGate();
+    auto old = gate.load(std::memory_order_acquire);
+    while (bool(old & 1u) != enabled) {
+        const auto next = ((old & ~uint64_t(1)) + 2u) | uint64_t(enabled);
+        if (gate.compare_exchange_weak(old,next,std::memory_order_acq_rel)) return next;
+    }
+    return old;
 }
 
 inline std::optional<StudioPCMProfile> selectStudioPCM(bool hostEnabled, bool audio,
