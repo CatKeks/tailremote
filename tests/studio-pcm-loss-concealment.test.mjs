@@ -91,3 +91,18 @@ test('comfort is explicit, default strict, and hard mute clears in-progress synt
   assert.ok(render(strict,n*2).every(c=>c.subarray(n).every(v=>v===0)));
   assert.equal(strict.snapshotStats().concealedGapFrames,0);
 });
+
+test('switching modes mid-gap cannot revive a previous synthetic tail; valid PCM stays exact',()=>{
+ const format=profiles[0],n=pcmFrames(format);
+ const p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,target:2,capacity:8,concealment:'comfort'});
+ p.push(packet(format,0));p.push(packet(format,2));p.push(packet(format,3));
+ render(p,n+1);
+ assert.equal(p.setConcealment('strict'),true);
+ assert.equal(p.setConcealment('comfort'),true);
+ assert.ok(render(p,n-1).every(c=>c.every(v=>v===0)));
+ const next=render(p,n),original=packet(format,2).samples;
+ for(let i=0;i<n;i++)for(let ch=0;ch<2;ch++)assert.equal(next[ch][i],original[i*2+ch]/32768);
+ assert.equal(p.setConcealment('invalid'),false);
+ p.stop();assert.equal(p.setConcealment('comfort'),false);
+ assert.ok(render(p,n).every(c=>c.every(v=>v===0)));
+});

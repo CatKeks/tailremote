@@ -1,0 +1,28 @@
+name: Studio PCM optional comfort-mode viewer lab
+on:
+  push:
+    branches: [studio-pcm-loss-comfort-ui]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          node --version
+          npm install -g --ignore-scripts esbuild@0.28.2 terser@5.44.1
+          python3 scripts/minify-web.py --check
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-long-wire"
+          STUDIO_PCM_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-wire" STUDIO_PCM_LONG_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-long-wire" node --test tests/*.test.mjs
+      - run: python3 tests/web_smoke.py
+      - run: python3 tests/studio_pcm_playout_browser.py
+      - run: |
+          cp -R web "$RUNNER_TEMP/studio-staged-web"
+          python3 scripts/minify-web.py "$RUNNER_TEMP/studio-staged-web"
+          test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-playout-worklet.js"
+          python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"

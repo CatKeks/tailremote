@@ -87,6 +87,17 @@ export class StudioPCMPlayout {
     }
   }
 
+  setConcealment(mode) {
+    if(!this.active||!['strict','comfort'].includes(mode))return false;
+    const comfort=mode==='comfort';
+    if(this.comfort===comfort)return true;
+    this.comfort=comfort;
+    // Do not resurrect a synthetic edge selected under a prior mode.
+    this.gapFromL=this.gapFromR=this.gapToL=this.gapToR=this.underFromL=this.underFromR=0;
+    this.underrunRampOffset=this.rampFrames;
+    return true;
+  }
+
   drop(kind) { this.stats.dropped++; this.stats[kind]++; return false; }
   clearRecovery(countDrops=true) {
     if(countDrops){this.stats.dropped+=this.recoveryCount;this.stats.farDrops+=this.recoveryCount;}
@@ -363,6 +374,8 @@ if (typeof registerProcessor === 'function' && typeof AudioWorkletProcessor === 
             this.primedSent = true;
             this.port.postMessage({type:'primed'});
           }
+        } else if (data?.type === 'concealment') {
+          if(this.playout.setConcealment(data.mode))this.port.postMessage({type:'concealment',mode:this.playout.comfort?'comfort':'strict'});
         } else if (data?.type === 'mute') this.playout.setMuted(data.muted);
         else if (data?.type === 'reset') { this.playout.reset(); this.primedSent = false; }
         else if (data?.type === 'stop') this.playout.stop();

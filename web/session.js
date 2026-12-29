@@ -426,7 +426,7 @@ export function initSession({
       const studioProfile = session.studioPCMStatus.stage==='preparing' ? requestedStudio : null;
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
-          bufferMode:prefs.studioBufferMode,isAudioWanted:wantsAudio,startIntent:studioStartIntent,
+          bufferMode:prefs.studioBufferMode,concealment:prefs.studioConcealment,isAudioWanted:wantsAudio,startIntent:studioStartIntent,
           isCaptureAuthorized:()=>!studioRetirements.blocked,verifyHostReady:host.studioPCMReadyStatus===true,
           onDiagnostic:status=>{
             session.studioPCMStatus=status;
@@ -458,6 +458,8 @@ export function initSession({
         });
         if (generation !== version) { prepared?.retire(); return; }
         session.studio = prepared;
+        // A viewer-only choice may have changed while the Worklet was loading.
+        prepared?.setConcealment(getPrefs()?.studioConcealment==='comfort'?'comfort':'strict');
       }else studioStartIntent?.cancel();
       const maybeStartAuthorizedPCM=()=>{
         // Only this generation, exact acknowledged profile, connected peer,

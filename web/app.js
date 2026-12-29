@@ -10,7 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
-import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile, normalizeStudioBufferMode, STUDIO_BUFFER_MODES,
+import { studioPCMNeedsNewOffer, normalizeAudioProfile, effectiveAudioProfile, normalizeStudioBufferMode, STUDIO_BUFFER_MODES, normalizeStudioConcealment,
   parseAudioProfile,createStudioPCMStartIntent } from './studio-pcm-session.js';
 
 function measureViewerHz() {
@@ -46,6 +46,7 @@ const DEFAULTS = {
   dataSaver: false,
   audio: true,
   audioProfile: null, // standard Opus unless explicitly selected (legacy query compatible)
+  studioConcealment: 'strict', // only synthesize missing edges when explicitly selected
   studioBufferMode: 'balanced', // bounded PCM receiver prebuffer; no effect on Opus
   touch: 'mouse',
   view: 'fit',
@@ -428,6 +429,13 @@ function startViewer() {
     if(effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})==='opus')return true;
     return reconnectAudioSettings();
   }
+  function selectStudioConcealment(value) {
+    if(!prefs||!display||!['strict','comfort'].includes(value))return false;
+    prefs.studioConcealment=value;save();
+    // Viewer-only setting; no capture/start/offer/reconnect is triggered.
+    getCurrent()?.studio?.setConcealment(value);
+    return true;
+  }
   async function reconnectAudioSettings({startIntent=null,expectedGeneration=session.generation}={}) {
     const intent=++audioProfileIntent,currentPrefs=prefs,currentDisplay=display;
     pendingAudioStartIntent?.cancel();pendingAudioStartIntent=startIntent;
@@ -498,6 +506,7 @@ function startViewer() {
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     prefs.audioProfile=normalizeAudioProfile(prefs.audioProfile);
     prefs.studioBufferMode=normalizeStudioBufferMode(prefs.studioBufferMode);
+    prefs.studioConcealment=normalizeStudioConcealment(prefs.studioConcealment);
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -561,6 +570,7 @@ function startViewer() {
         overlay.refreshHud();
         session.claimTab(display.id);
         prevSession.applyAudio?.();
+        prevSession.studio?.setConcealment(prefs.studioConcealment);
         prevSession.sendRaw?.('request-keyframe');
         return;
       } catch {
@@ -740,6 +750,7 @@ function startViewer() {
     selectAudioProfile,
     startStudioPCM,
     selectStudioBuffer,
+    selectStudioConcealment,
     selectDisplay,
     beginSelection,
     getSelectionGeneration,
