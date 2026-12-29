@@ -98,6 +98,9 @@ public static class WinGuiHarness {
     [DllImport("user32.dll")]
     public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
         uint flags, uint timeoutMs, out IntPtr result);
@@ -818,7 +821,22 @@ try {
             if ($d -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($d)) { return $d }
             return $null
         }
-        [void][WinGuiHarness]::PostMessageW($dlg,0x0111,[IntPtr]$Answer,[IntPtr]::Zero)
+        # Activate the actual standard MessageBox button. Posting a bare
+        # WM_COMMAND without its button HWND is ignored by Windows dialogs.
+        $button=[WinGuiHarness]::GetDlgItem($dlg,$Answer)
+        if ($button -eq [IntPtr]::Zero) { throw "Audio prompt missing button ID $Answer" }
+        if (-not [WinGuiHarness]::PostMessageW($button,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) {
+            throw "Could not click actual audio prompt button ID $Answer"
+        }
+        Start-Sleep -Milliseconds 250
+        if ([WinGuiHarness]::IsWindow($dlg) -and [WinGuiHarness]::IsWindow($button)) {
+            # Some runner desktop configurations do not honor BM_CLICK
+            # while the owner loses focus. Try the ordinary button Invoke
+            # pattern or client mouse click, still the same actual control.
+            if (-not $uia.Invoke($dlg,[string]$Answer)) {
+                [WinGuiHarness]::ClickClient($button,8,8)
+            }
+        }
         Wait-Until -Label 'audio prompt closed' -TimeoutMs 5000 -Condition {
             return -not [WinGuiHarness]::IsWindow($dlg)
         } | Out-Null
