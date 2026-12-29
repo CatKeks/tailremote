@@ -39,6 +39,7 @@ PROBE = r"""
     const result=await realFetch(input, init);
     if(method==='POST' && path==='/api/offer') {
       const offer=JSON.parse(init.body);
+      x.lastFixtureOffer=offer; // ephemeral synthetic SDP, never printed
       const ack=await result.clone().json();
       x.offers.push({audio:offer.audio,requested:offer.studioPCM??null,selected:ack.studioPCM??null,
                      sid:ack.sessionID,status:result.status,audioLine:typeof ack.sdp==='string'&&ack.sdp.includes('\nm=audio ')});
@@ -345,6 +346,7 @@ def main():
                 ev("document.getElementById('sound').click()",True)
                 second=wait_for(lambda:ev("window.__studioHostTest.offers[7]"),"Sound enable explicitly selected v3 profile")
                 assert second["audio"] is True and second["requested"]==LONG and second["selected"]==LONG and second["audioLine"] is True
+                valid_offer=ev("window.__studioHostTest.lastFixtureOffer")
                 assert ev("window.__studioHostTest.buffers.at(-1)") == {"target":4,"maxTarget":12,"capacity":32,"adaptiveStep":2}, "long packets must preserve duration of low buffer"
                 hostdiag=wait_for(tx_ready,"explicit v3 native lane ready")
                 assert all(hostdiag.get(k)==v for k,v in LONG.items()), "native diagnostics must report actual v3 packet format"
@@ -368,6 +370,32 @@ def main():
                 time.sleep(0.5)
                 assert ev(hard_muted), "late long-packet callback undid mute"
                 print("Packaged viewer + actual Windows host: explicit TRP3 offer/DCEP, correct time-scaled buffer, consent, Opus retained, hard mute: PASS")
+                # Exercise malformed profile fields through the actual native
+                # Windows offer route using the fixture's real browser SDP.
+                # Each separate synthetic session is immediately retired; no
+                # microphone/device access, raw SDP or credentials in logs.
+                assert valid_offer["audio"] is True and valid_offer["studioPCM"]==LONG
+                invalid_profiles=[
+                    {"version":3,"rate":44100,"bits":16,"frames":120},
+                    {"version":3,"rate":44100,"bits":16},
+                    {"version":3,"rate":44100,"bits":16,"frames":"240"},
+                    {"version":3,"rate":48000,"bits":24,"frames":240},
+                ]
+                for invalid in invalid_profiles:
+                    rc,result=post("/api/offer",{**valid_offer,"studioPCM":invalid})
+                    assert rc==200 and isinstance(result.get("sessionID"),str), "malformed PCM must preserve valid ordinary audio offer"
+                    invalid_sid=result["sessionID"]
+                    try:
+                        assert "studioPCM" not in result and "\nm=audio " in result["sdp"], "invalid long profile was accepted or legacy audio removed"
+                        assert not get("/api/sessions/"+invalid_sid+"/stats").get("studioPCM")
+                        code,_=post("/api/sessions/"+invalid_sid+"/studio",{"start":True})
+                        assert code==409, "malformed offer authorized capture"
+                    finally:
+                        req=urllib.request.Request(url+"/api/sessions/"+invalid_sid,method="DELETE",
+                            headers={"X-TailRemote-Local":key,"Origin":url})
+                        with urllib.request.urlopen(req,timeout=10) as res: assert res.status in (200,204)
+                print("Native malformed TRP3 frames/type/missing-profile route: exact reject with legacy Opus retained; no capture")
+
             except Exception:
                 # Deliberately omit keys, addresses, SDP and session identifiers.
                 if cdp:
