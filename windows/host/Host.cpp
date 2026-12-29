@@ -470,6 +470,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 std::lock_guard lock(mutex);
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->second.direct) {
+                        it->second.session->markRetired();
                         revoked.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {
@@ -517,6 +518,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     }
                     for (auto it = sessions.begin(); it != sessions.end(); ) {
                         if (it->second.session->expired()) {
+                            it->second.session->markRetired();
                             expired.push_back(std::move(it->second.session));
                             it = sessions.erase(it);
                         } else {
@@ -611,6 +613,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     maintenance.join();
     directMdns.stop();
     updaterMgr.setOnStateChanged(nullptr);
+    for(auto& item:sessions)item.second.session->markRetired();
     sessions.clear();
     if (state.physicalModes) restoreModes();
     return true;

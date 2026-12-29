@@ -195,6 +195,39 @@ int main() {
         CHECK(ip4b != std::string::npos && ip6b != std::string::npos && ip4b < ip6b);
     }
 
+    // 4. A DELETE/map removal can race with a route holding a Session ref.
+    // Mark before removing the map ref, so a late already-authorized Start
+    // fails on closed/revoked rather than reaching WASAPI or waiting for the
+    // final shared_ptr destructor. No SDP, audio endpoint or device is opened.
+    {
+        const bool previous=tv::studioPCMHostEnabled();
+        auto profile=tv::selectStudioPCM(true,true,3,44100,16,240);
+        CHECK(profile.has_value());
+        profile->authorization=tv::setStudioPCMHostEnabled(true);
+        auto mapRef=std::make_shared<tv::Session>(rtc,makeTestDisplay(),60,25000000,false,nullptr,nullptr,profile);
+        CHECK(mapRef->valid());
+        auto routeRef=mapRef;
+        std::atomic_bool retired{false};
+        bool attempted=false;
+        std::thread late([&]{
+            while(!retired.load(std::memory_order_acquire)) std::this_thread::yield();
+            attempted=routeRef->startStudioPCM();
+        });
+        mapRef->markRetired();
+        mapRef.reset();
+        retired.store(true,std::memory_order_release);
+        late.join();
+        CHECK(!attempted);
+        auto d=routeRef->studioPCMDiagnostics();
+        CHECK(std::string_view(d.state)=="session-closed");
+        CHECK(d.revoked&&!d.txReady&&!d.captureRunning&&routeRef->expired());
+        routeRef->markRetired(); // idempotent; still denied before destructor
+        CHECK(!routeRef->startStudioPCM());
+        routeRef->finishRetirement();
+        routeRef.reset();
+        tv::setStudioPCMHostEnabled(previous);
+    }
+
     WSACleanup();
     std::printf("test_session_bitrate: all tests passed\n");
     return 0;

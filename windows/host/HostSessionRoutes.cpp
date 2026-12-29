@@ -114,6 +114,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (r.method == "POST") {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->second.owner == owner) {
+                        it->second.session->markRetired();
                         kicked.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {
@@ -251,6 +252,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto failOffer = [&](const std::string& msg) {
             {
                 std::lock_guard lock(mutex);
+                session->markRetired();
                 sessions.erase(key);
                 lastSessionError = msg;
                 state.lastSessionErrorCode.clear();
@@ -260,6 +262,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         };
         if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
             std::lock_guard lock(mutex);
+            session->markRetired();
             sessions.erase(key);
             auto doc = MutJsonDoc::object();
             doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
@@ -297,6 +300,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         {
             std::lock_guard lock(mutex);
             if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+                session->markRetired();
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);
             }
@@ -306,12 +310,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!audioRenderSelectionCurrent(session->audioRenderSelectionSnapshot())) {
                 // In-flight old offers must not displace a newly connected
                 // viewer after the owner changed its audio source.
+                session->markRetired();
                 sessions.erase(key);
                 return replyError(res,"Host audio output changed; reconnect",409);
             }
             if (!clientId.empty()) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->first != key && it->second.clientId != clientId) {
+                        it->second.session->markRetired();
                         displaced.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {
@@ -358,10 +364,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             if (r.method == "DELETE") {
                 recordSessionDiagLocked(state, session->diagnostics());
+                // A concurrent scoped 404 can follow this erase; revoke
+                // capture before the ID disappears, even with live route refs.
+                session->markRetired();
                 sessions.erase(i);
             }
         }
-        if (r.method == "DELETE") return replyEmpty(res);
+        if (r.method == "DELETE") {
+            session->finishRetirement(); // no host map lock while waiting for audio producers
+            return replyEmpty(res);
+        }
         if(r.method=="POST"&&r.path.ends_with("/studio-mic")){
             auto body=parseBody(r.body);
             if(!body||!body.root().isObject()||!body.root()["start"].isBool())

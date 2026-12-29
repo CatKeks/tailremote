@@ -497,6 +497,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             std::lock_guard lock(mutex);
             for(auto it=sessions.begin();it!=sessions.end();){
                 if(!audioRenderSelectionCurrent(it->second.session->audioRenderSelectionSnapshot())){
+                    it->second.session->markRetired();
                     retired.push_back(it->second.session);
                     it=sessions.erase(it);
                 }else ++it;
@@ -821,6 +822,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 std::lock_guard lock(mutex);
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->second.session->currentDisplayId() == removedId) {
+                        it->second.session->markRetired();
                         ended.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {

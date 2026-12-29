@@ -124,7 +124,10 @@ Session::~Session() {
     }
 }
 
-void Session::closeSession() {
+void Session::markRetired() {
+    // Always perform the idempotent revokes even if another thread already
+    // stored closed: a concurrent map erasure must not outrun those revokes.
+    // No negotiation/input locks, device opens, or producer joins here.
     closed_.store(true, std::memory_order_release);
     if (studioProfile_ && transport_) {
         studioRevoked_.store(true,std::memory_order_release);
@@ -134,18 +137,26 @@ void Session::closeSession() {
         studioMicRevoked_.store(true,std::memory_order_release);
         tailrtc_studio_pcm_revoke_rx(transport_);
     }
+}
+
+void Session::closeSession() {
+    markRetired();
     input_.close();
 }
 
-void Session::retireAudioRenderSelection(){
-    // The local owner changed the endpoint epoch. Do not destroy transport
-    // under the host map lock; close and stop producers before releasing refs.
-    if(audioRenderSelectionCurrent(renderSelection_))return;
+void Session::finishRetirement(){
+    // Can wait for an in-flight authorized Start to observe closed/revoked
+    // and finish, but never invoked under the host map mutex.
     closeSession();
     std::lock_guard lock(negotiation_);
     loopback_.stop();
     studioLoopback_.stop();
     studioMicRenderer_.stop();
+}
+
+void Session::retireAudioRenderSelection(){
+    if(audioRenderSelectionCurrent(renderSelection_))return;
+    finishRetirement();
 }
 
 StudioPCMHostDiag Session::studioPCMDiagnostics() const {

@@ -61,6 +61,11 @@ public:
     bool valid() const { return transport_ != nullptr; }
     const AudioRenderSelection& audioRenderSelectionSnapshot() const {return renderSelection_;}
     bool audioRenderEndpointFailed() const {return renderEndpointFailed_.load(std::memory_order_acquire);}
+    // Nonblocking retirement marker: call before removing the authenticated
+    // session from the host map. Outstanding shared_ptrs cannot revive capture.
+    void markRetired();
+    // Complete ordinary input/audio cleanup outside the host map mutex.
+    void finishRetirement();
     void retireAudioRenderSelection();
     std::optional<StudioPCMProfile> studioProfile() const { return studioProfile_; }
     StudioPCMHostDiag studioPCMDiagnostics() const;
