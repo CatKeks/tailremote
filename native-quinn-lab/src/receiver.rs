@@ -41,7 +41,7 @@ impl Receiver{
   // fence is independent of frame/chunk identity, so reject both categories.
   if p.kind==Kind::Video{
    let f=&self.frames[p.frame as usize];let bit=1u16<<p.frag;
-   if (f.frags!=0&&f.frags!=p.frags){self.stats.invalid+=1;return}
+   if f.frags!=0&&f.frags!=p.frags{self.stats.invalid+=1;return}
    if f.exact_mask&bit!=0{self.stats.replay+=1;return}
   }
   let Some(reorder)=self.replay.accept(&p)else{self.stats.replay+=1;return};
