@@ -83,6 +83,53 @@ JS = r"""
 })
 """
 
+
+RECOVERY_JS = r"""
+(async ({rate,bits}) => {
+  const format={rate,bits}, frames=120, scale=bits===16?32768:8388608;
+  const packet=i=>({format,sequence:i,frameStart:BigInt(i*frames),
+    samples:Int32Array.from({length:240},(_,j)=>(j%2? -1:1)*scale*(i<4?0.125:((i-39)/8)))});
+  const pauseFrame=1024, length=8192;
+  const ctx=new OfflineAudioContext(2,length,format.rate);
+  await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
+  const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
+    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    processorOptions:{format,authorized:true,target:4,capacity:32,
+      initialPackets:[packet(0),packet(1),packet(2),packet(3)]}
+  });
+  node.connect(ctx.destination);
+  const pause=ctx.suspend(pauseFrame/format.rate);
+  const suspendedAgain=ctx.suspend(4096/format.rate);
+  const rendering=ctx.startRendering();
+  await pause;
+  // >32 packet discontinuity, with candidate reorder and duplicate. No
+  // explicit reset, no new authorization, no stale or malformed replay.
+  const incoming=[packet(2),{...packet(40),frameStart:1n},packet(41),packet(41),packet(40),packet(42),packet(43)];
+  for(const p of incoming)node.port.postMessage({type:'packet',packet:p});
+  await new Promise(r=>setTimeout(r,40));
+  await ctx.resume();
+  await suspendedAgain;
+  // Give the worker event loop another opportunity to pick up pending port
+  // messages in OfflineAudioContext without modifying production behavior.
+  await new Promise(r=>setTimeout(r,40));
+  await ctx.resume();
+  const actual=await rendering, l=actual.getChannelData(0),r=actual.getChannelData(1);
+  for(let i=0;i<480;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial run mismatch');
+  for(let i=480;i<pauseFrame;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale audio replayed before recovery');
+  // Locate the new run after a real rendered underrun. Its exact start may
+  // vary by browser's worklet message scheduling, but its content/order cannot.
+  let start=-1;
+  for(let i=pauseFrame;i<length;i++)if(l[i]!==0||r[i]!==0){start=i;break;}
+  if(start<0||start+480>length)throw new Error('no resumed nonzero PCM run');
+  for(let i=0;i<480;i++){
+    const expected=(Math.floor(i/120)+1)/8;
+    if(l[start+i]!==expected||r[start+i]!==-expected)throw new Error('recovered PCM order/content mismatch '+i);
+  }
+  for(let i=start+480;i<length;i++)if(l[i]!==0||r[i]!==0)throw new Error('unexpected replay after recovery');
+  return {rate:format.rate,bits:format.bits,skippedPackets:36,recoveredFrames:480,initialFrames:480,renderedNonzero:960};
+})()
+"""
+
 MIC_JS = r"""
 (async () => {
   const ctx=new OfflineAudioContext(2,480,48000);
@@ -140,6 +187,10 @@ def main() -> int:
                     cfg=json.dumps({"rate":rate,"bits":bits,"enabled":enabled})
                     result=cdp.evaluate(f"({JS})({cfg})",sid,timeout=30.0)
                     print("Offline AudioWorklet:",result)
+                for rate,bits in ((44100,16),(44100,24),(48000,16),(48000,24)):
+                    cfg=json.dumps({"rate":rate,"bits":bits})
+                    recovery=cdp.evaluate(RECOVERY_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
+                    print("Offline AudioWorklet bounded underrun/discontinuity recovery:",recovery)
                 if (WEB_DIR / "studio-pcm-mic-worklet.js").is_file():
                     mic = cdp.evaluate(MIC_JS,sid,timeout=30.0)
                     print("Offline Mic Worklet default-deny/silent monitor:",mic)
@@ -163,7 +214,7 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
-    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states)")
+    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states + 4 underrun recovery profiles)")
     return 0
 
 

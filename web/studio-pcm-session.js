@@ -35,6 +35,33 @@ export function studioPCMNeedsNewOffer({status,...options}) {
     (status?.stage==='stopped'&&status.reason==='stopped-by-viewer');
   return reenable && chooseStudioPCM({...options,audio:true})!==null;
 }
+// A single explicit intent determines both lanes. The video element and its
+// Opus audio tracks are independently muted, so a late fallback can't briefly
+// re-enable sound after the viewer has muted or retired a session.
+export function applyAudioLanePolicy({video,tracks,audioWanted,pcmActive,autoplayBlocked=false}) {
+  const opus=audioWanted===true && pcmActive!==true;
+  for(const track of tracks ?? []) track.enabled=opus;
+  if(video) video.muted=!opus || autoplayBlocked===true;
+  return {opus,pcm:audioWanted===true&&pcmActive===true};
+}
+
+// Stalled-media detection uses actual consumed packet frames (including
+// digital silence) and observed buffering silence, not signal amplitude or
+// merely arrival of network packets. Reset on pause, lack of consent, resume,
+// counter reset, or any media progress.
+export function createPlayoutProgressGuard(stallMs=3000) {
+  let prev=null, stalledSince=null;
+  const reset=()=>{prev=null;stalledSince=null;};
+  return {reset,sample({now,running,authorized,stats}) {
+    const media=stats?.playedPacketFrames,silence=stats?.bufferedSilenceFrames;
+    if(!running||!authorized||!Number.isFinite(now)||!Number.isSafeInteger(media)||
+       !Number.isSafeInteger(silence)||media<0||silence<0){reset();return false;}
+    if(!prev||media!==prev.media||silence<=prev.silence||now<prev.now)stalledSince=null;
+    else if(stalledSince===null)stalledSince=prev.now;
+    prev={now,media,silence};
+    return stalledSince!==null&&now-stalledSince>=stallMs;
+  }};
+}
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 async function timeout(promise, ms) {
   let timer;
@@ -43,11 +70,11 @@ async function timeout(promise, ms) {
   } finally { clearTimeout(timer); }
 }
 
-export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic,
+export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
                                          AudioContextClass=globalThis.AudioContext,
                                          WorkletNodeClass=globalThis.AudioWorkletNode} = {}) {
   const diagnostic={requested:isPCMFormat(profile)?{rate:profile.rate,bits:profile.bits}:null,
-    selected:null,stage:'preparing',reason:'',receivedPackets:0,receivedBytes:0,playout:null};
+    selected:null,stage:'preparing',reason:'',receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
   const transition=(stage,reason='')=>{
     diagnostic.stage=stage; diagnostic.reason=reason;
     onDiagnostic?.({...diagnostic});
@@ -60,12 +87,31 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
   let ctx, node, gain, adapter;
   let confirmed=false, closed=false, starting=false, captureAttempted=false, hostStarted=false;
   let active=false, primed=false, sessionId=null, watchdog=null, lastPacket=0, lastStatsRequest=-Infinity;
+  let rxPeak=0,rxMeterPackets=0;
+  const progress=createPlayoutProgressGuard();
+  const audioWanted=()=>isAudioWanted()===true;
+  const db=x=>x>0?Math.max(-120,Math.min(0,Math.round(20*Math.log10(x)))):-120;
+  const scale=profile.bits===16?32768:8388608;
   const target=8;
   function changeActive(next) {
-    if (active === next) return;
-    active=next;
-    if(gain) gain.gain.value=next?1:0;
-    onActive?.(next);
+    next=next&&audioWanted()&&!closed;
+    if(!next) {
+      // Silence PCM first, then allow the current intent to select Opus.
+      if(gain)gain.gain.value=0;
+      if(active){active=false;onActive?.(false);}
+    } else if(!active) {
+      // Disable Opus first. Gain opening is the final step of the transition.
+      active=true;onActive?.(true);
+      if(!closed&&audioWanted()&&gain)gain.gain.value=1;
+      else changeActive(false);
+    }
+  }
+  function requestStats(now=performance.now()) {
+    if(closed||!node||now-lastStatsRequest<1000)return;
+    lastStatsRequest=now;
+    diagnostic.rxPeakDbfs=rxMeterPackets?db(rxPeak/scale):null;
+    rxPeak=rxMeterPackets=0;
+    try{node.port.postMessage({type:'stats'});}catch{}
   }
   const path = () => '/api/sessions/'+encodeURIComponent(sessionId)+'/studio';
   async function dispose(notifyHost=true, fallback=false, reportStopFailure=true, reason='stopped') {
@@ -73,6 +119,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     closed=true;
     transition(fallback?'fallback':'stopped',reason);
     clearInterval(watchdog);
+    progress.reset();
     changeActive(false);
     try { node?.port.postMessage({type:'stop'}); node?.disconnect(); gain?.disconnect(); } catch {}
     try { adapter?.close(); } catch {}
@@ -86,7 +133,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     if(fallback || (stopFailed && reportStopFailure)) onFallback?.({stopFailed});
   }
   function maybeActivate() {
-    if(!closed && hostStarted && primed && ctx.state === 'running') {
+    if(!closed && hostStarted && primed && ctx.state === 'running' && audioWanted()) {
       changeActive(true); transition('active');
     }
   }
@@ -107,10 +154,18 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       if (data?.type === 'primed') { primed=true; maybeActivate(); }
       else if(data?.type==='stats') {
         const stats={};
-        for(const key of ['accepted','dropped','gaps','mediaFrames','bufferedSilenceFrames']) {
+        for(const key of ['accepted','dropped','invalidDrops','lateDrops','duplicateDrops','farDrops','gaps',
+          'mediaFrames','playedPacketFrames','bufferedSilenceFrames','nonzeroRenderedFrames','underruns',
+          'reanchors','skippedPackets','discardedOnReanchor','recoveryCandidates','highWater','target','queued','recoveryPending']) {
           if(Number.isSafeInteger(data.stats?.[key])&&data.stats[key]>=0) stats[key]=data.stats[key];
         }
+        for(const key of ['renderPeakDbfs','renderRmsDbfs']){
+          if(Number.isInteger(data.stats?.[key])&&data.stats[key]>=-120&&data.stats[key]<=0)stats[key]=data.stats[key];
+          else stats[key]=null;
+        }
         diagnostic.playout=stats;
+        if(progress.sample({now:performance.now(),running:ctx.state==='running',
+          authorized:hostStarted&&audioWanted(),stats})) void dispose(true,true,true,'playout-stalled');
       }
     };
     gain=ctx.createGain(); gain.gain.value=0;
@@ -119,7 +174,11 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     const caps={pcmVersion:PCM_VERSION,enabled:true,formats:[profile]};
     adapter=openStudioPCMChannel(pc,{local:caps,remote:caps,preferred:profile,authorized:true,
       onPacket:p=>{
-        if(closed || !confirmed || !captureAttempted || ctx.state!=='running') return;
+        if(closed || !confirmed || !captureAttempted || ctx.state!=='running' || !audioWanted()) return;
+        let peak=0;
+        for(const sample of p.samples) peak=Math.max(peak,Math.abs(sample));
+        if(peak>0)diagnostic.receivedSignalPackets++;
+        rxPeak=Math.max(rxPeak,peak);rxMeterPackets++;
         node.port.postMessage({type:'packet',packet:p},[p.samples.buffer]);
         diagnostic.receivedPackets++; diagnostic.receivedBytes+=packetBytes(profile);
         lastPacket=performance.now();
@@ -141,12 +200,9 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     profile,
     get active(){return active;},
     diagnostics(){
-      const now=performance.now();
-      if(!closed && now-lastStatsRequest>=1000){
-        lastStatsRequest=now;
-        try { node.port.postMessage({type:'stats'}); } catch {}
-      }
-      return {...diagnostic,channelState:adapter.channel.readyState};
+      requestStats();
+      return {...diagnostic,channelState:adapter.channel.readyState,contextState:ctx.state,
+        pcmGain:gain?.gain.value>0.5?'on':'off'};
     },
     offer:{version:PCM_VERSION,rate:profile.rate,bits:profile.bits},
     confirm(answer) {
@@ -166,17 +222,17 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     // Called only from a user gesture after confirmed offer/connected peer.
     // Resume the audio context before asking the authorized host to capture.
     async start(id) {
-      if(closed || !confirmed || starting || !id || pc.connectionState!=='connected') return false;
+      if(closed || !confirmed || starting || !id || pc.connectionState!=='connected' || !audioWanted()) return false;
       starting=true; sessionId=id;
       let startFailure='audio-context-resume';
       transition('starting',startFailure);
       try {
         await timeout(ctx.resume(),1500);
-        if(closed || ctx.state!=='running') throw new Error('Studio audio unavailable');
+        if(closed || !audioWanted() || ctx.state!=='running') throw new Error('Studio audio unavailable');
         startFailure='channel-open-timeout'; transition('starting',startFailure);
         const deadline=performance.now()+1500;
         while(adapter.channel.readyState!=='open' && performance.now()<deadline && !closed) await sleep(20);
-        if(closed || adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
+        if(closed || !audioWanted() || adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
         startFailure='host-start-rejected'; transition('starting',startFailure);
         captureAttempted=true;
         lastPacket=performance.now();
@@ -188,9 +244,18 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
           return false;
         }
         if(result?.active!==true) throw new Error('Studio capture unavailable');
-        hostStarted=true; transition('awaiting-packets'); maybeActivate();
+        if(!audioWanted()){await dispose(true,false,true,'stopped-by-viewer');return false;}
+        hostStarted=true; progress.reset(); transition('awaiting-packets'); maybeActivate();
         watchdog=setInterval(()=>{
-          if(!closed && performance.now()-lastPacket>2000) void dispose(true,true,true,'packet-timeout');
+          if(closed)return;
+          if(!audioWanted()){void dispose(true,false,true,'stopped-by-viewer');return;}
+          if(ctx.state==='closed'){void dispose(true,true,true,'audio-context-closed');return;}
+          if(ctx.state!=='running'){
+            // No media progress is expected while browser output is paused.
+            lastPacket=performance.now();progress.reset();return;
+          }
+          requestStats();
+          if(performance.now()-lastPacket>2000) void dispose(true,true,true,'packet-timeout');
         },250);
         return true;
       } catch (error) {

@@ -102,3 +102,73 @@ test('bounded reorder; slot copy cannot be overwritten while rendering; explicit
   assert.equal(p.push(rebased),true);
   assert.deepEqual(render(p,120),[expected([rebased],format,0),expected([rebased],format,1)]);
 });
+
+test('real underrun then >=32 packet discontinuity recovers exact nonzero stereo after coherent reordered evidence',()=>{
+  for(const format of profiles){
+    const p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,target:4,capacity:32});
+    const initial=Array.from({length:4},(_,i)=>makePacket(format,i));
+    for(const v of initial)assert(p.push(v));
+    assert.deepEqual(render(p,480),[expected(initial,format,0),expected(initial,format,1)]);
+    assert.deepEqual(render(p,960),[new Float32Array(960),new Float32Array(960)]);
+    assert.equal(p.stats.underruns,1);
+    // Invalid/stale, excessive jump and a single future candidate cannot reset.
+    assert.equal(p.push(makePacket(format,2)),false);
+    assert.equal(p.push({...makePacket(format,40),frameStart:1n}),false);
+    assert.equal(p.push(makePacket(format,5000)),false);
+    assert.equal(p.push(makePacket(format,41)),false);
+    assert.equal(p.stats.reanchors,0);
+    assert.equal(p.next,4);
+    assert.equal(p.push(makePacket(format,41)),false);
+    assert.equal(p.push(makePacket(format,40)),false);
+    assert.equal(p.stats.reanchors,0);
+    assert.equal(p.push(makePacket(format,42)),true);
+    assert.equal(p.stats.reanchors,1);
+    assert.equal(p.stats.skippedPackets,36);
+    assert.equal(p.next,40);
+    assert.equal(p.count,3);
+    assert.equal(p.push(makePacket(format,43)),true);
+    const resumed=Array.from({length:4},(_,i)=>makePacket(format,40+i));
+    assert.deepEqual(render(p,480),[expected(resumed,format,0),expected(resumed,format,1)]);
+    assert.equal(p.stats.playedPacketFrames,960);
+    assert.equal(p.stats.nonzeroRenderedFrames,960);
+    assert.equal(p.stats.gaps,0);
+    assert.equal(p.push(makePacket(format,41)),false);
+    const stats=p.snapshotStats();
+    assert.equal(stats.renderPeakDbfs,0);
+    assert(stats.renderRmsDbfs<0);
+    assert(stats.bufferedSilenceFrames>=960);
+    assert.equal(stats.target,4);
+    assert(stats.highWater<=32);
+    assert.equal(stats.recoveryPending,0);
+  }
+});
+test('single far candidate is not committed; in-window refill wins, disabled cannot re-anchor',()=>{
+  const format=profiles[3],p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,target:2,capacity:32});
+  p.push(makePacket(format,0));p.push(makePacket(format,1));render(p,240);
+  // No actual underrun yet, so even consecutive far packets cannot rebase.
+  for(let i=40;i<43;i++)assert.equal(p.push(makePacket(format,i)),false);
+  assert.equal(p.stats.reanchors,0);
+  render(p,600);
+  assert.equal(p.push(makePacket(format,40)),false);
+  assert.equal(p.recoveryCount,1);
+  assert.equal(p.push(makePacket(format,2)),true);
+  assert.equal(p.recoveryCount,0);
+  assert.equal(p.push(makePacket(format,3)),true);
+  assert.deepEqual(render(p,240),[expected([makePacket(format,2),makePacket(format,3)],format,0),expected([makePacket(format,2),makePacket(format,3)],format,1)]);
+  assert.equal(p.stats.reanchors,0);
+  p.stop();render(p,1000);
+  for(let i=100;i<104;i++)assert.equal(p.push(makePacket(format,i)),false);
+  assert.equal(p.stats.reanchors,0);
+  assert.deepEqual(render(p,120),[new Float32Array(120),new Float32Array(120)]);
+});
+test('digital silence is real rendered media, not buffering stall',()=>{
+  const format=profiles[3],p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,target:1,capacity:32});
+  const q=makePacket(format,0);q.samples.fill(0);assert(p.push(q));
+  render(p,120);
+  const stats=p.snapshotStats();
+  assert.equal(stats.playedPacketFrames,120);
+  assert.equal(stats.nonzeroRenderedFrames,0);
+  assert.equal(stats.bufferedSilenceFrames,0);
+  assert.equal(stats.renderPeakDbfs,-120);
+  assert.equal(stats.renderRmsDbfs,-120);
+});

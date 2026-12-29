@@ -175,16 +175,19 @@ function startViewer() {
     $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
   }
 
+  let soundIntent=0;
   $('sound').onclick = async () => {
     const activeSession = getCurrent();
     if (!prefs || !activeSession?.id) return;
+    const intent=++soundIntent;
     const enable = !(prefs.audio && (!!activeSession.studio?.active || !video.muted));
     prefs.audio = enable;
     save();
-    video.muted = !enable;
+    if(activeSession.setAudioIntent)activeSession.setAudioIntent(enable);
+    else video.muted=!enable;
     refreshSound();
     if (!enable) {
-      void activeSession.studio?.stop();
+      if(!activeSession.setAudioIntent)void activeSession.studio?.stop();
       restoreStageFocus($('sound'));
       return;
     }
@@ -219,10 +222,11 @@ function startViewer() {
       const playbackError = await playing;
       if (playbackError) throw playbackError;
     } catch (error) {
-      if (getCurrent() !== activeSession) return;
-      video.muted = true;
+      if (getCurrent() !== activeSession || soundIntent!==intent) return;
       prefs.audio = false;
       save();
+      if(activeSession.setAudioIntent)activeSession.setAudioIntent(false);
+      else video.muted=true;
       refreshSound();
       sound.title = t('toolbar.unmute');
     } finally {

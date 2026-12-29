@@ -237,6 +237,18 @@ def main():
                     assert h.get("state")=="capture-init-failed", f"Unexpected host start state: {h.get('state')}"
                     assert h.get("captureRunning") is False
                     print("Explicit /studio correctly rejected by unavailable WASAPI capture; physical output remains untested")
+                # Exercise the actual user's Sound toggle after start/fallback.
+                # If autoplay is blocking legacy Opus, enable it explicitly first.
+                ev("document.getElementById('panel').close()")
+                if not ev("document.getElementById('sound').getAttribute('aria-pressed')==='true'"):
+                    ev("document.getElementById('sound').click()",True)
+                wait_for(lambda:ev("document.getElementById('sound').getAttribute('aria-pressed')==='true'"),"audio enabled before mute")
+                ev("document.getElementById('sound').click()",True)
+                hard_muted="document.getElementById('sound').getAttribute('aria-pressed')==='false' && document.getElementById('screen').muted && (document.getElementById('screen').srcObject?.getAudioTracks().length||0)>0 && document.getElementById('screen').srcObject.getAudioTracks().every(t=>!t.enabled)"
+                wait_for(lambda:ev(hard_muted),"explicit Sound OFF hard-mutes video and Opus track")
+                time.sleep(0.5)
+                assert ev(hard_muted), "late callback undid explicit mute"
+                print("Sound OFF: video muted, Opus tracks disabled; no late UI transition unmutes")
                 print("Windows production signaling + TX-only transport + diagnostic + consent regression: PASS")
             except Exception:
                 # Deliberately omit keys, addresses, SDP and session identifiers.

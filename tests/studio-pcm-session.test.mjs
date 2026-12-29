@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer} from '../web/studio-pcm-session.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
@@ -19,7 +19,8 @@ test('gates require host opt-in, exact Windows/Mac profile, explicit URL, audio 
 });
 
 function fakeEnvironment({startFails=false,stopFails=false}={}) {
-  const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[];
+  const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[], gainAtTransition=[];
+  let gainNode=null;
   const channel={
     readyState:'open',bufferedAmount:0,binaryType:'',
     addEventListener(n,fn){if(!events.has(n))events.set(n,new Set());events.get(n).add(fn);},
@@ -30,7 +31,7 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
   const pc={connectionState:'connected',createDataChannel(label,opts){assert.equal(label,'studio-pcm-v2');assert.deepEqual(opts,{ordered:false,maxRetransmits:0});return channel;}};
   class Ctx {
     constructor(opts){this.sampleRate=opts.sampleRate;this.state='suspended';this.audioWorklet={addModule:async p=>assert.equal(p,'/studio-pcm-playout-worklet.js')};}
-    createGain(){return {gain:{value:1},connect(){},disconnect(){}};}
+    createGain(){return gainNode={gain:{value:1},connect(){},disconnect(){}};}
     async resume(){this.state='running';}
     async close(){this.state='closed';}
   }
@@ -50,8 +51,8 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
     if(!body.start && stopFails) throw new Error('stop failed');
     return {active:body.start};
   };
-  return {pc,channel,calls,states,fallback,posted,diagnostics,opts:{pc,profile,api,
-    onActive:v=>states.push(v),onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node}};
+  return {pc,channel,calls,states,fallback,posted,diagnostics,gainAtTransition,gainValue:()=>gainNode.gain.value,opts:{pc,profile,api,
+    onActive:v=>{states.push(v);gainAtTransition.push(gainNode.gain.value);},onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node}};
 }
 function packets(channel,n=8,start=0) {
   for(let i=start;i<start+n;i++) channel.emit('message',{data:encodePCM({
@@ -151,4 +152,65 @@ test('unmuting opted-in Studio requires fresh offer, never on fallbacks or ordin
   assert.equal(studioPCMNeedsNewOffer({...offer,status,search:''}),false);
   assert.equal(studioPCMNeedsNewOffer({...offer,status,host:{platform:'windows'}}),false);
   assert.equal(studioPCMNeedsNewOffer({...offer,status:{stage:'fallback',reason:'offer-not-acknowledged'}}),false);
+});
+
+test('letter-of-intent lane policy hard-mutes Opus regardless of PCM or fallback',()=>{
+  const video={muted:false};const tracks=[{enabled:true},{enabled:true}];
+  const apply=(audioWanted,pcmActive,autoplayBlocked=false)=>applyAudioLanePolicy({video,tracks,audioWanted,pcmActive,autoplayBlocked});
+  assert.deepEqual(apply(true,false),{opus:true,pcm:false});
+  assert.deepEqual(apply(true,true),{opus:false,pcm:true});
+  assert(video.muted && tracks.every(t=>!t.enabled));
+  // User mutes while PCM active; subsequent late fallback cannot enable Opus.
+  assert.deepEqual(apply(false,true),{opus:false,pcm:false});
+  assert.deepEqual(apply(false,false),{opus:false,pcm:false});
+  assert(video.muted && tracks.every(t=>!t.enabled));
+  assert.deepEqual(apply(true,false,true),{opus:true,pcm:false});
+  assert(video.muted); // browser's autoplay gate is independent of audio intent
+  assert.deepEqual(apply(true,false,false),{opus:true,pcm:false});
+  assert(!video.muted && tracks.every(t=>t.enabled));
+});
+test('PCM gain opens only after disabling Opus and closes before fallback or mute',async()=>{
+  const env=fakeEnvironment();let wanted=true;
+  const s=await prepareStudioPCM({...env.opts,isAudioWanted:()=>wanted});
+  s.confirm({studioPCM:{version:2,...profile}});await s.start('id');packets(env.channel);
+  assert(s.active);assert.equal(env.gainValue(),1);
+  assert.deepEqual(env.gainAtTransition,[0]); // onActive disables Opus before gain opens
+  wanted=false;await s.stop();
+  assert.equal(s.active,false);assert.equal(env.gainValue(),0);assert.deepEqual(env.gainAtTransition,[0,0]);
+  assert.equal(await s.start('id'),false);
+});
+test('late native start acknowledgement and late packets after user mute cannot enable PCM',async()=>{
+  const env=fakeEnvironment();let wanted=true,resolveStart,markStart;
+  const started=new Promise(r=>markStart=r);
+  const api=async(path,method,body)=>{
+    env.calls.push({path,method,body});
+    if(body.start){markStart();return await new Promise(r=>resolveStart=r);}
+    return {active:false};
+  };
+  const s=await prepareStudioPCM({...env.opts,api,isAudioWanted:()=>wanted});
+  s.confirm({studioPCM:{version:2,...profile}});
+  const pending=s.start('id');await started;
+  wanted=false;await s.stop();resolveStart({active:true});
+  assert.equal(await pending,false);
+  packets(env.channel);
+  assert.equal(s.active,false);assert.equal(env.gainValue(),0);
+  assert(!env.states.includes(true));
+  assert(env.calls.some(c=>c.body.start===false));
+});
+test('playout watchdog only detects confirmed buffering stall after consent, never actual digital silence or pause',()=>{
+  const guard=createPlayoutProgressGuard(3000);
+  const sample=(now,media,silence,running=true,authorized=true)=>guard.sample({now,running,authorized,stats:{playedPacketFrames:media,bufferedSilenceFrames:silence}});
+  assert(!sample(0,0,480,true,false));
+  assert(!sample(5000,0,48000,true,false));
+  assert(!sample(6000,0,48000));
+  assert(!sample(7000,0,96000));
+  assert(!sample(8000,0,144000));
+  assert(sample(9000,0,192000));
+  guard.reset();
+  // Silent samples still consume actual media frames.
+  for(let i=0;i<8;i++)assert(!sample(i*1000,i*48000,0));
+  assert(!sample(8000,7*48000,48000,false));
+  assert(!sample(14000,7*48000,48000,false));
+  assert(!sample(15000,7*48000,48000,true));
+  assert(!sample(16000,8*48000,48000,true));
 });

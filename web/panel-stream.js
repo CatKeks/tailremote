@@ -119,6 +119,7 @@ export function renderStreamPanel({
   const receiver = reading('Browser Decoder');
   const network = reading('Connection');
   const studioViewer = reading('Studio PCM');
+  const studioPlayout = reading('Studio Playout');
   const studioHost = reading('Studio Host');
   const studioStartRow=el('dd',null,'relay-fix-row');
   studioStartRow.hidden=true;
@@ -149,15 +150,30 @@ export function renderStreamPanel({
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
     studioStartRow.hidden=!(d?.stage==='waiting-gesture' && getPrefs()?.audio);
     studioStart.disabled=!session || session.pc?.connectionState!=='connected';
-    if(!d){studioViewer.textContent='Opus (not requested)';return;}
-    if(d.stage==='opus'){studioViewer.textContent='Opus (not requested)';return;}
+    if(!d||d.stage==='opus'){
+      studioViewer.textContent='Opus (not requested)';
+      studioPlayout.textContent='No PCM playout';
+      return;
+    }
     const profile=profileText(d.requested);
     const selected=profileText(d.selected);
+    const policy=session?.audioPolicySnapshot?.();
+    const db=v=>Number.isInteger(v)&&v>=-120&&v<=0?`${v} dBFS`:'—';
     studioViewer.textContent=join(profile&&'Requested '+profile,selected&&'Selected '+selected,
       d.stage==='active'?'PCM active':d.stage==='fallback'?'Opus fallback':d.stage,
       d.reason, d.channelState && 'DC '+d.channelState,
-      `RX ${count(d.receivedPackets)} packets / ${count(d.receivedBytes)} bytes`,
-      d.playout && `playout ${count(d.playout.accepted)} accepted / ${count(d.playout.dropped)} dropped / ${count(d.playout.gaps)} gaps`);
+      `RX ${count(d.receivedPackets)} packets / ${count(d.receivedBytes)} bytes / ${count(d.receivedSignalPackets)} signal packets, peak ${db(d.rxPeakDbfs)}`,
+      d.contextState&&`context ${d.contextState}, PCM gain ${d.pcmGain}`,
+      policy&&`Sound ${policy.wanted?'on':'off'}, Opus track ${policy.opusEnabled?'on':'off'}, video ${policy.videoMuted?'muted':'unmuted'}`);
+    const q=d.playout;
+    studioPlayout.textContent=q?join(
+      `accepted ${count(q.accepted)}, dropped ${count(q.dropped)}, gaps ${count(q.gaps)}`,
+      `late ${count(q.lateDrops)}, far ${count(q.farDrops)}, duplicate ${count(q.duplicateDrops)}, invalid ${count(q.invalidDrops)}`,
+      `queue ${count(q.queued)}/target ${count(q.target)}, max ${count(q.highWater)}`,
+      `reanchors ${count(q.reanchors)}, skipped ${count(q.skippedPackets)}, discarded ${count(q.discardedOnReanchor)}`,
+      `played ${count(q.playedPacketFrames)} frames, buffering ${count(q.bufferedSilenceFrames)}, underruns ${count(q.underruns)}`,
+      `signal frames ${count(q.nonzeroRenderedFrames)}, peak ${db(q.renderPeakDbfs)}, RMS ${db(q.renderRmsDbfs)}`
+    ):'Waiting for Worklet stats…';
   }
   function renderStudioHost(record) {
     const d=record?.studioPCM;

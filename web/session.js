@@ -12,7 +12,7 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
-import { inspectStudioPCM, prepareStudioPCM } from './studio-pcm-session.js';
+import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy } from './studio-pcm-session.js';
 import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
@@ -155,6 +155,8 @@ export function initSession({
   function retire(session, { pageExit = false, deleteRemote = true } = {}) {
     if (!session) return;
     const id = session.id;
+    session.retiring=true;
+    session.syncAudioPolicy?.();
     session.studio?.retire();
     session.studioMic?.retire();
     if (session === current) {
@@ -371,6 +373,28 @@ export function initSession({
         if (data === 'direction-switched' || data === 'session-replaced') directionSwitched(data === 'session-replaced' ? t('conn.lost') : t('conn.directionSwitched'));
       };
       const stream = new MediaStream();
+      let autoplayBlocked = false;
+      const wantsAudio=()=>current===session&&!session.retiring&&getPrefs()?.audio===true;
+      const syncAudioPolicy=()=>applyAudioLanePolicy({
+        video,tracks:stream.getAudioTracks(),audioWanted:wantsAudio(),
+        pcmActive:session.studio?.active===true,autoplayBlocked,
+      });
+      // Retire always disables old tracks, but an obsolete session must not
+      // mutate the shared current video element during asynchronous cleanup.
+      session.syncAudioPolicy=()=>{
+        if(current===session) syncAudioPolicy();
+        else for(const track of stream.getAudioTracks())track.enabled=false;
+      };
+      session.audioPolicySnapshot=()=>({wanted:wantsAudio(),videoMuted:video.muted,
+        opusEnabled:stream.getAudioTracks().some(t=>t.enabled)});
+      session.setAudioIntent=(enabled)=>{
+        if(current!==session)return;
+        if(!enabled){
+          syncAudioPolicy();void session.studio?.stop();
+        } else {
+          autoplayBlocked=false;syncAudioPolicy();
+        }
+      };
       session.studioPCMStatus = inspectStudioPCM({
         host, audio:prefs.audio, search:location.search, secureContext:globalThis.isSecureContext,
         suppressed:studioSuppressed,
@@ -378,11 +402,14 @@ export function initSession({
       const studioProfile = session.studioPCMStatus.stage==='preparing' ? session.studioPCMStatus.requested : null;
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
+          isAudioWanted:wantsAudio,
           onDiagnostic:status=>{ session.studioPCMStatus=status; },
-          onActive:active=>{
-            if (current !== session) return;
-            for (const track of stream.getAudioTracks()) track.enabled = !active;
+          onActive:()=>{
+            if (current !== session || session.retiring) return;
+            syncAudioPolicy();
             refreshSound();
+            if(video.srcObject===stream&&wantsAudio()&&!session.studio?.active)
+              session.resumeVideo?.();
           },
           onFallback:({stopFailed})=>{
             if (current !== session) return;
@@ -523,15 +550,14 @@ export function initSession({
         video.onloadeddata = null;
         markFirstFrameReady();
       };
-      let autoplayBlocked = false;
       const ensureVideoPlaying = () => {
-        if (current !== session || video.srcObject !== stream) return;
-        video.muted = autoplayBlocked || !getPrefs()?.audio;
+        if (current !== session || session.retiring || video.srcObject !== stream) return;
+        syncAudioPolicy();
         refreshSound();
         video.play().catch(() => {
-          if (current === session && !video.muted) {
+          if (current === session && wantsAudio() && !session.studio?.active && !video.muted) {
             autoplayBlocked = true;
-            video.muted = true;
+            syncAudioPolicy();
             refreshSound();
             video.play().catch(() => {});
           }
@@ -539,19 +565,20 @@ export function initSession({
       };
       session.resumeVideo = ensureVideoPlaying;
       session.applyAudio = () => {
+        if(!wantsAudio())void session.studio?.stop();
         autoplayBlocked = false;
         ensureVideoPlaying();
         refreshSound();
       };
       session.tryAutoUnmute = () => {
-        if (!autoplayBlocked || current !== session || !getPrefs()?.audio || !video.muted || !video.srcObject) return;
+        if (!autoplayBlocked || !wantsAudio() || session.studio?.active || !video.muted || !video.srcObject) return;
         autoplayBlocked = false;
-        video.muted = false;
+        syncAudioPolicy();
         refreshSound();
         video.play().catch(() => {
-          if (current === session) {
+          if (current === session && wantsAudio() && !session.studio?.active) {
             autoplayBlocked = true;
-            video.muted = true;
+            syncAudioPolicy();
             refreshSound();
           }
         });
@@ -577,7 +604,7 @@ export function initSession({
       pc.ontrack = ({ track, receiver }) => {
         if (current !== session) return;
         stream.addTrack(track);
-        if (track.kind === 'audio' && session.studio?.active) track.enabled = false;
+        if (track.kind === 'audio') track.enabled = wantsAudio()&&!session.studio?.active;
         if (track.kind === 'video') {
           jb.setReceiver(receiver);
           video.srcObject = stream;
