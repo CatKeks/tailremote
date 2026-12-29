@@ -11,6 +11,7 @@ import json
 import random
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -28,7 +29,11 @@ def make_media(folder):
     """Create original synthetic test pattern and encoded digital silence."""
     h264=folder/'synthetic.h264'
     opus=folder/'silent.opus'
-    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi',
+    ffmpeg=shutil.which('ffmpeg')
+    if not ffmpeg:
+        import imageio_ffmpeg
+        ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
+    subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-y','-f','lavfi',
         '-i','testsrc2=size=1280x720:rate=30','-frames:v','240','-pix_fmt','yuv420p',
         '-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-threads','2',
         '-b:v','1900k','-minrate','1900k','-maxrate','1900k','-bufsize','1900k',
@@ -45,7 +50,7 @@ def make_media(folder):
         key=any(m.end()<len(frame) and frame[m.end()]&31==5 for m in start.finditer(frame))
         frames.append((frame,int(key)))
     if not frames[0][1]:raise RuntimeError('Synthetic H264 missing initial IDR')
-    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi',
+    subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-y','-f','lavfi',
         '-i','anullsrc=r=48000:cl=stereo','-t','8.02','-c:a','libopus','-b:a','128k',
         '-vbr','off','-frame_duration','20','-f','opus',str(opus)],check=True,timeout=30)
     ogg=opus.read_bytes();off=0;packet=bytearray();packets=[]

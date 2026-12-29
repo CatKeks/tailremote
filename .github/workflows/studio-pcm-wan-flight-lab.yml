@@ -42,8 +42,8 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1
         run: |
-          ffmpeg -version | head -n 1
-          python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/flight-lab/studio_pcm_browser_host"
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/flight-deps" imageio-ffmpeg==0.6.0
+          PYTHONPATH="$RUNNER_TEMP/flight-deps" python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/flight-lab/studio_pcm_browser_host"
       - name: Original v2 duplex exact consent and echo
         env:
           ASAN_OPTIONS: detect_leaks=0
