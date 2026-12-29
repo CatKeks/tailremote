@@ -23,6 +23,16 @@ Inspect `SOURCE-COMMIT.txt` and `SHA256SUMS.txt` within the outer downloaded art
 
 Do not install an artifact from an unsuccessful job or an unexpected commit. These artifacts expire in 14 days. GitHub Actions may need enabling for the fork; until a run succeeds, there is no verified installer.
 
+## Studio PCM diagnostics repair branch (in development)
+
+The prior hardware session exposed a reproducible UX trap: when the viewer preference was `audio:false`, the first offer understandably had neither audio nor Studio selection. Enabling Sound afterwards used legacy audio-only renegotiation, so sound could be Opus even with `?studioPCM=48000-24` in the URL. The separate `studio-windows-pcm-diagnostics` development branch handles explicit Sound re-enable for a compatible PCM request by creating a fresh offer; it does not automatically start capture. The old confirmed PCM artifact remains unchanged.
+
+For this repair build, Stream → Advanced shows two new rows:
+- **Studio PCM**: validated requested/selected format, browser stage and fixed non-sensitive reason, DataChannel state, exact count/bytes of valid received and forwarded wire packets, and available playout queue counters. `PCM active` means the authorized host start and Worklet prebuffer acknowledgement succeeded; a DataChannel alone does not mean PCM. `Opus fallback` is intentional on failure.
+- **Studio Host**: authenticated per-session selected format, native readiness/capture state, queued/handed-to-DTLS and drop counts. Handed-to-DTLS is not a delivery guarantee. No endpoint names or raw error text are included.
+- If Sound is off, enable it explicitly. In the new connected session, click the picture or **Start PCM** in Advanced (explicit gesture) and watch the two rows. If autoplay had blocked audio but PCM was negotiated, explicitly enabling Sound may also start the already selected lane. Re-enabling after deliberate mute needs a fresh authenticated offer.
+- A screenshot of just these two rows is sufficient for diagnosis; never share private address/SDP/passcode or full Chrome diagnostic dumps. Test macOS Chrome and ordinary Windows sound first, then Cubase. Physical runtime still needs validation.
+
 ## Windows Studio PCM development artifact
 
 The dedicated build branch is [`studio-build-windows-pcm`](https://github.com/CatKeks/tailremote/tree/studio-build-windows-pcm), based on cumulative `studio-pcm-win-mic`. Its Windows CI builds and tests the actual x64 host, runs native profile/buffer tests, HTTP authorization regressions and package integrity checks; the three portable/synthetic browser/native jobs remain separate. The current exact successful run and artifact link are above. Only select a completed, green run with artifact `studio-windows-pcm-x64-unsigned-<commit>`, full matching `SOURCE-COMMIT.txt`, and verified manifest. The filename of the inner portable ZIP may still say `TailRemote-2.0.0-windows-x64.zip` (upstream version), so use the outer artifact's commit and name to distinguish it from the Opus baseline.

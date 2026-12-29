@@ -118,6 +118,21 @@ export function renderStreamPanel({
   const sender = reading('Host Encoder');
   const receiver = reading('Browser Decoder');
   const network = reading('Connection');
+  const studioViewer = reading('Studio PCM');
+  const studioHost = reading('Studio Host');
+  const studioStartRow=el('dd',null,'relay-fix-row');
+  studioStartRow.hidden=true;
+  const studioStart=el('button','Start PCM','relay-fix-btn');
+  studioStart.type='button';
+  studioStartRow.append(studioStart);
+  readings.append(studioStartRow);
+  studioStart.onclick=()=>{
+    const session=getCurrent();
+    if(getPrefs()?.audio && session?.studio?.diagnostics?.().stage==='waiting-gesture') {
+      studioStart.disabled=true;
+      void session.studio.start(session.id);
+    }
+  };
   const relayFixRow = el('dd', null, 'relay-fix-row');
   relayFixRow.hidden = true;
   const relayFixBtn = el('button', t('panel.relayFixAction'), 'relay-fix-btn');
@@ -128,6 +143,29 @@ export function renderStreamPanel({
   let lastNetworkPath = '';
   let lastRttText = '';
   let lastMbpsText = '';
+  const profileText = p => [44100,48000].includes(p?.rate)&&[16,24].includes(p?.bits) ? `${p.rate/1000} kHz / ${p.bits}-bit` : '';
+  const count = v => Number.isSafeInteger(v)&&v>=0 ? v : 0;
+  function renderStudioViewer(session) {
+    const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
+    studioStartRow.hidden=!(d?.stage==='waiting-gesture' && getPrefs()?.audio);
+    studioStart.disabled=!session || session.pc?.connectionState!=='connected';
+    if(!d){studioViewer.textContent='Opus (not requested)';return;}
+    if(d.stage==='opus'){studioViewer.textContent='Opus (not requested)';return;}
+    const profile=profileText(d.requested);
+    const selected=profileText(d.selected);
+    studioViewer.textContent=join(profile&&'Requested '+profile,selected&&'Selected '+selected,
+      d.stage==='active'?'PCM active':d.stage==='fallback'?'Opus fallback':d.stage,
+      d.reason, d.channelState && 'DC '+d.channelState,
+      `RX ${count(d.receivedPackets)} packets / ${count(d.receivedBytes)} bytes`,
+      d.playout && `playout ${count(d.playout.accepted)} accepted / ${count(d.playout.dropped)} dropped / ${count(d.playout.gaps)} gaps`);
+  }
+  function renderStudioHost(record) {
+    const d=record?.studioPCM;
+    studioHost.textContent=!d?'No selected PCM profile':join(profileText(d), d.state,
+      d.txReady?'channel ready':'channel not ready',d.captureRunning?'capture running':'capture stopped',
+      d.revoked&&'revoked',`queued ${count(d.queued)} / DTLS ${count(d.handed)}`,
+      `drops: full ${count(d.fullDrops)}, stale ${count(d.staleDrops)}, transport ${count(d.transportDrops)}, revoked ${count(d.revokedDrops)}`);
+  }
 
   relayFixBtn.onclick = async () => {
     const path = formatNetworkPath(lastNetworkPath) || 'DERP';
@@ -188,8 +226,10 @@ export function renderStreamPanel({
       lastNetworkPath = record.networkPath || '';
       renderNetwork();
       previousSender = record;
+      renderStudioHost(record);
+      renderStudioViewer(session);
     } catch (error) {
-      if (isVisible(session)) sender.textContent = error?.message || String(error);
+      if (isVisible(session)) {sender.textContent = error?.message || String(error); studioHost.textContent='Host diagnostics unavailable';}
     } finally {
       samplingSender = false;
     }
@@ -229,10 +269,13 @@ export function renderStreamPanel({
     previousSession = session;
     previousReceiver = previousSender = null;
     lastNetworkPath = lastRttText = lastMbpsText = '';
+    studioHost.textContent='Waiting for host…';
+    renderStudioViewer(session);
   };
   const onStatsTick = (session, report, error) => {
     if (!session?.id || !isVisible(session)) return;
     resetSessionStats(session);
+    renderStudioViewer(session);
     if (error) receiver.textContent = error?.message || String(error);
     else if (report) applyReceiverReport(session, report);
     void readSender(session);

@@ -428,6 +428,20 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("totalEncodeTime", s.seconds)
                   .set("error", s.error);
         if (!s.errorCode.empty()) doc.root().set("errorCode", s.errorCode);
+        // Existing session owner check applies before this route. Only bounded
+        // scalar status/counters; never endpoint IDs, raw SDP, addresses or audio.
+        if (const auto profile=session->studioProfile()) {
+            const auto pcm=session->studioPCMDiagnostics();
+            doc.root().addObj("studioPCM").set("rate",static_cast<int>(profile->rate))
+                .set("bits",static_cast<int>(profile->bits)).set("state",std::string_view(pcm.state))
+                .set("txReady",pcm.txReady).set("captureRunning",pcm.captureRunning).set("revoked",pcm.revoked)
+                .set("queued",static_cast<uint64_t>(pcm.counters.queued))
+                .set("handed",static_cast<uint64_t>(pcm.counters.handed_to_dtls))
+                .set("fullDrops",static_cast<uint64_t>(pcm.counters.full_drops))
+                .set("staleDrops",static_cast<uint64_t>(pcm.counters.stale_drops))
+                .set("transportDrops",static_cast<uint64_t>(pcm.counters.transport_drops))
+                .set("revokedDrops",static_cast<uint64_t>(pcm.counters.revoked_drops));
+        }
         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
         reply(res, doc);
     };

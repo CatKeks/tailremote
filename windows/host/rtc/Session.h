@@ -45,6 +45,12 @@ struct SessionDiag {
     uint64_t connectedAtMs = 0;
 };
 
+struct StudioPCMHostDiag {
+    const char* state = "not-selected";
+    bool txReady = false, captureRunning = false, revoked = false;
+    tailrtc_studio_pcm_stats_t counters{};
+};
+
 class Session {
 public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
@@ -54,6 +60,7 @@ public:
     ~Session();
     bool valid() const { return transport_ != nullptr; }
     std::optional<StudioPCMProfile> studioProfile() const { return studioProfile_; }
+    StudioPCMHostDiag studioPCMDiagnostics() const;
     bool startStudioPCM();
     void stopStudioPCM();
     bool startStudioMic();
@@ -106,6 +113,8 @@ private:
     StudioLoopback studioLoopback_;
     const std::optional<StudioPCMProfile> studioProfile_;
     std::atomic_bool studioRevoked_{false};
+    // Fixed reason codes; no endpoint identities, raw WASAPI errors or audio data.
+    std::atomic<const char*> studioState_{"waiting-start"};
     StudioMicRenderer studioMicRenderer_;
     const std::optional<StudioMicSelection> studioMicSelection_;
     std::atomic_bool studioMicRevoked_{false};

@@ -10,6 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
+import { studioPCMNeedsNewOffer } from './studio-pcm-session.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -189,7 +190,20 @@ function startViewer() {
     }
     const sound = $('sound');
     sound.title = t('toolbar.sound');
+    if(studioPCMNeedsNewOffer({
+      status:activeSession.studio?.diagnostics?.() || activeSession.studioPCMStatus,
+      host, search:location.search, secureContext:globalThis.isSecureContext,
+    })) {
+      // The old session has no authorized PCM lane (or the user revoked it).
+      // Reconnect only on this explicit Sound click; the new lane remains off
+      // until the user deliberately clicks the remote picture after connect.
+      await session.connect();
+      restoreStageFocus(sound);
+      return;
+    }
     const playing = video.play().then(() => null, (error) => error);
+    if(activeSession.studio?.diagnostics?.().stage==='waiting-gesture')
+      void activeSession.studio.start(activeSession.id);
     try {
       if (!activeSession.audio) {
         sound.disabled = true;

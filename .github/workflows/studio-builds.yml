@@ -1,19 +1,19 @@
-name: Studio Windows PCM development builds
+name: Studio Windows PCM diagnostic development builds
 
 on:
   push:
-    branches: [studio-build-windows-pcm]
+    branches: [studio-windows-pcm-diagnostics]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-windows-pcm
+  group: studio-windows-pcm-diagnostics
   cancel-in-progress: true
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio-build-windows-pcm'
+    if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -35,10 +35,10 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           python3 tests/web_smoke.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-build-windows-pcm'
+        if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-build-windows-pcm'
+        if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
@@ -52,7 +52,7 @@ jobs:
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-build-windows-pcm'
+    if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -71,7 +71,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-build-windows-pcm'
+    if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -97,7 +97,7 @@ jobs:
         run: python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host"
 
   windows:
-    if: github.ref == 'refs/heads/studio-build-windows-pcm'
+    if: github.ref == 'refs/heads/studio-windows-pcm-diagnostics'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -176,9 +176,17 @@ jobs:
           Copy-Item -LiteralPath 'docs/STUDIO-TESTING.md','docs/STUDIO-PCM-WINDOWS-OUTPUT.md','docs/STUDIO-PCM-WINDOWS-MIC.md','docs/STUDIO-ROADMAP.md' -Destination studio-dist
           $env:GITHUB_SHA | Set-Content studio-dist/SOURCE-COMMIT.txt
           Get-FileHash $setup,$zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } | Set-Content studio-dist/SHA256SUMS.txt
+      - name: Real Windows host and packaged production Chrome signaling
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $httpHost = Join-Path "${{ steps.build.outputs.out_dir }}" 'tailremote-http-test.exe'
+          $zip = "studio-dist/TailRemote-${{ steps.build.outputs.version }}-windows-x64.zip"
+          python tests/studio_pcm_windows_host_browser.py --host $httpHost --portable-zip $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Real Windows native/production viewer signaling regression failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: studio-windows-pcm-x64-unsigned-${{ github.sha }}
+          name: studio-windows-pcm-diagnostics-x64-unsigned-${{ github.sha }}
           path: studio-dist/
           if-no-files-found: error
           retention-days: 14

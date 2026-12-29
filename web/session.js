@@ -12,7 +12,7 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
-import { chooseStudioPCM, prepareStudioPCM } from './studio-pcm-session.js';
+import { inspectStudioPCM, prepareStudioPCM } from './studio-pcm-session.js';
 import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
@@ -371,11 +371,14 @@ export function initSession({
         if (data === 'direction-switched' || data === 'session-replaced') directionSwitched(data === 'session-replaced' ? t('conn.lost') : t('conn.directionSwitched'));
       };
       const stream = new MediaStream();
-      const studioProfile = studioSuppressed ? null : chooseStudioPCM({
+      session.studioPCMStatus = inspectStudioPCM({
         host, audio:prefs.audio, search:location.search, secureContext:globalThis.isSecureContext,
+        suppressed:studioSuppressed,
       });
+      const studioProfile = session.studioPCMStatus.stage==='preparing' ? session.studioPCMStatus.requested : null;
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
+          onDiagnostic:status=>{ session.studioPCMStatus=status; },
           onActive:active=>{
             if (current !== session) return;
             for (const track of stream.getAudioTracks()) track.enabled = !active;

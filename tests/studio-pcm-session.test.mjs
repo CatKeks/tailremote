@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM} from '../web/studio-pcm-session.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
@@ -19,7 +19,7 @@ test('gates require host opt-in, exact Windows/Mac profile, explicit URL, audio 
 });
 
 function fakeEnvironment({startFails=false,stopFails=false}={}) {
-  const events=new Map(), calls=[], states=[], fallback=[], posted=[];
+  const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[];
   const channel={
     readyState:'open',bufferedAmount:0,binaryType:'',
     addEventListener(n,fn){if(!events.has(n))events.set(n,new Set());events.get(n).add(fn);},
@@ -50,8 +50,8 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
     if(!body.start && stopFails) throw new Error('stop failed');
     return {active:body.start};
   };
-  return {pc,channel,calls,states,fallback,posted,opts:{pc,profile,api,
-    onActive:v=>states.push(v),onFallback:r=>fallback.push(r),AudioContextClass:Ctx,WorkletNodeClass:Node}};
+  return {pc,channel,calls,states,fallback,posted,diagnostics,opts:{pc,profile,api,
+    onActive:v=>states.push(v),onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node}};
 }
 function packets(channel,n=8,start=0) {
   for(let i=start;i<start+n;i++) channel.emit('message',{data:encodePCM({
@@ -97,4 +97,58 @@ test('ambiguous capture start failure always attempts authenticated stop; failur
   assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
   assert.deepEqual(env.fallback,[{stopFailed:true}]);
   assert.equal(s.active,false);
+});
+
+test('diagnostic request reasons never expose arbitrary query text',()=>{
+  assert.equal(inspectStudioPCM({...offer,audio:false}).reason,'audio-disabled');
+  assert.equal(inspectStudioPCM({...offer,host:{platform:'windows'}}).reason,'host-not-enabled');
+  assert.equal(inspectStudioPCM({...offer,secureContext:false}).reason,'insecure-origin');
+  assert.equal(inspectStudioPCM({...offer,suppressed:true}).reason,'stop-unconfirmed');
+  const invalid=inspectStudioPCM({...offer,search:'?studioPCM=secret-data'});
+  assert.equal(invalid.reason,'invalid-profile');
+  assert.equal(invalid.requested,null);
+  assert(!JSON.stringify(invalid).includes('secret-data'));
+});
+test('ack diagnostics and exact forwarded counters distinguish real PCM from channel existence',async()=>{
+  const env=fakeEnvironment(), s=await prepareStudioPCM(env.opts);
+  assert.equal(s.diagnostics().stage,'offer-ready');
+  assert.equal(s.diagnostics().receivedPackets,0);
+  assert.equal(s.confirm({studioPCM:{version:2,...profile}}),true);
+  assert.deepEqual(s.diagnostics().selected,profile);
+  assert.equal(s.diagnostics().stage,'waiting-gesture');
+  packets(env.channel);
+  assert.equal(s.diagnostics().receivedPackets,0);
+  await s.start('id');
+  assert.equal(s.diagnostics().stage,'awaiting-packets');
+  packets(env.channel);
+  assert.equal(s.diagnostics().stage,'active');
+  assert.equal(s.diagnostics().receivedPackets,8);
+  assert.equal(s.diagnostics().receivedBytes,8*744);
+  await s.stop();
+  assert.equal(s.diagnostics().stage,'stopped');
+  assert.equal(s.diagnostics().receivedPackets,8);
+});
+test('missing ack and HTTP capture rejection have different safe fallback reasons',async()=>{
+  const a=fakeEnvironment(), s=await prepareStudioPCM(a.opts);
+  assert.equal(s.confirm({sessionID:'private',sdp:'private'}),false);
+  assert.equal(s.diagnostics().stage,'fallback');
+  assert.equal(s.diagnostics().reason,'offer-not-acknowledged');
+  assert.equal(s.diagnostics().receivedBytes,0);
+  assert(!JSON.stringify(s.diagnostics()).includes('private'));
+  const b=fakeEnvironment(), original=b.opts.api;
+  b.opts.api=(path,method,body)=>body.start?Promise.reject(Object.assign(new Error('private data'),{status:409})):original(path,method,body);
+  const x=await prepareStudioPCM(b.opts);x.confirm({studioPCM:{version:2,...profile}});
+  assert.equal(await x.start('id'),false);
+  assert.equal(x.diagnostics().reason,'host-start-rejected-409');
+  assert.equal(x.active,false);
+  assert(!JSON.stringify(x.diagnostics()).includes('private data'));
+});
+
+test('unmuting opted-in Studio requires fresh offer, never on fallbacks or ordinary Opus',()=>{
+  const status=inspectStudioPCM({...offer,audio:false});
+  assert.equal(studioPCMNeedsNewOffer({...offer,status}),true);
+  assert.equal(studioPCMNeedsNewOffer({...offer,status:{stage:'stopped',reason:'stopped-by-viewer'}}),true);
+  assert.equal(studioPCMNeedsNewOffer({...offer,status,search:''}),false);
+  assert.equal(studioPCMNeedsNewOffer({...offer,status,host:{platform:'windows'}}),false);
+  assert.equal(studioPCMNeedsNewOffer({...offer,status:{stage:'fallback',reason:'offer-not-acknowledged'}}),false);
 });

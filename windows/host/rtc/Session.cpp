@@ -135,13 +135,28 @@ void Session::closeSession() {
     input_.close();
 }
 
+StudioPCMHostDiag Session::studioPCMDiagnostics() const {
+    StudioPCMHostDiag d;
+    if (!studioProfile_) return d;
+    d.state = studioState_.load(std::memory_order_acquire);
+    d.txReady = transport_ && tailrtc_studio_pcm_tx_ready(transport_);
+    d.captureRunning = studioLoopback_.running();
+    d.revoked = studioRevoked_.load(std::memory_order_acquire);
+    if (transport_) tailrtc_studio_pcm_get_stats(transport_, &d.counters);
+    return d;
+}
+
 bool Session::startStudioPCM() {
     std::lock_guard lock(negotiation_);
-    if (!studioProfile_ || !studioPCMHostEnabled() || !transport_ ||
-        studioRevoked_.load(std::memory_order_acquire) ||
-        closed_.load(std::memory_order_acquire) || !connected_.load(std::memory_order_acquire) ||
-        !tailrtc_studio_pcm_tx_ready(transport_)) return false;
+    auto fail=[this](const char* reason){studioState_.store(reason,std::memory_order_release);return false;};
+    if (!studioProfile_) return fail("not-selected");
+    if (!studioPCMHostEnabled()) return fail("host-opt-in-off");
+    if (!transport_ || closed_.load(std::memory_order_acquire)) return fail("session-closed");
+    if (studioRevoked_.load(std::memory_order_acquire)) return fail("revoked");
+    if (!connected_.load(std::memory_order_acquire)) return fail("session-not-connected");
+    if (!tailrtc_studio_pcm_tx_ready(transport_)) return fail("channel-not-ready");
     if (studioLoopback_.running()) return true;
+    studioState_.store("capture-opening",std::memory_order_release);
     const bool started = studioLoopback_.start(*studioProfile_,
         [this](const uint8_t* packet,size_t len) {
             return !closed_.load(std::memory_order_acquire) && !studioRevoked_.load(std::memory_order_acquire) &&
@@ -152,6 +167,7 @@ bool Session::startStudioPCM() {
                 tailrtc_studio_pcm_tx_ready(transport_);
         },
         [this] {
+            studioState_.store("capture-failed",std::memory_order_release);
             studioRevoked_.store(true,std::memory_order_release);
             tailrtc_studio_pcm_revoke_tx(transport_);
             if (!closed_.load(std::memory_order_acquire)) sendMessage("studio-pcm-failed");
@@ -160,13 +176,20 @@ bool Session::startStudioPCM() {
         studioRevoked_.store(true,std::memory_order_release);
         tailrtc_studio_pcm_revoke_tx(transport_);
         studioLoopback_.stop();
-        return false;
+        return fail(started?"session-closed":"capture-init-failed");
     }
+    auto opening=studioState_.load(std::memory_order_acquire);
+    if (std::string_view(opening)=="capture-opening")
+        studioState_.compare_exchange_strong(opening,"capturing",std::memory_order_acq_rel);
     return true;
 }
 
 void Session::stopStudioPCM() {
     std::lock_guard lock(negotiation_);
+    // Preserve the actual rejection/error through the viewer's cleanup POST.
+    const std::string_view previous=studioState_.load(std::memory_order_acquire);
+    if(previous=="waiting-start"||previous=="capture-opening"||previous=="capturing")
+        studioState_.store("stopped",std::memory_order_release);
     studioRevoked_.store(true,std::memory_order_release);
     if (transport_) tailrtc_studio_pcm_revoke_tx(transport_);
     studioLoopback_.stop();
