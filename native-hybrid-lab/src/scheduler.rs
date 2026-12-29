@@ -89,21 +89,54 @@ impl Queue{
  pub fn empty(&self)->bool{self.audio.is_empty()&&self.parity.is_empty()&&self.shadow.is_empty()&&self.video.is_empty()}
 }
 #[derive(Clone,Copy,Debug,Default)]
-pub struct Feedback{pub late_pcm:u64,pub concealed:u64,pub playable:u64,pub video_bytes:u64}
+pub struct Feedback{pub late_pcm:u64,pub concealed:u64,pub playable:u64,pub exact_pcm:u64,pub video_bytes:u64}
+impl Feedback{pub fn played(self)->u64{self.concealed.saturating_add(self.playable)}}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct AdmissionFeedback{
+ // Monotone sender ledger: number intentionally admitted among PCM blocks
+ // already played at the receiver, not the current transmitted count.
+ pub next_seq:u32,pub total_admitted:u64,pub admitted_through_played:u64,
+}
 #[derive(Clone,Copy,Debug)]
 pub struct PathFeedback{pub cwnd:u64,pub rtt_us:u64,pub lost:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
+pub enum GuardPhase{Full,Fallback,Probe}
+#[derive(Clone,Copy,Debug)]
+struct EvalBase{played:u64,admitted:u64,exact:u64,conceal:u64,at:u64}
 #[derive(Clone,Debug,Serialize)]
 pub struct RateSample{pub at_us:u64,pub video_bps:u64,pub capacity_est_bps:u64,pub pcm_reserve_bps:u64,pub shadow_reserve_bps:u64,
- pub parity_reserve_bps:u64,pub parity_enabled:bool,pub primary_enabled:bool,pub overload:bool,pub loss_delta:u64,pub pressure_delta:u64,pub conceal_delta:u64}
+ pub parity_reserve_bps:u64,pub parity_enabled:bool,pub primary_enabled:bool,pub primary_level:u8,pub phase:GuardPhase,pub overload:bool,
+ pub loss_delta:u64,pub pressure_delta:u64,pub conceal_delta:u64,pub receiver_played:u64,pub receiver_exact:u64,
+ pub admitted_through:u64,pub exact_admitted_ratio:Option<f64>}
 pub struct Controller{
- rate:Rate,mode:Mode,pub video_bps:u64,pub parity_enabled:bool,pub primary_enabled:bool,
- guard_disabled_at:u64,guard_low:u32,guard_good:u32,pub guard_switches:u64,pub fallback_intervals:u64,last_lost:u64,last_pressure:u64,last_late:u64,last_conceal:u64,
+ rate:Rate,mode:Mode,pub video_bps:u64,pub parity_enabled:bool,pub primary_enabled:bool,pub primary_level:u8,
+ pub phase:GuardPhase,stage_at:u64,stage_seq:u32,eval:Option<EvalBase>,bad_intervals:u32,healthy_intervals:u32,
+ cooldown_us:u64,pub guard_switches:u64,pub fallback_intervals:u64,pub probe_intervals:u64,pub probe_failures:u64,pub full_recoveries:u64,
+ last_lost:u64,last_pressure:u64,last_late:u64,last_conceal:u64,last_played:u64,last_exact:u64,last_played_admit:u64,last_total_admit:u64,
  pub samples:Vec<RateSample>,pub overloads:u64,
 }
 impl Controller{
- pub fn new(rate:Rate,mode:Mode)->Self{Self{rate,mode,video_bps:800000,parity_enabled:mode.fec()&&!mode.budgeted(),primary_enabled:true,guard_disabled_at:0,guard_low:0,guard_good:0,guard_switches:0,fallback_intervals:0,
-   last_lost:0,last_pressure:0,last_late:0,last_conceal:0,samples:Vec::new(),overloads:0}}
- pub fn update(&mut self,now:u64,p:PathFeedback,f:Feedback,q:&TxStats){
+ pub fn new(rate:Rate,mode:Mode)->Self{Self{rate,mode,video_bps:800000,parity_enabled:mode.fec()&&!mode.budgeted(),
+   primary_enabled:true,primary_level:4,phase:GuardPhase::Full,stage_at:0,stage_seq:0,eval:None,bad_intervals:0,healthy_intervals:0,
+   cooldown_us:750000,guard_switches:0,fallback_intervals:0,probe_intervals:0,probe_failures:0,full_recoveries:0,
+   last_lost:0,last_pressure:0,last_late:0,last_conceal:0,last_played:0,last_exact:0,last_played_admit:0,last_total_admit:0,
+   samples:Vec::new(),overloads:0}}
+ /// Contiguous 4-packet groups. No splitting a PCM block or pretending
+ /// skipped source samples are exact. 25/50/75% deterministic probe levels.
+ pub fn should_admit(&self,seq:u32)->bool{
+  !self.mode.guarded()||((seq/4)%4)<u32::from(self.primary_level)
+ }
+ fn transition(&mut self,phase:GuardPhase,level:u8,now:u64,next_seq:u32){
+  if self.phase!=phase||self.primary_level!=level{self.guard_switches+=1;}
+  self.phase=phase;self.primary_level=level;self.primary_enabled=level>0;
+  self.stage_at=now;self.stage_seq=next_seq;self.eval=None;self.bad_intervals=0;self.healthy_intervals=0;
+ }
+ fn fallback(&mut self,now:u64,a:AdmissionFeedback,probe_failed:bool){
+  if probe_failed{self.probe_failures+=1;self.cooldown_us=(self.cooldown_us*2).min(3_000_000);}
+  else{self.cooldown_us=750_000;}
+  self.transition(GuardPhase::Fallback,0,now,a.next_seq);
+ }
+ pub fn update(&mut self,now:u64,p:PathFeedback,f:Feedback,q:&TxStats,a:AdmissionFeedback){
   let cap=p.cwnd.saturating_mul(8).saturating_mul(760_000)/p.rtt_us.max(1000);
   let pcm=(PCM_BYTES+HEADER+64) as u64*8*u64::from(self.rate.hz())/PCM_FRAMES as u64+40000;
   let shadow=if self.mode.bitrate()>0{u64::from(self.mode.bitrate())+100*(HEADER+64) as u64*8}else{0};
@@ -111,39 +144,78 @@ impl Controller{
   let pressure=q.evicted[0]+q.expired[0]+q.forced_pcm_replace;
   let dp=pressure.saturating_sub(self.last_pressure);let loss=p.lost.saturating_sub(self.last_lost);
   let late=f.late_pcm.saturating_sub(self.last_late);let conceal=f.concealed.saturating_sub(self.last_conceal);
-  // Fixed FEC-only comparator requests group parity. Hybrid is opportunistic:
-  // reserve shadow continuity and video floor; avoid spending parity budget
-  // on a path already showing primary queue pressure.
+  let played=f.played();let dplayed=played.saturating_sub(self.last_played);
+  let dadmit=a.admitted_through_played.saturating_sub(self.last_played_admit);
+  let deexact=f.exact_pcm.saturating_sub(self.last_exact);let intended=a.total_admitted.saturating_sub(self.last_total_admit);
+  let ratio=(dadmit>=10).then(||deexact as f64/dadmit as f64);
   self.parity_enabled=self.mode.fec()&&(!self.mode.budgeted()||
    (cap>=pcm+shadow+parity+VIDEO_FLOOR+60000&&dp==0&&late==0));
   let parity_reserve=if self.parity_enabled{parity}else{0};
   if self.mode.guarded(){
-   let required=pcm+shadow+VIDEO_FLOOR+60000;
-   if self.primary_enabled{
-    if cap<required{self.guard_low+=1;}else{self.guard_low=0;}
-    if dp>0||late>0||conceal>0||self.guard_low>=2{
-     self.primary_enabled=false;self.guard_disabled_at=now;self.guard_good=0;self.guard_switches+=1;
+   let pressure_bad=intended>=10&&dp*100>intended*12;
+   let conceal_bad=dplayed>=20&&conceal*100>dplayed*7;
+   let exact_bad=ratio.is_some_and(|r|r<0.88);
+   // A delayed/stale receiver report can neither pass a probe nor qualify
+   // fallback for promotion. The admission denominator corresponds to its
+   // played-through sequence rather than a sender-time byte rate.
+   let fresh=dplayed>=10;
+   match self.phase{
+    GuardPhase::Full=>{
+     // Let QUIC finish startup. After that, sustained *observed* pressure
+     // matters more than a single app-limited cwnd estimate.
+     if now.saturating_sub(self.stage_at)>=500000{
+      if pressure_bad||conceal_bad||exact_bad{self.bad_intervals+=1;}else{self.bad_intervals=0;}
+      if self.bad_intervals>=2{self.fallback(now,a,false);}
+     }
     }
-   }else{
-    if cap>=required*115/100&&loss<2&&late==0&&conceal==0{self.guard_good+=1;}else{self.guard_good=0;}
-    if now.saturating_sub(self.guard_disabled_at)>=750000&&self.guard_good>=3{
-     self.primary_enabled=true;self.guard_low=0;self.guard_good=0;self.guard_switches+=1;
+    GuardPhase::Fallback=>{
+     if fresh&&conceal*100<=dplayed.max(1)*10{
+      self.healthy_intervals+=1;
+     }else{self.healthy_intervals=0;}
+     // App-limited cwnd is NOT a permanent veto: probe cheap groups once
+     // shadow playback has recovered, irrespective of the cwnd estimate.
+     if now.saturating_sub(self.stage_at)>=self.cooldown_us&&self.healthy_intervals>=2{
+      self.transition(GuardPhase::Probe,1,now,a.next_seq);
+     }
+    }
+    GuardPhase::Probe=>{
+     if self.eval.is_none()&&played>=u64::from(self.stage_seq)&&fresh{
+      self.eval=Some(EvalBase{played,admitted:a.admitted_through_played,exact:f.exact_pcm,conceal:f.concealed,at:now});
+     }
+     if let Some(b)=self.eval{
+      let n=a.admitted_through_played.saturating_sub(b.admitted);
+      let e=f.exact_pcm.saturating_sub(b.exact);
+      let m=played.saturating_sub(b.played);let gap=f.concealed.saturating_sub(b.conceal);
+      if fresh&&now.saturating_sub(self.stage_at)>=750000&&now.saturating_sub(b.at)>=250000&&n>=20&&m>=80{
+       let good=e*100>=n*92&&gap*100<=m*7;
+       if good{
+        if self.primary_level<4{let level=self.primary_level+1;self.transition(GuardPhase::Probe,level,now,a.next_seq);}
+        else{self.full_recoveries+=1;self.cooldown_us=750000;self.transition(GuardPhase::Full,4,now,a.next_seq);}
+       }else{self.fallback(now,a,true);}
+      }else if now.saturating_sub(self.stage_at)>1_500_000{
+       // No indefinitely stuck evidence collection.
+       self.fallback(now,a,true);
+      }
+     }else if now.saturating_sub(self.stage_at)>1_500_000{self.fallback(now,a,true);}
     }
    }
-   if !self.primary_enabled{self.fallback_intervals+=1;}
+   if self.phase==GuardPhase::Fallback{self.fallback_intervals+=1;}
+   if self.phase==GuardPhase::Probe{self.probe_intervals+=1;}
   }
-  let pcm_active=if self.primary_enabled{pcm}else{0};
+  let pcm_active=pcm*u64::from(self.primary_level)/4;
   let spare=cap.saturating_sub(pcm_active+shadow+parity_reserve+60000);
-  let ceiling=if self.mode.guarded()&&!self.primary_enabled{1_500_000}else{VIDEO_MAX};
+  let ceiling=if self.mode.guarded(){match self.phase{GuardPhase::Probe=>500000,GuardPhase::Fallback=>1500000,GuardPhase::Full=>VIDEO_MAX}}else{VIDEO_MAX};
   let limit=spare.clamp(VIDEO_FLOOR,ceiling);
   let overloaded=spare<VIDEO_FLOOR||dp>0||late>0||!self.primary_enabled;
   if overloaded{self.overloads+=1;}
   if loss>=2||dp>0||late>0||conceal>0{self.video_bps=(self.video_bps*3/4).max(VIDEO_FLOOR).min(limit);}
   else if self.video_bps>limit{self.video_bps=limit;}else{self.video_bps=(self.video_bps+180000).min(limit);}
   self.last_lost=p.lost;self.last_pressure=pressure;self.last_late=f.late_pcm;self.last_conceal=f.concealed;
+  self.last_played=played;self.last_exact=f.exact_pcm;self.last_played_admit=a.admitted_through_played;self.last_total_admit=a.total_admitted;
   self.samples.push(RateSample{at_us:now,video_bps:self.video_bps,capacity_est_bps:cap,pcm_reserve_bps:pcm_active,
-   shadow_reserve_bps:shadow,parity_reserve_bps:parity_reserve,parity_enabled:self.parity_enabled,primary_enabled:self.primary_enabled,overload:overloaded,
-   loss_delta:loss,pressure_delta:dp,conceal_delta:conceal});
+   shadow_reserve_bps:shadow,parity_reserve_bps:parity_reserve,parity_enabled:self.parity_enabled,primary_enabled:self.primary_enabled,
+   primary_level:self.primary_level,phase:self.phase,overload:overloaded,loss_delta:loss,pressure_delta:dp,conceal_delta:conceal,
+   receiver_played:played,receiver_exact:f.exact_pcm,admitted_through:a.admitted_through_played,exact_admitted_ratio:ratio});
  }
 }
 #[cfg(test)]
@@ -160,17 +232,25 @@ mod tests{
  }
  #[test]fn hybrid_parity_opportunistic(){
   let mut c=Controller::new(Rate::R48000,Mode::Hybrid192);assert!(!c.parity_enabled);
-  c.update(250000,PathFeedback{cwnd:200000,rtt_us:100000,lost:0},Feedback::default(),&TxStats::default());assert!(c.parity_enabled);
+  c.update(250000,PathFeedback{cwnd:200000,rtt_us:100000,lost:0},Feedback::default(),&TxStats::default(),AdmissionFeedback::default());assert!(c.parity_enabled);
   c.update(500000,PathFeedback{cwnd:20000,rtt_us:100000,lost:5},Feedback::default(),&TxStats::default());assert!(!c.parity_enabled);assert_eq!(c.video_bps,VIDEO_FLOOR);
  }
- #[test]fn guarded_explicit_fallback_and_shadow_priority(){
+ #[test]fn guarded_hysteretic_probe_not_vetoed_by_cwnd(){
   let mut c=Controller::new(Rate::R48000,Mode::Guard128);let q=TxStats::default();
   let bad=PathFeedback{cwnd:15000,rtt_us:100000,lost:1};
-  c.update(250000,bad,Feedback::default(),&q);assert!(c.primary_enabled);
-  c.update(500000,bad,Feedback::default(),&q);assert!(!c.primary_enabled);
-  let high=PathFeedback{cwnd:200000,rtt_us:100000,lost:1};
-  for at in [750000,1000000,1250000]{c.update(at,high,Feedback::default(),&q);}
-  assert!(c.primary_enabled);assert_eq!(c.guard_switches,2);
+  let fb=|played:u64,exact:u64,conceal:u64|Feedback{playable:played-conceal,exact_pcm:exact,concealed:conceal,..Default::default()};
+  let ad=|next:u32,total:u64,through:u64|AdmissionFeedback{next_seq:next,total_admitted:total,admitted_through_played:through};
+  c.update(250000,bad,fb(50,20,20),&q,ad(100,100,50));
+  c.update(500000,bad,fb(150,80,40),&q,ad(200,200,150));assert!(c.primary_enabled);
+  c.update(750000,bad,fb(250,140,60),&q,ad(300,300,250));assert_eq!(c.phase,GuardPhase::Fallback);
+  c.update(1000000,bad,fb(350,140,60),&q,ad(400,300,300));assert_eq!(c.primary_level,0);
+  c.update(1250000,bad,fb(450,140,60),&q,ad(500,300,300));assert_eq!(c.primary_level,0);
+  c.update(1500000,bad,fb(550,140,60),&q,ad(600,300,300));assert_eq!(c.phase,GuardPhase::Probe);assert_eq!(c.primary_level,1);
+  assert_eq!((0..16).filter(|i|c.should_admit(*i)).count(),4);
+  // No received feedback = no promotion.
+  c.update(1750000,bad,fb(550,140,60),&q,ad(700,325,300));assert_eq!(c.primary_level,1);
+  c.update(2000000,bad,fb(750,178,60),&q,ad(800,350,338));
+  c.update(2250000,bad,fb(850,203,60),&q,ad(900,375,363));assert_eq!(c.primary_level,2);
   let s=Session{rate:Rate::R48000,mode:Mode::Guard128,seconds:1,drift_ppm:0,epoch:1};let mut q=Queue::new(240000,true);
   q.enqueue_audio(make(s,Kind::Pcm,0,0,0,1,&[3;PCM_BYTES]),true);
   q.enqueue_audio(make(s,Kind::Opus,0,0,0,1,&[8;160]),true);
