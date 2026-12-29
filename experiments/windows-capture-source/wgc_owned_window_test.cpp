@@ -153,6 +153,15 @@ void awaitPattern(wgc::OwnedWindowCapture& capture, cap::SourcePolicy& policy,
 } // namespace
 
 int main() {
+    // Diagnostic only: a native driver/ABI exception still FAILS this test.
+    // Log the code, never capture a memory dump, window title or pixels.
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* info)->LONG {
+        const DWORD code=info&&info->ExceptionRecord?info->ExceptionRecord->ExceptionCode:0u;
+        std::fprintf(stderr,"[FAIL] Unhandled Windows exception code 0x%08lx\n",static_cast<unsigned long>(code));
+        std::fflush(stderr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    });
+    std::puts("[WGC test] Self-owned synthetic fixture only");std::fflush(stdout);
     std::string availability;
     const auto env = wgc::interactiveEnvironment(availability);
     if (env == wgc::Result::unavailable) {
@@ -204,15 +213,17 @@ int main() {
         std::fprintf(stderr, "WGC startup failure: %s\n", capture.reason().c_str());
         fail("WGC failed with a non-platform error");
     }
+    std::puts("[WGC test] Start returned, checking synthetic patterns");std::fflush(stdout);
     Seen seen{};
     awaitPattern(capture, policy, *lease, target.hwnd, first, seen);
     auto initial = seen.timestamp;
     awaitPattern(capture, policy, *lease, target.hwnd, second, seen);
     CHECK(seen.timestamp > initial);
-    std::puts("[PASS] Exact self-owned window: two BGRA8 paint patterns, exact dimensions, monotonic timestamp and metadata");
+    std::puts("[PASS] Exact self-owned window: two BGRA8 paint patterns, exact dimensions, monotonic timestamp and metadata");std::fflush(stdout);
 
     // Explicit local revoke while target is still alive must suppress the
     // retained frame and reject every subsequent read, including queued WGC data.
+    std::puts("[WGC test] Explicit revoke while alive");std::fflush(stdout);
     CHECK(policy.revoke(cap::Origin::Local, cap::Track::Screen));
     CHECK(!policy.valid(*lease));
     CHECK(capture.frame().bgra.empty());
@@ -221,11 +232,13 @@ int main() {
     capture.revoke();
 
     // Regrant exact same synthetic window; the previous lease is invalid.
+    std::puts("[WGC test] Renew same selected window with fresh local grant");std::fflush(stdout);
     auto renewed = policy.grant(cap::Origin::Local, cap::Track::Screen, 1);
     CHECK(renewed && policy.valid(*renewed) && !policy.valid(*lease));
     CHECK(capture.start(target.hwnd, targetToken, policy, *renewed) == wgc::Result::ok);
     Seen afterRegrant{};
     awaitPattern(capture, policy, *renewed, target.hwnd, first, afterRegrant);
+    std::puts("[WGC test] Destroy exact target, decoy remains visible");std::fflush(stdout);
     CHECK(DestroyWindow(target.hwnd));
     target.hwnd = nullptr;
     pump();

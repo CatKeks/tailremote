@@ -1,5 +1,6 @@
 #include "wgc_owned_window.h"
 #include <d3d11.h>
+#include <d3d10.h>
 #include <dxgi.h>
 #include <objidl.h>
 #include <roapi.h>
@@ -27,6 +28,10 @@ using ClosedEvent = wf::ITypedEventHandler<wc::GraphicsCaptureItem*, IInspectabl
 constexpr wchar_t identityProperty[] = L"TailRemoteNativeStudioSyntheticCaptureIdentity";
 constexpr uint32_t maxSide = 1024;
 constexpr auto maxWait = std::chrono::milliseconds(10000);
+void phase(const char* operation) {
+    std::fprintf(stderr,"[WGC phase] %s\n",operation);
+    std::fflush(stderr);
+}
 
 bool syntheticOwner(HWND target) {
     if (!target || !IsWindow(target)) return false;
@@ -254,6 +259,7 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
         p.apartment = true;
     }
 
+    phase("GraphicsCaptureSession.IsSupported");
     ComPtr<wc::IGraphicsCaptureSessionStatics> support;
     hr = factory(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession, support);
     if (FAILED(hr)) return p.failed("WGC session statics", hr, true);
@@ -265,6 +271,7 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
 
     // Check scope immediately before requesting the only capture item.
     if (auto state = p.checked(); state != Result::ok) return state;
+    phase("CreateForWindow exact bound HWND");
     ComPtr<IGraphicsCaptureItemInterop> interop;
     hr = factory(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem, interop);
     if (FAILED(hr)) return p.failed("WGC item activation factory", hr, true);
@@ -278,24 +285,37 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
     if (FAILED(hr)) return p.failed("WGC item size", hr);
     if (size.Width != static_cast<int32_t>(lease.width) || size.Height != static_cast<int32_t>(lease.height))
         return p.terminate(Result::error, "WGC item dimensions differ from explicit granted window", true);
+    phase("Exact WGC item size, register Closed handler");
     p.itemClosed = std::make_shared<std::atomic_bool>(false);
     p.closedHandler.Attach(static_cast<ClosedEvent*>(new ClosedHandler(p.itemClosed)));
     hr = p.item->add_Closed(p.closedHandler.Get(), &p.closedToken);
     if (FAILED(hr)) return p.failed("WGC item Closed registration", hr, true);
     p.hasClosedToken = true;
 
+    phase("Create D3D11 hardware device");
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
         nullptr, 0, D3D11_SDK_VERSION, p.device.ReleaseAndGetAddressOf(),
         nullptr, p.context.ReleaseAndGetAddressOf());
     if (FAILED(hr)) {
         // WARP is a D3D device fallback only; the captured item never changes.
+        phase("Hardware unavailable; create D3D11 WARP device");
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
             nullptr, 0, D3D11_SDK_VERSION, p.device.ReleaseAndGetAddressOf(),
             nullptr, p.context.ReleaseAndGetAddressOf());
     }
     if (FAILED(hr)) return p.failed("D3D11 device (hardware and WARP unavailable)", hr, true);
+    // WGC CreateFreeThreaded also uses the device on its worker thread.
+    // Match the existing Windows Desktop/WgcTrayBridge device protection,
+    // a per-device synchronization property, not an OS setting.
+    phase("Enable D3D immediate-context multithread protection");
+    ComPtr<ID3D10Multithread> protection;
+    hr = p.context.As(&protection);
+    if (FAILED(hr) || !protection)
+        return p.failed("D3D immediate-context multithread protection", FAILED(hr)?hr:E_NOINTERFACE);
+    protection->SetMultithreadProtected(TRUE);
 
+    phase("Create WinRT D3D device");
     ComPtr<IDXGIDevice> dxgi;
     hr = p.device.As(&dxgi);
     if (FAILED(hr)) return p.failed("D3D11 IDXGIDevice", hr);
@@ -306,6 +326,7 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
     hr = inspectable.As(&winDevice);
     if (FAILED(hr)) return p.failed("WinRT IDirect3DDevice", hr);
 
+    phase("CreateFreeThreaded pool, exact item size, two buffers");
     ComPtr<wc::IDirect3D11CaptureFramePoolStatics2> poolFactory;
     hr = factory(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool, poolFactory);
     if (FAILED(hr)) return p.failed("WGC free-threaded frame pool factory", hr, true);
@@ -313,6 +334,7 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
                                          2, size, p.pool.ReleaseAndGetAddressOf());
     if (FAILED(hr)) return p.failed("WGC CreateFreeThreaded", hr, true);
     if (!p.pool) return p.failed("WGC CreateFreeThreaded returned no pool", E_FAIL);
+    phase("Create scoped capture session");
     hr = p.pool->CreateCaptureSession(p.item.Get(), p.session.ReleaseAndGetAddressOf());
     if (FAILED(hr)) return p.failed("WGC CreateCaptureSession", hr, true);
     if (!p.session) return p.failed("WGC CreateCaptureSession returned no session", E_FAIL);
@@ -325,8 +347,10 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
         if (FAILED(hr)) return p.failed("WGC exclude cursor", hr);
     }
     if (auto state = p.checked(); state != Result::ok) return state;
+    phase("StartCapture on exact self-owned HWND");
     hr = p.session->StartCapture();
     if (FAILED(hr)) return p.failed("WGC StartCapture", hr, true);
+    phase("StartCapture returned");
     return p.checked();
 }
 
@@ -339,6 +363,7 @@ Result OwnedWindowCapture::next(std::chrono::milliseconds timeout) {
     if (timeout <= std::chrono::milliseconds::zero()) timeout = std::chrono::milliseconds::zero();
     if (timeout > maxWait) timeout = maxWait;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
+    phase("Poll exact scoped frame pool");
     do {
         if (auto state = p.checked(); state != Result::ok) return state;
         ComPtr<wc::IDirect3D11CaptureFrame> frame;
@@ -348,6 +373,7 @@ Result OwnedWindowCapture::next(std::chrono::milliseconds timeout) {
             if (std::chrono::steady_clock::now() < deadline) Sleep(5);
             continue;
         }
+        phase("Frame arrived; validate content size/time");
         // Release every borrowed WGC surface/frame before terminating its
         // session/pool, including a revoke/error mid-read. The only payload
         // after that boundary is an independently owned staging copy.
@@ -381,6 +407,7 @@ Result OwnedWindowCapture::next(std::chrono::milliseconds timeout) {
             timestamp.Duration > (std::numeric_limits<int64_t>::max)() / 100)
             return frameLost(Result::error, "Invalid WGC frame timestamp");
         if (timestamp.Duration <= p.lastTimestamp) continue;
+        phase("Get validated BGRA surface and DXGI texture");
         hr = frame->get_Surface(surface.ReleaseAndGetAddressOf());
         if (FAILED(hr) || !surface) return frameFailure("WGC frame surface", FAILED(hr) ? hr : E_FAIL);
         hr = surface.As(&access);
@@ -405,15 +432,18 @@ Result OwnedWindowCapture::next(std::chrono::milliseconds timeout) {
         ownedDesc.Usage = D3D11_USAGE_STAGING;
         ownedDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> owned;
+        phase("Create bounded owned staging texture");
         hr = p.device->CreateTexture2D(&ownedDesc, nullptr, owned.ReleaseAndGetAddressOf());
         if (FAILED(hr)) return frameFailure("WGC owned staging texture", hr);
         if (!p.granted() || !p.targetAlive()) { releaseBorrowed(); return p.checked(); }
         D3D11_BOX region{0, 0, 0, width, height, 1};
+        phase("Copy exact ContentSize and release original frame");
         p.context->CopySubresourceRegion(owned.Get(), 0, 0, 0, 0, source.Get(), 0, &region);
         releaseBorrowed();
 
         // Nonblocking readback; use the same bounded deadline. No retained
         // payload is visible until policy and source have been revalidated.
+        phase("Read owned staging texture");
         D3D11_MAPPED_SUBRESOURCE mapped{};
         for (;;) {
             if (auto state = p.checked(); state != Result::ok) return state;
@@ -460,6 +490,7 @@ Result OwnedWindowCapture::next(std::chrono::milliseconds timeout) {
         p.sequence = candidate.sequence;
         p.lastTimestamp = candidate.timestamp100ns;
         p.published = std::move(candidate);
+        phase("Publish owned synthetic frame and exact lease metadata");
         p.reason.clear();
         return Result::ok;
     } while (std::chrono::steady_clock::now() < deadline);
