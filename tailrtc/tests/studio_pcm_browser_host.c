@@ -98,13 +98,17 @@ int main(int argc, char **argv)
 
     unsigned expect_mask = enabled ? STUDIO_TEST_MASK : 0u;
     uint64_t deadline = tailrtc_now_ms() + 15000u;
-    int ping_replied = 0, done_replied = 0;
+    int ping_replied = 0, first_replied = 0, done_replied = 0;
     uint64_t done_at = 0;
     while (tailrtc_now_ms() < deadline && !atomic_load(&fx.errors)) {
         unsigned control = atomic_load(&fx.control);
         if (control >= 1u && !ping_replied) {
             CHECK(tailrtc_send_datachannel(rtc, "control-pong", 12u) == 0);
             ping_replied = 1;
+        }
+        if (enabled && ping_replied && (atomic_load(&fx.valid_mask) & 1u) && !first_replied) {
+            CHECK(tailrtc_send_datachannel(rtc, "studio-first-ok", 15u) == 0);
+            first_replied = 1;
         }
         if (control == 2u && atomic_load(&fx.valid_mask) == expect_mask && !done_replied) {
             CHECK(tailrtc_send_datachannel(rtc, "done-ack", 8u) == 0);

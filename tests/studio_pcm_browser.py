@@ -144,8 +144,8 @@ JS = r"""
       local: caps, remote: caps, preferred: profile, authorized: true
     });
     check(adapter !== null, 'test negotiation rejected');
-    // Deliberately make a second (unauthorized) Studio OPEN. The native sink
-    // may accept exactly one, so open this only after the primary is open.
+    // Chromium can report readyState=open optimistically, before DCEP ACK.
+    // Only a native callback acknowledgement proves the primary gate accepted data.
     await pc.setLocalDescription(await pc.createOffer());
     await wait(() => pc.iceGatheringState === 'complete', 'ICE gather');
     const res = await fetch('/offer?rate=' + rate + '&bits=' + bits +
@@ -167,27 +167,44 @@ JS = r"""
     }
     // A valid PCM frame on legacy input must not become keyboard/user data.
     input.send(encodePCM(packet(0)));
+    let extraSent = 0, disabledSent = 0;
     if (enabled) {
-      await wait(() => adapter.channel.readyState === 'open', 'dedicated PCM open');
+      await wait(() => adapter.channel.readyState === 'open', 'dedicated PCM local open');
+      await sleep(100); // allow local DCEP exchange; state alone is not authorization
+      check(adapter.send(packet(0)), 'synthetic first send unexpectedly blocked');
+      await wait(() => messages.includes('studio-first-ok'), 'native callback acknowledgement');
       adapter.channel.send('not input');
       adapter.channel.send(encodePCM(packet(0)).slice(0, -1));
       adapter.channel.send(encodePCM(packet(0, {rate:rate === 44100 ? 48000 : 44100, bits})));
       const extra = pc.createDataChannel('studio-pcm-v2', {ordered:false, maxRetransmits:0});
-      for (const idx of [2, 0, 1]) {
+      await sleep(150);
+      // Send valid-format but unexpected seq from the non-authorized stream.
+      // If wrongly admitted, native fixture fails with callback error.
+      for (const idx of [98, 99, 100]) {
+        if (extra.readyState === 'open') {
+          extra.send(encodePCM(packet(idx)));
+          extraSent++;
+        }
+        await sleep(40);
+      }
+      for (const idx of [2, 1]) {
         check(adapter.send(packet(idx)), 'synthetic send unexpectedly blocked');
         await sleep(40);
       }
-      await sleep(250);
-      check(extra.readyState !== 'open', 'extra PCM stream accepted');
     } else {
+      // A misbehaving peer can attempt data even if native did not accept
+      // its DCEP OPEN. Assert the host receives no PCM/legacy leakage, not
+      // the browser's local optimistic state.
       await sleep(350);
-      check(adapter.channel.readyState !== 'open', 'disabled native gate accepted OPEN');
-      check(!adapter.send(packet(0)), 'disabled channel sent PCM');
+      for (const idx of [0, 1, 2]) {
+        if (adapter.send(packet(idx))) disabledSent++;
+        await sleep(40);
+      }
     }
     input.send('control-done');
     await wait(() => messages.includes('done-ack'), 'legacy final native reply');
-    check(messages.length === 2, 'unexpected legacy messages: ' + messages);
-    return {rate, bits, enabled, messages, state:pc.connectionState};
+    check(messages.length === (enabled ? 3 : 2), 'unexpected legacy messages: ' + messages);
+    return {rate, bits, enabled, messages, extraSent, disabledSent, state:pc.connectionState};
   } finally {
     if (adapter) adapter.close();
     pc.close();
@@ -208,7 +225,7 @@ def main() -> int:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="tailremote-studio-browser-") as td:
+        with tempfile.TemporaryDirectory(prefix="tailremote-studio-browser-", ignore_cleanup_errors=True) as td:
             proc, ws_url = launch_chrome(chrome_path, Path(td))
             cdp = None
             try:
@@ -235,13 +252,20 @@ def main() -> int:
                     print("Browser native receive gate:", result)
             finally:
                 if cdp:
+                    try:
+                        cdp.call("Browser.close", timeout=3.0)
+                    except (RuntimeError, TimeoutError):
+                        pass
                     cdp.close()
-                proc.terminate()
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
     finally:
         server.abort_fixture()
         server.shutdown()
