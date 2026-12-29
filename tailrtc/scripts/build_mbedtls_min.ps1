@@ -76,11 +76,38 @@ if (Test-Path -LiteralPath $srcDir) { Remove-Item -LiteralPath $srcDir -Recurse 
 if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
 if (Test-Path -LiteralPath $buildSrvDir) { Remove-Item -LiteralPath $buildSrvDir -Recurse -Force }
 
-Write-Output "Extracting Mbed TLS $mbedVersion..."
-& tar.exe -xjf $tarballPath -C $srcParent
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $srcDir 'CMakeLists.txt'))) {
-    throw "Failed to extract $tarballPath"
+Write-Output "Extracting Mbed TLS $mbedVersion via CMake (120s diagnostic timeout)..."
+$absoluteTarball = (Resolve-Path -LiteralPath $tarballPath).Path
+$cmakeExe = (Get-Command cmake -CommandType Application -ErrorAction Stop).Source
+$extractLogDir = (Resolve-Path -LiteralPath $CacheDir).Path
+$extractDir = (Resolve-Path -LiteralPath $srcParent).Path
+$extractStdout = Join-Path $extractLogDir "mbedtls-extract-$PID.stdout.log"
+$extractStderr = Join-Path $extractLogDir "mbedtls-extract-$PID.stderr.log"
+# Avoid platform-dependent tar.exe handling of a Windows drive-letter archive path.
+# Start-Process uses a flattened argument string; quote the resolved path explicitly.
+$extractParams = @{
+    FilePath = $cmakeExe
+    ArgumentList = @('-E','tar','xjf', ('"{0}"' -f $absoluteTarball))
+    WorkingDirectory = $extractDir
+    NoNewWindow = $true
+    PassThru = $true
+    RedirectStandardOutput = $extractStdout
+    RedirectStandardError = $extractStderr
 }
+$extract = Start-Process @extractParams
+if (!$extract.WaitForExit(120000)) {
+    try { $extract.Kill($true) } catch { Stop-Process -Id $extract.Id -Force -ErrorAction SilentlyContinue }
+    [void]$extract.WaitForExit(10000)
+    if (Test-Path -LiteralPath $extractStdout) { Get-Content -LiteralPath $extractStdout -Tail 30 | Out-Host }
+    if (Test-Path -LiteralPath $extractStderr) { Get-Content -LiteralPath $extractStderr -Tail 30 | Out-Host }
+    throw "Mbed TLS archive extraction via CMake exceeded 120 seconds: $absoluteTarball"
+}
+if ($extract.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $srcDir 'CMakeLists.txt'))) {
+    if (Test-Path -LiteralPath $extractStdout) { Get-Content -LiteralPath $extractStdout -Tail 30 | Out-Host }
+    if (Test-Path -LiteralPath $extractStderr) { Get-Content -LiteralPath $extractStderr -Tail 30 | Out-Host }
+    throw "Failed to extract $absoluteTarball via CMake (exit $($extract.ExitCode))"
+}
+Write-Output "Mbed TLS archive extracted successfully."
 
 Copy-Item -LiteralPath $configFile -Destination (Join-Path $srcDir 'include\mbedtls\mbedtls_config.h') -Force
 foreach ($alt in $altFiles) {

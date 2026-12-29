@@ -41,6 +41,7 @@ jobs:
       - name: Gated Windows profile + staged production viewer AudioWorklet
         if: github.ref == 'refs/heads/studio-pcm-win-output'
         run: |
+          python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
           "$RUNNER_TEMP/studio-windows-profile"
           cp -R web "$RUNNER_TEMP/studio-staged-web"
@@ -196,6 +197,10 @@ jobs:
         with:
           path: tailrtc/.deps/mbedtls-min
           key: studio-mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+      - name: Probe CMake bzip2 archive extraction with path spaces
+        timeout-minutes: 2
+        shell: pwsh
+        run: python tests/studio_cmake_extract.py
       - name: Install pinned web minifiers
         shell: pwsh
         run: |
