@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction A: Console Graphite (Settings)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0B0C0E; color: #F1F3F5;
+    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(640px 380px at 50% 48%, rgba(46,196,182,0.035), transparent 72%), #0B0C0E;
+  }
+
+  /* Elevated Settings Window — preserves v2 structure Viktor approved */
+  .window {
+    width: 820px; height: 570px;
+    background: #16181C; border: 1px solid rgba(255,255,255,0.11);
+    border-radius: 10px;
+    box-shadow: 0 28px 64px rgba(0,0,0,0.58), 0 1px 0 rgba(255,255,255,0.04) inset;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .main { flex: 1; display: flex; min-height: 0; }
+
+  /* Left Navigation Rail */
+  .rail {
+    width: 192px; background: #121417;
+    border-right: 1px solid rgba(255,255,255,0.07);
+    padding: 18px 12px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .rail-hdr {
+    font-size: 14px; font-weight: 600; color: #F1F3F5;
+    padding: 2px 10px 14px; letter-spacing: -0.01em;
+  }
+  .nav-item {
+    height: 34px; padding: 0 10px; border-radius: 6px;
+    display: flex; align-items: center; gap: 9px;
+    font-size: 13px; font-weight: 500; color: #9CA3AF;
+  }
+  .nav-item.active {
+    background: rgba(46,196,182,0.14); border: 1px solid rgba(46,196,182,0.36); color: #F1F3F5;
+  }
+  .rail-foot {
+    margin-top: auto; padding: 10px; border-radius: 6px;
+    background: #16181C; border: 1px solid rgba(255,255,255,0.06);
+    font-size: 10.5px; color: #7C8494; line-height: 1.45;
+  }
+
+  /* Right Content Pane */
+  .content { flex: 1; padding: 22px 26px; display: flex; flex-direction: column; gap: 18px; }
+  .content-hdr { display: flex; align-items: baseline; justify-content: space-between; }
+  .content-hdr h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
+  .content-hdr span { font-size: 11px; color: #7C8494; }
+
+  /* Clean Hardware Spec Table (Zero Truncation!) */
+  .spec-table {
+    background: #111317; border: 1px solid rgba(255,255,255,0.075);
+    border-radius: 8px; overflow: hidden;
+  }
+  .spec-row {
+    padding: 9px 14px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid rgba(255,255,255,0.055); font-size: 12px;
+  }
+  .spec-row:last-child { border-bottom: none; }
+  .spec-k { color: #8B93A1; }
+  .spec-v { color: #E5E7EB; }
+
+  .form-rows { display: flex; flex-direction: column; gap: 13px; }
+  .form-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .form-label { font-size: 12.5px; font-weight: 500; color: #D1D5DB; }
+  .form-sub { font-size: 11px; color: #7C8494; margin-top: 2px; }
+  .seg-group {
+    display: inline-flex; padding: 3px; gap: 3px; border-radius: 6px;
+    background: #0B0C0E; border: 1px solid rgba(255,255,255,0.08);
+  }
+  .seg {
+    height: 28px; padding: 0 12px; border-radius: 4px;
+    display: inline-flex; align-items: center;
+    font-size: 11.5px; font-weight: 500; color: #8B93A1;
+  }
+  .seg.on {
+    background: rgba(46,196,182,0.16); border: 1px solid rgba(46,196,182,0.46); color: #67E8DC;
+  }
+
+  .adv-divider {
+    padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.07);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .kicker { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #7C8494; }
+
+  /* Footer */
+  .foot {
+    height: 54px; padding: 0 22px; background: #121417;
+    border-top: 1px solid rgba(255,255,255,0.07);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .foot-left { font-size: 11.5px; color: #8B93A1; }
+  .foot-right { display: flex; gap: 8px; }
+  .btn-sec {
+    height: 32px; padding: 0 14px; border-radius: 6px;
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.1);
+    color: #E5E7EB; font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center;
+  }
+  .btn-pri {
+    height: 32px; padding: 0 16px; border-radius: 6px;
+    background: #2EC4B6; color: #061615;
+    font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="window">
+    <div class="main">
+      <!-- Left Rail (v2 structure preserved) -->
+      <nav class="rail">
+        <div class="rail-hdr">Settings</div>
+        <div class="nav-item active">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2EC4B6" stroke-width="1.7"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          <span>Audio</span>
+        </div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+          <span>Video</span>
+        </div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+          <span>Network</span>
+        </div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+          <span>Permissions</span>
+        </div>
+        <div class="rail-foot">
+          <div class="mono" style="color:#C6CCD4">C ABI v1.0</div>
+          <div>Transport offline · 0 open ports</div>
+        </div>
+      </nav>
+
+      <!-- Right Audio Pane -->
+      <div class="content">
+        <div class="content-hdr">
+          <h1>Audio Settings</h1>
+          <span class="mono">CONCEPT · SETTINGS V2 ELEVATED</span>
+        </div>
+
+        <div class="spec-table">
+          <div class="spec-row">
+            <span class="spec-k">Output Backend</span>
+            <span class="spec-v">Default WASAPI Output (Shared / Event-Driven)</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">Actual FFI Format</span>
+            <span class="spec-v mono" style="color:#67E8DC">48000 Hz · 24-bit · Stereo PCM</span>
+          </div>
+          <div class="spec-row">
+            <span class="spec-k">OS Mix Format</span>
+            <span class="spec-v mono">48000 Hz · 32-bit float · 2 ch</span>
+          </div>
+        </div>
+
+        <div class="form-rows">
+          <div class="form-row">
+            <div>
+              <div class="form-label">Sample Rate</div>
+              <div class="form-sub">Applied by Host &amp; synced to guests automatically</div>
+            </div>
+            <div class="seg-group mono">
+              <span class="seg">44.1 kHz</span>
+              <span class="seg on">48 kHz</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div>
+              <div class="form-label">Bit Depth</div>
+              <div class="form-sub">Uncompressed stereo PCM precision</div>
+            </div>
+            <div class="seg-group mono">
+              <span class="seg">16-bit</span>
+              <span class="seg on">24-bit</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div>
+              <div class="form-label">Stream Mode</div>
+              <div class="form-sub">Hybrid &amp; Opus engage once QUIC transport connects</div>
+            </div>
+            <div class="seg-group">
+              <span class="seg on">PCM Exact</span>
+              <span class="seg">Hybrid [Demo]</span>
+              <span class="seg">Opus [Demo]</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="adv-divider">
+          <span class="kicker">Advanced Buffering</span>
+          <div class="form-row">
+            <div>
+              <div class="form-label">Ring Buffer Target</div>
+              <div class="form-sub">Prebuffer scales automatically to prevent steady underruns</div>
+            </div>
+            <div class="seg-group mono">
+              <span class="seg">20 ms</span>
+              <span class="seg on">40 ms</span>
+              <span class="seg">80 ms</span>
+              <span class="seg">120 ms</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="foot">
+      <span class="foot-left">Changes apply on restart of the embedded FFI viewer.</span>
+      <div class="foot-right">
+        <span class="btn-sec">Close</span>
+        <span class="btn-pri">Apply &amp; Restart</span>
+      </div>
+    </footer>
+  </section>
+</div>
+</body>
+</html>

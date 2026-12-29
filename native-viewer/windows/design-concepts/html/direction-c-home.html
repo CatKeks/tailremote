@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction C: Precision Mono (Home)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0A0B0D; color: #F4F5F7;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app { width: 1280px; height: 800px; display: flex; flex-direction: column; background: #0A0B0D; }
+
+  /* Razor-Sharp Swiss Architectural Top Bar */
+  .topbar {
+    height: 44px; padding: 0 28px;
+    border-bottom: 1px solid #22252C;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .tb-l { display: flex; align-items: center; gap: 16px; }
+  .wordmark { font-size: 12.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #F4F5F7; }
+  .dir-tag { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #717784; }
+  .tb-r { display: flex; align-items: center; gap: 18px; font-size: 11px; color: #A1A6B0; }
+  .btn-flat {
+    height: 28px; padding: 0 12px; border-radius: 3px;
+    border: 1px solid #343944; background: #121417; color: #F4F5F7;
+    font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
+  }
+
+  /* Main Swiss Grid Workspace — zero empty boxes, surgical typography */
+  .main {
+    flex: 1; display: grid; grid-template-columns: 420px 1fr;
+  }
+  .left-pane {
+    border-right: 1px solid #22252C; padding: 64px 44px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .kicker { font-size: 10.5px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: #10B981; }
+  .title { font-size: 34px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.12; margin-top: 14px; color: #F4F5F7; }
+  .desc { font-size: 13.5px; color: #A1A6B0; line-height: 1.6; margin-top: 16px; }
+
+  .spec-list { display: flex; flex-direction: column; border-top: 1px solid #22252C; }
+  .spec-item {
+    padding: 11px 0; border-bottom: 1px solid #1C1F25;
+    display: flex; justify-content: space-between; font-size: 11.5px;
+  }
+  .spec-k { color: #717784; text-transform: uppercase; letter-spacing: 0.06em; }
+  .spec-v { color: #D7DBE2; }
+
+  /* Right Command Rows: 01 HOST / 02 JOIN / 03 LOCAL DEMO */
+  .right-pane {
+    padding: 64px 64px; display: flex; flex-direction: column; justify-content: center;
+  }
+  .cmd-row {
+    padding: 28px 0; border-top: 1px solid #22252C;
+    display: grid; grid-template-columns: 48px 1fr auto; gap: 20px; align-items: center;
+  }
+  .cmd-row:last-child { border-bottom: 1px solid #22252C; }
+  .idx { font-size: 12px; color: #717784; font-weight: 600; }
+  .cmd-title { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; color: #F4F5F7; }
+  .cmd-sub { font-size: 12.5px; color: #A1A6B0; margin-top: 5px; line-height: 1.45; }
+
+  .btn-ivory {
+    height: 40px; padding: 0 22px; border-radius: 3px;
+    background: #F4F5F7; color: #0A0B0D;
+    font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .btn-outline {
+    height: 36px; padding: 0 16px; border-radius: 3px;
+    background: #121417; border: 1px solid #343944; color: #F4F5F7;
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+
+  .join-inline {
+    grid-column: 2 / 4; margin-top: 14px;
+    display: flex; gap: 8px;
+  }
+  .mono-input {
+    flex: 1; height: 38px; padding: 0 12px; border-radius: 3px;
+    background: #060708; border: 1px solid #2C303A;
+    display: flex; align-items: center; font-size: 12px; color: #717784;
+  }
+  .btn-dis {
+    height: 38px; padding: 0 18px; border-radius: 3px;
+    background: #121417; border: 1px solid #22252C; color: #5C626E;
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    display: inline-flex; align-items: center;
+  }
+
+  /* Flat Technical Footer Rail */
+  .foot {
+    height: 38px; padding: 0 28px;
+    border-top: 1px solid #22252C; background: #0E1013;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: #717784;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="tb-l">
+      <span class="wordmark">TAILREMOTE // STUDIO</span>
+      <span class="dir-tag mono">DIRECTION C · PRECISION MONO</span>
+    </div>
+    <div class="tb-r mono">
+      <span>TRANSPORT: OFFLINE [0 PORTS]</span>
+      <span class="btn-flat">SETTINGS [CTRL+,]</span>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="left-pane">
+      <div>
+        <div class="kicker mono">NATIVE AUDIO UTILITY</div>
+        <h1 class="title">Signal-first remote studio control.</h1>
+        <p class="desc">Zero decorative dashboards. Host locks uncompressed PCM or Hybrid audio before entry; guests inherit stream format automatically with an isolated talkback bus.</p>
+      </div>
+      <div class="spec-list mono">
+        <div class="spec-item"><span class="spec-k">Engine</span><span class="spec-v">D3D11 + WASAPI C ABI v1.0</span></div>
+        <div class="spec-item"><span class="spec-k">Audio Spec</span><span class="spec-v">44.1 / 48 kHz · 16 / 24-bit</span></div>
+        <div class="spec-item"><span class="spec-k">Talkback</span><span class="spec-v">Isolated · Muted by Default</span></div>
+        <div class="spec-item"><span class="spec-k">Recent</span><span class="spec-v">None (Discovery Offline)</span></div>
+      </div>
+    </section>
+
+    <section class="right-pane">
+      <div class="cmd-row">
+        <span class="idx mono">01</span>
+        <div>
+          <div class="cmd-title">Host Session</div>
+          <div class="cmd-sub">Set PCM / Hybrid / Opus, rate &amp; depth in Preflight. Auto-applied on guest join.</div>
+        </div>
+        <span class="btn-ivory">Host →</span>
+      </div>
+
+      <div class="cmd-row">
+        <span class="idx mono">02</span>
+        <div>
+          <div class="cmd-title">Join via Invite</div>
+          <div class="cmd-sub">Guests configure local Speaker &amp; Talkback Mic only — no manual Start/Retry PCM.</div>
+        </div>
+        <span class="mono" style="font-size:10.5px;color:#717784">OFFLINE</span>
+        <div class="join-inline">
+          <div class="mono-input mono">PASTE INVITE LINK OR CODE (TRANSPORT DISCONNECTED)</div>
+          <span class="btn-dis mono">Join</span>
+        </div>
+      </div>
+
+      <div class="cmd-row">
+        <span class="idx mono">03</span>
+        <div>
+          <div class="cmd-title">Local Synthetic Demo <span class="mono" style="font-size:10.5px;color:#F59E0B;margin-left:8px">[OFFLINE FFI]</span></div>
+          <div class="cmd-sub">Run local H.264 + stereo PCM pipeline verification without network or device capture.</div>
+        </div>
+        <span class="btn-outline mono">Run Demo</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot mono">
+    <span>RECENT SESSIONS: NONE</span>
+    <span>ZERO FAKE ROOMS · ZERO CAPTURE · AGPL-3.0</span>
+  </footer>
+</div>
+</body>
+</html>

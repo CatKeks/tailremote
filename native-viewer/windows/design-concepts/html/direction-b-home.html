@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction B: Studio Glass (Home)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #13151A; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app {
+    width: 1280px; height: 800px; display: flex; flex-direction: column;
+    background:
+      radial-gradient(760px 420px at 22% 18%, rgba(79, 139, 255, 0.08), transparent 68%),
+      radial-gradient(540px 360px at 84% 82%, rgba(48, 209, 88, 0.04), transparent 70%),
+      #13151A;
+  }
+
+  /* Soft Native macOS/Win11 Titlebar */
+  .topbar {
+    height: 58px; padding: 0 28px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: #1E2430; border: 1px solid rgba(255,255,255,0.11);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .brand-name { font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; }
+  .pill-dir {
+    font-size: 11px; color: #9FB4DC; background: rgba(79,139,255,0.12);
+    border: 1px solid rgba(79,139,255,0.28); border-radius: 999px; padding: 3px 10px;
+  }
+  .top-actions { display: flex; align-items: center; gap: 10px; }
+  .btn-pill {
+    height: 34px; padding: 0 14px; border-radius: 999px;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09);
+    color: #D9DFE9; font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+
+  /* Asymmetric Two-Pane Welcome (Action Left + Honest Readiness Panel Right) */
+  .content {
+    flex: 1; padding: 28px 64px 44px;
+    display: grid; grid-template-columns: 1fr 336px; gap: 36px;
+    align-items: center;
+  }
+
+  .left-col { display: flex; flex-direction: column; gap: 26px; }
+  .hero-copy { display: flex; flex-direction: column; gap: 8px; }
+  .hero-copy h1 { font-size: 30px; font-weight: 600; letter-spacing: -0.03em; color: #F5F7FA; }
+  .hero-copy p { font-size: 14px; color: #A4ACB9; line-height: 1.55; max-width: 520px; }
+
+  .cards-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .action-card {
+    background: #1C1F26; border: 1px solid rgba(255,255,255,0.085);
+    border-radius: 16px; padding: 22px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.32);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 18px;
+    min-height: 214px;
+  }
+  .action-card.host {
+    background: linear-gradient(180deg, rgba(79,139,255,0.13) 0%, #1C1F26 68%);
+    border-color: rgba(79,139,255,0.34);
+  }
+  .card-icon {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: rgba(79,139,255,0.16); border: 1px solid rgba(79,139,255,0.32);
+    display: flex; align-items: center; justify-content: center; color: #7AA8FF;
+  }
+  .card-icon.neutral {
+    background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.1); color: #C5CDD9;
+  }
+  .card-title { font-size: 16px; font-weight: 600; margin-top: 12px; letter-spacing: -0.015em; }
+  .card-sub { font-size: 12.5px; color: #A4ACB9; line-height: 1.45; margin-top: 5px; }
+
+  .btn-blue {
+    height: 40px; border-radius: 10px;
+    background: #4F8BFF; color: #FFFFFF;
+    font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    box-shadow: 0 6px 18px rgba(79,139,255,0.28);
+  }
+
+  .join-field {
+    display: flex; align-items: center; gap: 8px;
+    height: 40px; padding: 4px 4px 4px 12px; border-radius: 10px;
+    background: #121419; border: 1px solid rgba(255,255,255,0.1);
+  }
+  .join-placeholder { flex: 1; font-size: 12px; color: #747D8E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .join-go {
+    height: 30px; padding: 0 13px; border-radius: 7px;
+    background: rgba(255,255,255,0.06); color: #747D8E;
+    font-size: 12px; font-weight: 500; display: flex; align-items: center;
+  }
+
+  /* Discreet Local Demo Pill Strip */
+  .demo-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 13px 16px; border-radius: 12px;
+    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);
+  }
+  .demo-meta { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #A4ACB9; }
+  .badge-amber {
+    font-size: 10.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    background: rgba(255,214,10,0.12); border: 1px solid rgba(255,214,10,0.3); color: #FFE169;
+  }
+  .demo-btn {
+    height: 32px; padding: 0 14px; border-radius: 999px;
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12);
+    color: #F5F7FA; font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+
+  /* Right Honest Studio Readiness Panel (replaces empty recent box with real utility) */
+  .readiness {
+    background: rgba(28, 31, 38, 0.88);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 16px; padding: 22px;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.36);
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .r-hdr { display: flex; align-items: center; justify-content: space-between; }
+  .r-title { font-size: 13.5px; font-weight: 600; color: #F5F7FA; }
+  .r-sub { font-size: 11px; color: #747D8E; }
+
+  .r-list { display: flex; flex-direction: column; gap: 10px; }
+  .r-item {
+    padding: 11px 13px; border-radius: 10px;
+    background: #14171D; border: 1px solid rgba(255,255,255,0.065);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .r-k { font-size: 11px; color: #7E8798; display: flex; justify-content: space-between; }
+  .r-v { font-size: 12.5px; font-weight: 500; color: #E8EDF5; }
+  .dot-ok { color: #30D158; font-size: 10.5px; font-weight: 600; }
+  .dot-off { color: #8A93A5; font-size: 10.5px; font-weight: 500; }
+
+  .r-recent {
+    padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.07);
+    font-size: 12px; color: #7E8798; line-height: 1.45;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="16" height="16" viewBox="0 0 22 22" fill="none">
+          <rect x="2" y="3" width="4" height="16" rx="2" fill="#4F8BFF"/>
+          <rect x="9" y="7" width="4" height="12" rx="2" fill="#F5F7FA"/>
+          <rect x="16" y="11" width="4" height="8" rx="2" fill="#747D8E"/>
+        </svg>
+      </div>
+      <span class="brand-name">TailRemote Studio</span>
+      <span class="pill-dir">Direction B · Studio Glass</span>
+    </div>
+    <div class="top-actions">
+      <div class="btn-pill">
+        <span style="width:7px;height:7px;border-radius:50%;background:#747D8E"></span>
+        <span>Offline · 0 ports</span>
+      </div>
+      <div class="btn-pill">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33"/></svg>
+        <span>Settings</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="content">
+    <div class="left-col">
+      <div class="hero-copy">
+        <h1>Welcome to TailRemote Studio</h1>
+        <p>Host a lossless studio session with host-locked audio settings, or join an existing session with automatic PCM synchronization.</p>
+      </div>
+
+      <div class="cards-grid">
+        <div class="action-card host">
+          <div>
+            <div class="card-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+            </div>
+            <div class="card-title">Host a Session</div>
+            <div class="card-sub">Choose PCM, Hybrid, or Opus and 44.1/48 kHz in Preflight. Guests sync automatically.</div>
+          </div>
+          <div class="btn-blue">
+            <span>Create Session</span>
+            <span>→</span>
+          </div>
+        </div>
+
+        <div class="action-card">
+          <div>
+            <div class="card-icon neutral">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </div>
+            <div class="card-title">Join via Invite</div>
+            <div class="card-sub">Enter an invite link or code. Configure only your local speaker and talkback mic.</div>
+          </div>
+          <div class="join-field">
+            <span class="join-placeholder">Paste invite link or code (offline)</span>
+            <span class="join-go">Join</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo-row">
+        <div class="demo-meta">
+          <span class="badge-amber">LOCAL DEMO · FFI</span>
+          <span>Test embedded D3D11 + WASAPI playback offline without capturing devices.</span>
+        </div>
+        <div class="demo-btn">Start Local Demo</div>
+      </div>
+    </div>
+
+    <!-- Honest Local Readiness Strip -->
+    <aside class="readiness">
+      <div class="r-hdr">
+        <span class="r-title">Local Readiness</span>
+        <span class="r-sub mono">NATIVE ENGINE</span>
+      </div>
+      <div class="r-list">
+        <div class="r-item">
+          <div class="r-k"><span>Audio Output</span><span class="dot-ok">Ready</span></div>
+          <div class="r-v">Default WASAPI Output</div>
+        </div>
+        <div class="r-item">
+          <div class="r-k"><span>Default Stream Format</span><span class="mono" style="color:#7AA8FF">HOST LOCK</span></div>
+          <div class="r-v mono">48 kHz · 24-bit · PCM</div>
+        </div>
+        <div class="r-item">
+          <div class="r-k"><span>Talkback Channel</span><span class="dot-off">Muted</span></div>
+          <div class="r-v">Off until explicit consent</div>
+        </div>
+        <div class="r-item">
+          <div class="r-k"><span>Network Transport</span><span class="dot-off">Offline</span></div>
+          <div class="r-v">Waiting for QUIC adapter</div>
+        </div>
+      </div>
+      <div class="r-recent">
+        <strong style="color:#B4BCCB;font-weight:500">Recent sessions:</strong> None yet. Connected studio hosts will appear here automatically.
+      </div>
+    </aside>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction C: Precision Mono (Session)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0A0B0D; color: #F4F5F7;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app { width: 1280px; height: 800px; display: flex; flex-direction: column; background: #0A0B0D; }
+
+  /* Razor-thin 28px Technical Status Bar */
+  .hud {
+    height: 28px; padding: 0 12px;
+    background: #0E1013; border-bottom: 1px solid #22252C;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px;
+  }
+  .hud-l { display: flex; align-items: center; gap: 12px; }
+  .dot-sig { width: 6px; height: 6px; background: #10B981; display: inline-block; }
+  .tag-c { color: #F59E0B; font-weight: 600; }
+  .hud-r { display: flex; align-items: center; gap: 1px; }
+  .h-tab {
+    height: 20px; padding: 0 9px; border: 1px solid #22252C; background: #121417;
+    color: #A1A6B0; display: inline-flex; align-items: center;
+  }
+  .h-tab.on { background: #F4F5F7; color: #0A0B0D; border-color: #F4F5F7; font-weight: 700; }
+
+  /* Body: Stage + Narrow Vertical Hardware Channel-Strip Mixer */
+  .body { flex: 1; display: flex; min-height: 0; }
+  .stage { flex: 1; position: relative; background: #090A0C; display: flex; flex-direction: column; }
+  .ruler {
+    height: 24px; background: #0E1013; border-bottom: 1px solid #1E2128;
+    display: flex; align-items: center; padding-left: 118px; font-size: 9.5px; color: #636975;
+  }
+  .ruler span { flex: 1; border-left: 1px solid #191C22; padding-left: 5px; }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid #171A20; }
+  .lhdr {
+    width: 118px; background: #0D0F12; border-right: 1px solid #1E2128;
+    padding: 0 10px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 10px; color: #8D93A0;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, #14171D 1px, transparent 1px);
+    background-size: 112px 100%;
+  }
+  .clip {
+    position: absolute; top: 8px; bottom: 8px; border-radius: 2px;
+    border: 1px solid #2B303B; background: #141820; padding: 4px 7px;
+    font-size: 9.5px; color: #B4BAC6;
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 480px; width: 1px; background: #10B981; }
+  .stamp {
+    position: absolute; top: 32px; right: 10px; padding: 3px 8px;
+    background: #0A0B0D; border: 1px solid #2A2E38; font-size: 9.5px; color: #8D93A0;
+  }
+
+  /* Vertical Hardware Channel-Strip Mixer (256px) — totally distinct from A & B */
+  .mixer {
+    width: 256px; background: #0E1013; border-left: 1px solid #22252C;
+    display: flex; flex-direction: column;
+  }
+  .m-hdr {
+    height: 32px; padding: 0 10px; border-bottom: 1px solid #22252C;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  }
+  .strips { flex: 1; display: grid; grid-template-columns: 1fr 1fr; }
+  .vstrip {
+    border-right: 1px solid #1E2128; padding: 12px 10px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .vstrip:last-child { border-right: none; }
+  .vs-name { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; text-align: center; }
+  .vs-sub { font-size: 9.5px; color: #717784; text-align: center; }
+
+  /* Tall Vertical Hardware Meter + Fader */
+  .vs-core {
+    flex: 1; width: 100%; display: flex; justify-content: center; gap: 14px;
+    padding: 8px 0;
+  }
+  .v-meter-pair { display: flex; gap: 3px; height: 100%; align-items: flex-end; }
+  .v-meter-col {
+    width: 6px; height: 100%; background: #060708; border: 1px solid #22252C;
+    display: flex; flex-direction: column-reverse; padding: 1px; gap: 2px;
+  }
+  .seg-g { height: 7%; background: #10B981; }
+  .seg-a { height: 7%; background: #F59E0B; }
+  .seg-off { height: 7%; background: #16191F; }
+
+  .v-fader {
+    width: 18px; height: 100%; position: relative;
+    display: flex; justify-content: center;
+  }
+  .v-slot { width: 3px; height: 100%; background: #060708; border: 1px solid #262A34; }
+  .v-cap {
+    position: absolute; left: 0; right: 0; height: 20px; border-radius: 2px;
+    background: #E4E7EC; border: 1px solid #0A0B0D;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .v-cap::after { content: ""; width: 10px; height: 1.5px; background: #0A0B0D; }
+
+  .vs-db { font-size: 11px; color: #D7DBE2; }
+  .vs-btns { display: flex; gap: 4px; width: 100%; }
+  .vs-b {
+    flex: 1; height: 22px; border: 1px solid #2C303A; background: #14171D;
+    color: #A1A6B0; font-size: 10px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .vs-b.m-red { background: #E53935; border-color: #E53935; color: #FFFFFF; }
+
+  .m-foot {
+    padding: 8px 10px; border-top: 1px solid #22252C;
+    font-size: 10px; color: #717784; display: flex; justify-content: space-between;
+  }
+
+  /* Flat 40px Full-Width Bottom Control Bar */
+  .bar {
+    height: 40px; padding: 0 14px;
+    background: #0E1013; border-top: 1px solid #22252C;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .bar-group { display: flex; align-items: center; gap: 6px; }
+  .b-cmd {
+    height: 28px; padding: 0 11px; border-radius: 3px;
+    border: 1px solid #2A2E38; background: #14171D; color: #D7DBE2;
+    font-size: 11px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .b-cmd.dis { color: #5C626E; border-color: #1D2027; background: #0D0F12; }
+  .b-cmd.mic-m { border-color: #E53935; color: #FF8A80; background: rgba(229,57,53,0.12); }
+  .b-cmd.on { background: #F4F5F7; color: #0A0B0D; border-color: #F4F5F7; font-weight: 700; }
+  .b-cmd.end { background: #E53935; border-color: #E53935; color: #FFFFFF; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="hud mono">
+    <div class="hud-l">
+      <span class="tag-c">[CONCEPT · LOCAL]</span>
+      <span><span class="dot-sig"></span> PCM 48KHZ/24B LOCKED</span>
+      <span style="color:#5C626E">|</span>
+      <span>60 FPS · D3D11 HW</span>
+    </div>
+    <div class="hud-r">
+      <span class="h-tab">STATS</span>
+      <span class="h-tab">PEERS:1</span>
+      <span class="h-tab on">MIXER</span>
+      <span class="h-tab">CHAT</span>
+      <span class="h-tab">FULL</span>
+    </div>
+  </header>
+
+  <div class="body">
+    <main class="stage">
+      <div class="ruler mono"><span>01</span><span>05</span><span>09</span><span>13</span><span>17</span><span>21</span><span>25</span><span>29</span></div>
+      <div class="lanes">
+        <div class="lane"><div class="lhdr mono"><span>01 DRUMS</span><span>ST</span></div><div class="lgrid"><div class="clip mono" style="left:16px;width:290px;border-left:2px solid #10B981">DRUM_BUS_A</div><div class="clip mono" style="left:326px;width:400px;border-left:2px solid #10B981">DRUM_CHORUS</div></div></div>
+        <div class="lane"><div class="lhdr mono"><span>02 BASS</span><span>MN</span></div><div class="lgrid"><div class="clip mono" style="left:128px;width:540px;border-left:2px solid #A1A6B0">BASS_DI_02</div></div></div>
+        <div class="lane"><div class="lhdr mono"><span>03 KEYS</span><span>ST</span></div><div class="lgrid"><div class="clip mono" style="left:16px;width:440px;border-left:2px solid #F4F5F7">KEYS_CHORDS</div><div class="clip mono" style="left:476px;width:320px;border-left:2px solid #F4F5F7">KEYS_BRIDGE</div></div></div>
+        <div class="lane"><div class="lhdr mono"><span>04 SYNTH</span><span>ST</span></div><div class="lgrid"><div class="clip mono" style="left:210px;width:490px;border-left:2px solid #717784">PAD_STEM</div></div></div>
+        <div class="lane"><div class="lhdr mono"><span>05 VOX</span><span>MN</span></div><div class="lgrid"><div class="clip mono" style="left:340px;width:300px;border-left:2px solid #F59E0B">VOX_COMP_04</div></div></div>
+        <div class="lane"><div class="lhdr mono"><span>06 MASTER</span><span>OUT</span></div><div class="lgrid"></div></div>
+        <div class="playhead"></div>
+      </div>
+      <div class="stamp mono">CONCEPT PREVIEW // ABSTRACT WORKSPACE</div>
+    </main>
+
+    <!-- Vertical Channel-Strip Hardware Mixer -->
+    <aside class="mixer">
+      <div class="m-hdr mono">
+        <span>MIXER // YOU</span>
+        <span style="color:#717784">POP · ×</span>
+      </div>
+      <div class="strips">
+        <!-- Strip 1: Program / DAW -->
+        <div class="vstrip">
+          <div>
+            <div class="vs-name mono">DAW / PGM</div>
+            <div class="vs-sub mono" style="color:#10B981">48K·24B</div>
+          </div>
+          <div class="vs-core">
+            <div class="v-meter-pair">
+              <div class="v-meter-col">
+                <span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-a"></span><span class="seg-a"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span>
+              </div>
+              <div class="v-meter-col">
+                <span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-g"></span><span class="seg-a"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span>
+              </div>
+            </div>
+            <div class="v-fader">
+              <div class="v-slot"></div>
+              <div class="v-cap" style="top:18%"></div>
+            </div>
+          </div>
+          <div class="vs-db mono">0.0 dB</div>
+          <div class="vs-btns mono"><span class="vs-b">M</span><span class="vs-b">S</span></div>
+        </div>
+
+        <!-- Strip 2: Separate Talkback Mic -->
+        <div class="vstrip">
+          <div>
+            <div class="vs-name mono">TALKBACK</div>
+            <div class="vs-sub mono" style="color:#E53935">CONSENT OFF</div>
+          </div>
+          <div class="vs-core">
+            <div class="v-meter-pair">
+              <div class="v-meter-col">
+                <span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span><span class="seg-off"></span>
+              </div>
+            </div>
+            <div class="v-fader">
+              <div class="v-slot"></div>
+              <div class="v-cap" style="top:34%; background:#717784"></div>
+            </div>
+          </div>
+          <div class="vs-db mono">-6.0 dB</div>
+          <div class="vs-btns mono"><span class="vs-b m-red">M</span><span class="vs-b">S</span></div>
+        </div>
+      </div>
+      <div class="m-foot mono">
+        <span>+ ADD SOURCE</span>
+        <span>WASAPI · 0 UR</span>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="bar mono">
+    <div class="bar-group">
+      <span class="b-cmd dis">SHARE [OFF]</span>
+      <span class="b-cmd mic-m">TALKBACK: MUTED</span>
+      <span class="b-cmd dis">CAM [OFF]</span>
+    </div>
+    <div class="bar-group">
+      <span class="b-cmd on">MIXER</span>
+      <span class="b-cmd">INVITE</span>
+      <span class="b-cmd">SETTINGS</span>
+      <span class="b-cmd end">END</span>
+    </div>
+  </footer>
+</div>
+</body>
+</html>

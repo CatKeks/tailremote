@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction A: Console Graphite (Session)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0F1012; color: #F1F3F5;
+    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app { width: 1280px; height: 800px; display: flex; flex-direction: column; background: #0B0C0E; }
+
+  /* Ultra-slim 34px Top Status HUD */
+  .hud {
+    height: 34px; padding: 0 14px;
+    background: #131518; border-bottom: 1px solid rgba(255,255,255,0.07);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .hud-left { display: flex; align-items: center; gap: 10px; }
+  .mode-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    letter-spacing: 0.04em; text-transform: uppercase;
+    background: rgba(245,158,11,0.11); border: 1px solid rgba(245,158,11,0.32); color: #FCD34D;
+  }
+  .hud-spec { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: #C6CCD4; }
+  .spec-dot { width: 6px; height: 6px; border-radius: 50%; background: #2EC4B6; }
+  .sep { color: #4B5260; }
+  .hud-right { display: flex; align-items: center; gap: 6px; }
+  .hud-btn {
+    height: 24px; padding: 0 9px; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 500; color: #9CA3AF;
+    background: transparent; border: 1px solid rgba(255,255,255,0.07);
+  }
+  .hud-btn.active {
+    background: rgba(46,196,182,0.14); border-color: rgba(46,196,182,0.42); color: #67E8DC;
+  }
+
+  /* Main Workspace: Remote Stage + On-Demand Mixer Drawer */
+  .body { flex: 1; display: flex; min-height: 0; position: relative; }
+
+  /* Remote Shared Screen Stage (child HWND) */
+  .stage {
+    flex: 1; position: relative; overflow: hidden;
+    background: #0D0F12;
+    display: flex; flex-direction: column;
+  }
+  /* Abstract DAW Arrangement Concept (non-Cubase, non-Muse, clearly marked CONCEPT) */
+  .concept-canvas {
+    flex: 1; display: flex; flex-direction: column;
+    background: #101216;
+  }
+  .ruler {
+    height: 26px; background: #14171C; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; padding-left: 132px;
+    font-size: 10px; color: #646D7A;
+  }
+  .ruler span { flex: 1; border-left: 1px solid rgba(255,255,255,0.05); padding-left: 6px; }
+  .lanes { flex: 1; position: relative; display: flex; flex-direction: column; }
+  .lane {
+    flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045);
+  }
+  .lane-hdr {
+    width: 132px; padding: 0 12px; background: #13161B;
+    border-right: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; color: #8B93A1;
+  }
+  .lane-strip { width: 3px; height: 22px; border-radius: 2px; margin-right: 8px; }
+  .lane-name { display: flex; align-items: center; font-weight: 500; }
+  .lane-grid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 108px 100%;
+  }
+  .clip {
+    position: absolute; top: 9px; bottom: 9px; border-radius: 5px;
+    border: 1px solid rgba(255,255,255,0.09); overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between; padding: 5px 8px;
+  }
+  .clip-lbl { font-size: 9.5px; color: rgba(255,255,255,0.62); letter-spacing: 0.02em; }
+  .playhead {
+    position: absolute; top: 0; bottom: 0; left: 468px; width: 1.5px;
+    background: rgba(46,196,182,0.75);
+  }
+  .concept-stamp {
+    position: absolute; top: 34px; right: 14px;
+    padding: 4px 10px; border-radius: 6px;
+    background: rgba(15,16,18,0.84); border: 1px solid rgba(255,255,255,0.1);
+    font-size: 10.5px; color: #9CA3AF; letter-spacing: 0.04em;
+  }
+
+  /* Floating Compact Session Control Dock (zero permanent bottom mixer!) */
+  .dock-wrap {
+    position: absolute; left: 0; right: 0; bottom: 16px;
+    display: flex; justify-content: center; pointer-events: none;
+  }
+  .dock {
+    height: 52px; padding: 6px 10px; border-radius: 12px;
+    background: rgba(20, 22, 26, 0.94);
+    border: 1px solid rgba(255,255,255,0.11);
+    box-shadow: 0 14px 36px rgba(0,0,0,0.52);
+    display: flex; align-items: center; gap: 4px;
+  }
+  .dock-item {
+    height: 40px; min-width: 58px; padding: 0 10px; border-radius: 7px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 10.5px; font-weight: 500; color: #C9D0DA;
+  }
+  .dock-item.muted-off { color: #6E7684; }
+  .dock-item.mic-muted {
+    background: rgba(239,68,68,0.11); border: 1px solid rgba(239,68,68,0.32); color: #FCA5A5;
+  }
+  .dock-item.active {
+    background: rgba(46,196,182,0.15); border: 1px solid rgba(46,196,182,0.44); color: #67E8DC;
+  }
+  .dock-item.end {
+    background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45); color: #FCA5A5;
+    min-width: 54px;
+  }
+  .dock-sep { width: 1px; height: 26px; background: rgba(255,255,255,0.08); margin: 0 4px; }
+
+  /* On-Demand Compact Mixer Drawer (Right, 286px, zero video overlap) */
+  .mixer {
+    width: 286px; background: #15171B;
+    border-left: 1px solid rgba(255,255,255,0.08);
+    display: flex; flex-direction: column;
+  }
+  .mixer-hdr {
+    height: 42px; padding: 0 14px;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .mixer-title { font-size: 13px; font-weight: 600; color: #F1F3F5; }
+  .mixer-hdr-actions { display: flex; align-items: center; gap: 6px; }
+  .mini-btn {
+    height: 24px; padding: 0 8px; border-radius: 5px;
+    background: #1E2127; border: 1px solid rgba(255,255,255,0.09);
+    color: #9CA3AF; font-size: 11px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+
+  .mixer-body { flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .group-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    color: #6E7684;
+  }
+
+  .strip {
+    background: #1B1E24; border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 8px; padding: 11px 12px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .strip.primary { border-color: rgba(46,196,182,0.28); }
+  .strip-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .strip-name { font-size: 12.5px; font-weight: 600; color: #F1F3F5; }
+  .strip-meta { font-size: 10.5px; color: #8B93A1; margin-top: 2px; }
+  .tag-live {
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(46,196,182,0.14); border: 1px solid rgba(46,196,182,0.36); color: #67E8DC;
+  }
+  .tag-muted {
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #FCA5A5;
+  }
+
+  /* Recessed Precision Stereo dBFS Meter */
+  .meter-trough {
+    background: #0B0C0E; border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 4px; padding: 3px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .meter-ch { height: 4px; background: #16181D; border-radius: 2px; overflow: hidden; display: flex; }
+  .meter-fill-l { width: 78%; background: linear-gradient(90deg, #34D399 0%, #34D399 78%, #F59E0B 100%); }
+  .meter-fill-r { width: 73%; background: linear-gradient(90deg, #34D399 0%, #34D399 82%, #F59E0B 100%); }
+  .meter-scale {
+    display: flex; justify-content: space-between;
+    font-size: 9px; color: #565D6B; padding: 0 2px;
+  }
+
+  .strip-controls { display: flex; align-items: center; gap: 6px; }
+  .ms-btn {
+    width: 24px; height: 22px; border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10.5px; font-weight: 600;
+    background: #14161A; border: 1px solid rgba(255,255,255,0.09); color: #9CA3AF;
+  }
+  .ms-btn.m-on { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.45); color: #FCA5A5; }
+  .fader-track {
+    flex: 1; height: 6px; border-radius: 3px; background: #0B0C0E;
+    border: 1px solid rgba(255,255,255,0.06); position: relative;
+  }
+  .fader-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: rgba(46,196,182,0.55); }
+  .fader-knob {
+    position: absolute; top: -4px; width: 10px; height: 12px; border-radius: 3px;
+    background: #E5E7EB; border: 1px solid #0F1012;
+  }
+  .db-val { width: 52px; text-align: right; font-size: 10.5px; color: #C6CCD4; white-space: nowrap; flex-shrink: 0; }
+
+  .add-src {
+    height: 32px; border-radius: 7px;
+    border: 1px dashed rgba(255,255,255,0.14);
+    background: transparent; color: #8B93A1;
+    font-size: 11.5px; font-weight: 500;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+
+  .mixer-foot {
+    padding: 10px 14px; border-top: 1px solid rgba(255,255,255,0.065);
+    background: #121417; font-size: 11px; color: #7C8494;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Minimal Status HUD (Stats collapsed by default) -->
+  <header class="hud">
+    <div class="hud-left">
+      <span class="mode-pill">Concept · Local Demo</span>
+      <div class="hud-spec mono">
+        <span class="spec-dot"></span>
+        <span>48 kHz · 24-bit · PCM Exact</span>
+        <span class="sep">·</span>
+        <span>60 FPS</span>
+        <span class="sep">·</span>
+        <span>D3D11 HW</span>
+      </div>
+    </div>
+    <div class="hud-right">
+      <div class="hud-btn">Stats</div>
+      <div class="hud-btn">Participants (1)</div>
+      <div class="hud-btn active">Mixer</div>
+      <div class="hud-btn">Chat</div>
+      <div class="hud-btn">Full</div>
+    </div>
+  </header>
+
+  <div class="body">
+    <!-- Maximized Remote Video Stage -->
+    <main class="stage">
+      <div class="concept-canvas">
+        <div class="ruler mono">
+          <span>1</span><span>5</span><span>9</span><span>13</span><span>17</span><span>21</span><span>25</span><span>29</span>
+        </div>
+        <div class="lanes">
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#38BDF8"></span>01 Drums</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:16px; width:280px; background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.28)"><span class="clip-lbl">Kit Loop A</span><svg width="100%" height="26" viewBox="0 0 260 26" preserveAspectRatio="none"><path d="M0 13 L12 4 L18 22 L28 9 L40 16 L54 3 L62 23 L78 11 L96 15 L110 5 L122 21 L140 10 L158 17 L172 4 L184 22 L205 12 L226 6 L242 20 L260 13" fill="none" stroke="rgba(125,211,252,0.55)" stroke-width="1.3"/></svg></div>
+              <div class="clip" style="left:310px; width:390px; background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.28)"><span class="clip-lbl">Kit Chorus</span><svg width="100%" height="26" viewBox="0 0 360 26" preserveAspectRatio="none"><path d="M0 13 L14 3 L24 23 L38 8 L54 18 L72 2 L84 24 L104 9 L126 17 L148 3 L162 23 L184 8 L206 18 L228 4 L244 22 L268 10 L292 16 L316 3 L334 22 L360 13" fill="none" stroke="rgba(125,211,252,0.55)" stroke-width="1.3"/></svg></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#34D399"></span>02 Bass</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:120px; width:560px; background:rgba(52,211,153,0.11); border-color:rgba(52,211,153,0.26)"><span class="clip-lbl">Sub Bass Take 2</span><svg width="100%" height="24" viewBox="0 0 500 24" preserveAspectRatio="none"><path d="M0 12 Q25 4 50 12 T100 12 T150 12 T200 12 T250 12 T300 12 T350 12 T400 12 T450 12 T500 12" fill="none" stroke="rgba(110,231,183,0.52)" stroke-width="1.5"/></svg></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#A78BFA"></span>03 Keys</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:16px; width:420px; background:rgba(167,139,250,0.11); border-color:rgba(167,139,250,0.26)"><span class="clip-lbl">Rhodes Chords</span><svg width="100%" height="20" viewBox="0 0 380 20"><rect x="4" y="4" width="46" height="3" rx="1" fill="rgba(196,181,253,0.55)"/><rect x="4" y="10" width="46" height="3" rx="1" fill="rgba(196,181,253,0.4)"/><rect x="64" y="6" width="58" height="3" rx="1" fill="rgba(196,181,253,0.55)"/><rect x="140" y="3" width="70" height="3" rx="1" fill="rgba(196,181,253,0.55)"/><rect x="140" y="11" width="70" height="3" rx="1" fill="rgba(196,181,253,0.4)"/><rect x="236" y="7" width="84" height="3" rx="1" fill="rgba(196,181,253,0.55)"/></svg></div>
+              <div class="clip" style="left:452px; width:310px; background:rgba(167,139,250,0.11); border-color:rgba(167,139,250,0.26)"><span class="clip-lbl">Bridge Voicing</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#F59E0B"></span>04 Guitar</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:216px; width:340px; background:rgba(245,158,11,0.10); border-color:rgba(245,158,11,0.24)"><span class="clip-lbl">Clean DI L/R</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#2EC4B6"></span>05 Synth Pad</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:60px; width:680px; background:rgba(46,196,182,0.09); border-color:rgba(46,196,182,0.22)"><span class="clip-lbl">Warm Pad Stem</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#F472B6"></span>06 Lead Vox</span><span class="mono">S M</span></div>
+            <div class="lane-grid">
+              <div class="clip" style="left:324px; width:290px; background:rgba(244,114,182,0.10); border-color:rgba(244,114,182,0.25)"><span class="clip-lbl">Comp Take 04</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-hdr"><span class="lane-name"><span class="lane-strip" style="background:#9CA3AF"></span>Stereo Bus</span><span class="mono">OUT</span></div>
+            <div class="lane-grid"></div>
+          </div>
+          <div class="playhead"></div>
+        </div>
+      </div>
+
+      <div class="concept-stamp mono">CONCEPT PREVIEW · ABSTRACT WORKSPACE</div>
+
+      <!-- Floating Compact Control Dock -->
+      <div class="dock-wrap">
+        <div class="dock">
+          <div class="dock-item muted-off">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 12V7m-3 3 3-3 3 3"/><path d="M8 21h8"/></svg>
+            <span>Share</span>
+          </div>
+          <div class="dock-item mic-muted">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <span>Mic Off</span>
+          </div>
+          <div class="dock-item muted-off">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M15 10.5 22 7v10l-7-3.5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            <span>Camera</span>
+          </div>
+          <div class="dock-sep"></div>
+          <div class="dock-item active">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
+            <span>Mixer</span>
+          </div>
+          <div class="dock-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            <span>Invite</span>
+          </div>
+          <div class="dock-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9"/></svg>
+            <span>Settings</span>
+          </div>
+          <div class="dock-sep"></div>
+          <div class="dock-item end">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            <span>End</span>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Compact On-Demand Mixer Drawer (Separate Program Audio vs Talkback) -->
+    <aside class="mixer">
+      <div class="mixer-hdr">
+        <span class="mixer-title">Audio Mixer</span>
+        <div class="mixer-hdr-actions">
+          <span class="mini-btn">Pop out</span>
+          <span class="mini-btn">×</span>
+        </div>
+      </div>
+
+      <div class="mixer-body">
+        <div class="group-hdr">
+          <span>You (Host · Local)</span>
+          <span class="mono">2 CH</span>
+        </div>
+
+        <!-- Channel 1: Program / DAW Audio -->
+        <div class="strip primary">
+          <div class="strip-top">
+            <div>
+              <div class="strip-name">Program / DAW Audio</div>
+              <div class="strip-meta mono">48 kHz · 24-bit · Stereo PCM</div>
+            </div>
+            <span class="tag-live">Active</span>
+          </div>
+          <div>
+            <div class="meter-trough">
+              <div class="meter-ch"><div class="meter-fill-l"></div></div>
+              <div class="meter-ch"><div class="meter-fill-r"></div></div>
+            </div>
+            <div class="meter-scale mono"><span>-48</span><span>-24</span><span>-12</span><span>-6</span><span>0 dB</span></div>
+          </div>
+          <div class="strip-controls">
+            <span class="ms-btn">M</span>
+            <span class="ms-btn">S</span>
+            <div class="fader-track">
+              <div class="fader-fill" style="width:86%"></div>
+              <div class="fader-knob" style="left:calc(86% - 5px)"></div>
+            </div>
+            <span class="db-val mono">0.0 dB</span>
+          </div>
+        </div>
+
+        <!-- Channel 2: Separate Talkback Microphone Channel -->
+        <div class="strip">
+          <div class="strip-top">
+            <div>
+              <div class="strip-name">Talkback Mic</div>
+              <div class="strip-meta">Separate channel · Consent off</div>
+            </div>
+            <span class="tag-muted">Muted</span>
+          </div>
+          <div class="meter-trough">
+            <div class="meter-ch"></div>
+            <div class="meter-ch"></div>
+          </div>
+          <div class="strip-controls">
+            <span class="ms-btn m-on">M</span>
+            <span class="ms-btn">S</span>
+            <div class="fader-track">
+              <div class="fader-fill" style="width:72%; background:rgba(156,163,175,0.35)"></div>
+              <div class="fader-knob" style="left:calc(72% - 5px); background:#8B93A1"></div>
+            </div>
+            <span class="db-val mono">-6.0 dB</span>
+          </div>
+        </div>
+
+        <div class="add-src">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Add audio source</span>
+        </div>
+      </div>
+
+      <div class="mixer-foot">
+        <span>Output: WASAPI Shared/Event</span>
+        <span class="mono">0 UR</span>
+      </div>
+    </aside>
+  </div>
+</div>
+</body>
+</html>

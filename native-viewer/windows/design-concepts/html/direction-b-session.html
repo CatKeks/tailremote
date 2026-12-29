@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TailRemote Studio — Direction B: Studio Glass (Session)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 800px; overflow: hidden;
+    background: #0E1015; color: #F5F7FA;
+    font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+  .app { width: 1280px; height: 800px; position: relative; background: #0E1015; padding: 10px; display: flex; }
+
+  /* Edge-to-edge Rounded Remote Screen Stage */
+  .stage {
+    flex: 1; border-radius: 14px; overflow: hidden; position: relative;
+    background: #12151C; border: 1px solid rgba(255,255,255,0.08);
+    display: flex; flex-direction: column;
+  }
+  .ruler {
+    height: 28px; background: #161A22; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; padding-left: 148px; font-size: 10px; color: #6E788A;
+  }
+  .ruler span { flex: 1; border-left: 1px solid rgba(255,255,255,0.05); padding-left: 6px; }
+  .lanes { flex: 1; display: flex; flex-direction: column; position: relative; }
+  .lane { flex: 1; display: flex; border-bottom: 1px solid rgba(255,255,255,0.045); }
+  .lhdr {
+    width: 148px; background: #151921; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: #909AA9;
+  }
+  .lgrid {
+    flex: 1; position: relative;
+    background-image: linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 118px 100%;
+  }
+  .clip {
+    position: absolute; top: 10px; bottom: 10px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.1); padding: 6px 10px; font-size: 10px; color: rgba(255,255,255,0.65);
+  }
+  .playhead { position: absolute; top: 0; bottom: 0; left: 530px; width: 1.5px; background: rgba(79,139,255,0.85); }
+
+  /* Floating Top-Left Session Spec Pill (zero full-width top bar!) */
+  .pill-tl {
+    position: absolute; top: 14px; left: 16px; height: 34px; padding: 0 14px;
+    border-radius: 999px; background: rgba(24, 27, 34, 0.92);
+    border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 24px rgba(0,0,0,0.42);
+    display: flex; align-items: center; gap: 9px; font-size: 11.5px;
+  }
+  .dot-blue { width: 7px; height: 7px; border-radius: 50%; background: #4F8BFF; }
+  .pill-tag {
+    font-size: 10px; font-weight: 600; color: #FFE169;
+    background: rgba(255,214,10,0.12); border: 1px solid rgba(255,214,10,0.3);
+    border-radius: 999px; padding: 2px 7px;
+  }
+
+  /* Floating Top-Right Utility Cluster */
+  .pill-tr {
+    position: absolute; top: 14px; right: 16px; height: 34px; padding: 3px;
+    border-radius: 999px; background: rgba(24, 27, 34, 0.92);
+    border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 24px rgba(0,0,0,0.42);
+    display: flex; align-items: center; gap: 3px;
+  }
+  .tr-btn {
+    height: 26px; padding: 0 11px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; color: #B4BCCB;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .tr-btn.on { background: rgba(79,139,255,0.22); color: #EBF2FF; }
+
+  .concept-stamp {
+    position: absolute; bottom: 20px; left: 16px;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(14,16,21,0.84); border: 1px solid rgba(255,255,255,0.1);
+    font-size: 10px; color: #8A93A5;
+  }
+
+  /* Floating Rounded Mixer Popover Card (Bottom-Right, Zero Permanent Bottom Bar) */
+  .mixer-pop {
+    position: absolute; right: 18px; bottom: 82px; width: 304px;
+    background: rgba(26, 29, 37, 0.96);
+    border: 1px solid rgba(255,255,255,0.13); border-radius: 16px;
+    box-shadow: 0 22px 54px rgba(0,0,0,0.58);
+    padding: 15px; display: flex; flex-direction: column; gap: 11px;
+  }
+  .mp-hdr { display: flex; align-items: center; justify-content: space-between; }
+  .mp-title { font-size: 13px; font-weight: 600; }
+  .mp-actions { display: flex; gap: 6px; }
+  .mp-chip {
+    font-size: 10.5px; color: #A4ACB9; padding: 3px 9px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09);
+  }
+  .ch-card {
+    background: #14171E; border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .ch-top { display: flex; justify-content: space-between; align-items: center; }
+  .ch-name { font-size: 12.5px; font-weight: 600; }
+  .ch-sub { font-size: 10.5px; color: #8A93A5; }
+  .meter { display: flex; flex-direction: column; gap: 3px; }
+  .mbar { height: 4px; border-radius: 999px; background: #202530; overflow: hidden; }
+  .mfill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #30D158 0%, #30D158 80%, #FFD60A 100%); }
+  .ch-row { display: flex; align-items: center; gap: 7px; }
+  .pill-ms {
+    width: 24px; height: 22px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    background: #202530; color: #A4ACB9; display: flex; align-items: center; justify-content: center;
+  }
+  .pill-ms.red { background: rgba(255,69,58,0.22); color: #FF8E87; }
+  .slider { flex: 1; height: 5px; border-radius: 999px; background: #232835; position: relative; }
+  .slider-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: #4F8BFF; }
+  .slider-thumb {
+    position: absolute; top: -4px; width: 13px; height: 13px; border-radius: 50%;
+    background: #FFFFFF; box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+  }
+  .add-pill {
+    height: 30px; border-radius: 999px; border: 1px dashed rgba(255,255,255,0.16);
+    display: flex; align-items: center; justify-content: center; font-size: 11.5px; color: #A4ACB9;
+  }
+
+  /* Floating Frosted Full-Pill Control Dock */
+  .dock-wrap { position: absolute; left: 0; right: 0; bottom: 18px; display: flex; justify-content: center; }
+  .dock {
+    height: 52px; padding: 6px 10px; border-radius: 999px;
+    background: rgba(26, 29, 37, 0.94); border: 1px solid rgba(255,255,255,0.13);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.52);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .d-btn {
+    height: 38px; padding: 0 14px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 12px; font-weight: 500; color: #D8DEE9;
+    background: rgba(255,255,255,0.045);
+  }
+  .d-btn.muted { color: #7C8596; background: transparent; }
+  .d-btn.mic-off { background: rgba(255,69,58,0.16); color: #FF948E; }
+  .d-btn.active { background: #4F8BFF; color: #FFFFFF; }
+  .d-btn.end { background: #D93832; color: #FFFFFF; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage">
+    <div class="ruler mono"><span>1</span><span>5</span><span>9</span><span>13</span><span>17</span><span>21</span><span>25</span><span>29</span></div>
+    <div class="lanes">
+      <div class="lane"><div class="lhdr"><span>01 Drums</span><span class="mono">L/R</span></div><div class="lgrid"><div class="clip" style="left:20px;width:340px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Kit Groove A</div><div class="clip" style="left:380px;width:440px;background:rgba(79,139,255,0.13);border-color:rgba(79,139,255,0.3)">Chorus Kit</div></div></div>
+      <div class="lane"><div class="lhdr"><span>02 Bass</span><span class="mono">MONO</span></div><div class="lgrid"><div class="clip" style="left:140px;width:620px;background:rgba(48,209,88,0.11);border-color:rgba(48,209,88,0.28)">Synth Bass Line</div></div></div>
+      <div class="lane"><div class="lhdr"><span>03 Piano</span><span class="mono">L/R</span></div><div class="lgrid"><div class="clip" style="left:20px;width:490px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Felt Piano Chords</div><div class="clip" style="left:530px;width:380px;background:rgba(167,139,250,0.12);border-color:rgba(167,139,250,0.28)">Bridge Arp</div></div></div>
+      <div class="lane"><div class="lhdr"><span>04 Strings</span><span class="mono">L/R</span></div><div class="lgrid"><div class="clip" style="left:260px;width:540px;background:rgba(255,214,10,0.09);border-color:rgba(255,214,10,0.22)">Chamber Pad</div></div></div>
+      <div class="lane"><div class="lhdr"><span>05 Vocals</span><span class="mono">COMP</span></div><div class="lgrid"><div class="clip" style="left:390px;width:340px;background:rgba(244,114,182,0.11);border-color:rgba(244,114,182,0.26)">Lead Vocal Comp</div></div></div>
+      <div class="lane"><div class="lhdr"><span>06 Reverb</span><span class="mono">AUX</span></div><div class="lgrid"></div></div>
+      <div class="playhead"></div>
+    </div>
+
+    <!-- Floating Corner Pills -->
+    <div class="pill-tl">
+      <span class="pill-tag">CONCEPT</span>
+      <span class="dot-blue"></span>
+      <span class="mono" style="color:#E8EDF5">48 kHz · 24-bit PCM</span>
+      <span style="color:#626B7C">·</span>
+      <span class="mono" style="color:#A4ACB9">60 FPS</span>
+    </div>
+
+    <div class="concept-stamp mono">CONCEPT PREVIEW · ABSTRACT WORKSPACE</div>
+
+    <div class="pill-tr">
+      <span class="tr-btn">Stats</span>
+      <span class="tr-btn">People (1)</span>
+      <span class="tr-btn on">Mixer</span>
+      <span class="tr-btn">Chat</span>
+      <span class="tr-btn">Full</span>
+    </div>
+
+    <!-- Floating Mixer Popover Card -->
+    <aside class="mixer-pop">
+      <div class="mp-hdr">
+        <span class="mp-title">Audio Mixer · You</span>
+        <div class="mp-actions">
+          <span class="mp-chip">Pin</span>
+          <span class="mp-chip">×</span>
+        </div>
+      </div>
+
+      <div class="ch-card">
+        <div class="ch-top">
+          <div><div class="ch-name">Program / DAW</div><div class="ch-sub mono">48k · 24b · Stereo PCM</div></div>
+          <span class="mono" style="font-size:11px;color:#30D158">0.0 dB</span>
+        </div>
+        <div class="meter">
+          <div class="mbar"><div class="mfill" style="width:76%"></div></div>
+          <div class="mbar"><div class="mfill" style="width:71%"></div></div>
+        </div>
+        <div class="ch-row">
+          <span class="pill-ms">M</span><span class="pill-ms">S</span>
+          <div class="slider"><div class="slider-fill" style="width:84%"></div><div class="slider-thumb" style="left:calc(84% - 6px)"></div></div>
+        </div>
+      </div>
+
+      <div class="ch-card">
+        <div class="ch-top">
+          <div><div class="ch-name">Talkback Mic</div><div class="ch-sub">Separate channel · Consent off</div></div>
+          <span style="font-size:10.5px;color:#FF8E87;font-weight:600">Muted</span>
+        </div>
+        <div class="meter"><div class="mbar"></div></div>
+        <div class="ch-row">
+          <span class="pill-ms red">M</span><span class="pill-ms">S</span>
+          <div class="slider"><div class="slider-fill" style="width:65%;background:#606A7C"></div><div class="slider-thumb" style="left:calc(65% - 6px);background:#A4ACB9"></div></div>
+        </div>
+      </div>
+
+      <div class="add-pill">+ Add audio source</div>
+    </aside>
+
+    <!-- Floating Full-Pill Dock -->
+    <div class="dock-wrap">
+      <div class="dock">
+        <span class="d-btn muted">Share</span>
+        <span class="d-btn mic-off">Mic Off</span>
+        <span class="d-btn muted">Camera</span>
+        <span class="d-btn active">Mixer</span>
+        <span class="d-btn">Invite</span>
+        <span class="d-btn">Settings</span>
+        <span class="d-btn end">End</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
