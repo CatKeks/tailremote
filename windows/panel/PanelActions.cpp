@@ -463,6 +463,76 @@ void wakePeerAt(size_t i) {
     }).detach();
 }
 
+// Device names/IDs are returned only to this authenticated local owner
+// panel. The program output menu never offers capture/input devices.
+void showAudioEndpointMenu(const panel::AudioEndpointInventory& inventory) {
+    constexpr UINT kDefault=5000,kEndpoint=5100,kBack=5200,kMore=5201,
+                   kInputs=5202,kOutputs=5203,kReadOnly=5300;
+    constexpr size_t pageSize=8;
+    bool inputs=false;size_t offset=0;
+    std::optional<std::wstring> chosen;
+    auto caption=[](const std::vector<panel::AudioEndpoint>& entries,size_t index){
+        auto name=entries[index].name;
+        size_t ordinal=0,total=0;
+        for(size_t i=0;i<entries.size();i++)if(entries[i].name==name){++total;if(i<=index)++ordinal;}
+        if(name.size()>72u)name=name.substr(0,69)+L"…";
+        if(total>1)name+=L" (#"+std::to_wstring(ordinal)+L")";
+        if(entries[index].systemDefault)name+=L" (Windows default)";
+        return name;
+    };
+    for(;;){
+        if(!window||!IsWindow(window))return;
+        const auto& entries=inputs?inventory.capture:inventory.render;
+        std::vector<PopupMenuItem> items;
+        if(inputs){
+            items.push_back({kOutputs,L"Back to PC audio outputs",false,false});
+            items.push_back({kReadOnly,L"Windows inputs — read-only, not transmitted",false,true});
+        }else{
+            items.push_back({kDefault,L"System default",!inventory.selected.explicitSelection,false});
+            if(inventory.selected.explicitSelection&&!inventory.selected.available)
+                items.push_back({kReadOnly,L"Selected output unavailable (no automatic fallback)",true,true});
+        }
+        if(entries.empty())items.push_back({kReadOnly+1u,inputs?L"No active input endpoints":L"No active output endpoints",false,true});
+        const size_t count=std::min(pageSize,entries.size()>offset?entries.size()-offset:0u);
+        for(size_t i=0;i<count;i++){
+            const size_t index=offset+i;
+            items.push_back({kEndpoint+static_cast<UINT>(i),caption(entries,index),
+                !inputs&&inventory.selected.available&&entries[index].id==inventory.selected.id,inputs});
+        }
+        if(offset)items.push_back({kBack,L"Previous devices…",false,false});
+        if(offset+count<entries.size())items.push_back({kMore,L"More devices…",false,false});
+        if(!inputs){
+            items.push_back({0,L"",false,true});
+            items.push_back({kInputs,L"Windows inputs (listed only)…",false,false});
+        }
+        RECT r=controlScreenRect(AudioOutput);
+        const UINT choice=showPopupMenu(window,r.left,r.bottom+px(4),items);
+        if(!window||!IsWindow(window))return;
+        if(choice==kInputs){inputs=true;offset=0;continue;}
+        if(choice==kOutputs){inputs=false;offset=0;continue;}
+        if(choice==kBack){offset=offset>=pageSize?offset-pageSize:0;continue;}
+        if(choice==kMore&&offset+count<entries.size()){offset+=pageSize;continue;}
+        if(!inputs&&choice==kDefault)chosen=std::wstring{};
+        else if(!inputs&&choice>=kEndpoint&&choice<kEndpoint+count)
+            chosen=entries[offset+choice-kEndpoint].id;
+        break;
+    }
+    audioBusy=false;
+    render();
+    if(!chosen||(*chosen==inventory.selected.id&&(!inventory.selected.explicitSelection||inventory.selected.available))){refresh();return;}
+    std::wstring label=L"System default";
+    for(const auto& e:inventory.render)if(e.id==*chosen){label=e.name;break;}
+    const std::wstring prompt=L"Switch remote PC audio to:\n"+label+
+        L"\n\nThis disconnects current viewers and stops their PCM and optional mic sessions. Reconnect and press Start PCM again if needed. Your Windows default audio setting will not change.";
+    if(MessageBoxW(window,prompt.c_str(),L"Change PC audio output",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES){refresh();return;}
+    audioBusy=true;render();
+    HWND owner=window;
+    std::thread([owner,id=std::move(*chosen)]{
+        auto result=std::make_unique<std::optional<panel::AudioRenderChoice>>(panel::selectAudioRenderEndpoint(id));
+        if(PostMessageW(owner,audioSelectionDone,0,reinterpret_cast<LPARAM>(result.get())))result.release();
+    }).detach();
+}
+
 void activate(int id) {
     if (!id || !controls[id].visible || !controls[id].enabled) return;
     if (id >= FirstPeer) {
@@ -475,6 +545,15 @@ void activate(int id) {
         return;
     }
     switch (id) {
+    case AudioOutput: {
+        audioBusy=true;render();
+        HWND owner=window;
+        std::thread([owner]{
+            auto result=std::make_unique<std::optional<panel::AudioEndpointInventory>>(panel::fetchAudioEndpoints());
+            if(PostMessageW(owner,audioEndpointsDone,0,reinterpret_cast<LPARAM>(result.get())))result.release();
+        }).detach();
+        return;
+    }
     case StudioPCM: {
         const bool enabled = !model.studioPCMAllowed;
         studioBusy = true;

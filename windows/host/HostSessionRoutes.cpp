@@ -231,6 +231,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (survivingSessions() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
+            } else if (!audioRenderSelectionCurrent(session->audioRenderSelectionSnapshot())) {
+                // A local output change between construction and insertion
+                // permanently retires the old endpoint epoch.
+                rejectStatus = 409;
+                rejectMsg = "Host audio output changed; reconnect";
             } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
@@ -297,6 +302,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
             if (sessions.find(key) == sessions.end()) {
                 return replyError(res, isDirect ? "Authentication required." : "Session closed", isDirect ? 401 : 404);
+            }
+            if (!audioRenderSelectionCurrent(session->audioRenderSelectionSnapshot())) {
+                // In-flight old offers must not displace a newly connected
+                // viewer after the owner changed its audio source.
+                sessions.erase(key);
+                return replyError(res,"Host audio output changed; reconnect",409);
             }
             if (!clientId.empty()) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
@@ -434,7 +445,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("captureFps", s.captureFps.load())
                   .set("hdr", s.hdr)
                   .set("totalEncodeTime", s.seconds)
-                  .set("error", s.error);
+                  .set("error", s.error)
+                  .set("audioEndpointUnavailable", session->audioRenderEndpointFailed());
         if (!s.errorCode.empty()) doc.root().set("errorCode", s.errorCode);
         // Existing session owner check applies before this route. Only bounded
         // scalar status/counters; never endpoint IDs, raw SDP, addresses or audio.

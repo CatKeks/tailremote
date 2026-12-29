@@ -1,19 +1,19 @@
-name: Studio Windows optional negotiated long-packet PCM development builds
+name: Studio Windows owner-local audio endpoint selection development builds
 
 on:
   push:
-    branches: [studio-windows-pcm-longpacket]
+    branches: [studio-windows-audio-endpoints]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-windows-pcm-longpacket
+  group: studio-windows-audio-endpoints
   cancel-in-progress: true
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -39,14 +39,16 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tr-studio-pcm-long-wire-san"
           python3 tests/web_smoke.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+        if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+        if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
           "$RUNNER_TEMP/studio-windows-profile"
+          c++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread tests/media/pcm/audio_render_selection.cpp -o "$RUNNER_TEMP/audio-render-selection"
+          "$RUNNER_TEMP/audio-render-selection"
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_virtual_mic.cpp -o "$RUNNER_TEMP/studio-virtual-mic"
           "$RUNNER_TEMP/studio-virtual-mic"
           cp -R web "$RUNNER_TEMP/studio-staged-web"
@@ -56,7 +58,7 @@ jobs:
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -75,7 +77,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -121,7 +123,7 @@ jobs:
           python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host" --bits 24
 
   windows:
-    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
+    if: github.ref == 'refs/heads/studio-windows-audio-endpoints'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -181,16 +183,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release dependency install failed' }
           ctest --test-dir "${{ steps.build.outputs.build_dir }}" -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
+          ctest --test-dir "${{ steps.build.outputs.build_dir }}" -C Release -V -R '^test_audio_endpoint_enumeration$'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows audio endpoint inventory regression failed' }
           $httpHost = Join-Path "${{ steps.build.outputs.out_dir }}" 'tailremote-http-test.exe'
           if (-not (Test-Path -LiteralPath $httpHost)) { throw 'HTTP test host not found' }
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
-      - name: Native Windows panel Studio PCM checkbox UI automation
-        timeout-minutes: 3
+      - name: Native Windows local PCM gate and owner audio output selector UI automation
+        timeout-minutes: 5
         shell: pwsh
         run: |
           ./tests/gui/windows_ui_smoke.ps1 -ExePath (Join-Path "${{ steps.build.outputs.out_dir }}" 'TailRemote.exe') -StudioPCMOnly
-          if (-not $?) { throw 'Native local Studio PCM control regression failed' }
+          if (-not $?) { throw 'Native local Studio PCM/audio endpoint control regression failed' }
       - name: Package unsigned Windows development artifacts
         shell: pwsh
         run: |
@@ -216,7 +220,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Real Windows native/production viewer signaling regression failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: studio-windows-pcm-longpacket-x64-unsigned-${{ github.sha }}
+          name: studio-windows-audio-endpoints-x64-unsigned-${{ github.sha }}
           path: studio-dist/
           if-no-files-found: error
           retention-days: 14

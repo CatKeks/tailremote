@@ -293,7 +293,8 @@ export function renderStreamPanel({
   }
   function renderStudioHost(record) {
     const d=record?.studioPCM;
-    studioHost.textContent=!d?'No selected PCM profile':join(profileText(d), d.state,
+    const unavailable=record?.audioEndpointUnavailable===true?'Host audio output unavailable; ask the local owner to check the selected output.':'';
+    studioHost.textContent=!d?join('No selected PCM profile',unavailable):join(profileText(d), d.state,unavailable,
       d.txReady?'channel ready':'channel not ready',d.captureRunning?'capture running':'capture stopped',
       d.revoked&&'revoked',`queued ${count(d.queued)} / DTLS ${count(d.handed)}`,
       `drops: full ${count(d.fullDrops)}, stale ${count(d.staleDrops)}, transport ${count(d.transportDrops)}, revoked ${count(d.revokedDrops)}`,

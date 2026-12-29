@@ -343,12 +343,13 @@ void layout() {
         ? 26
         : std::clamp(int(std::ceil(measureTextWidth(controls[FooterVersion].text, fmtMono ? fmtMono.Get() : fmtSmall.Get()) / scaleF)) + 16,
                      48, std::max(48, unlockX - 32));
+    put(AudioOutput, 20, height - 95, width - 40, 28);
     put(StudioPCM, 20, height - 63, width - 40, 24);
     put(FooterVersion, 20, height - 35, verW, 24);
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {StudioPCM, RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {AudioOutput, StudioPCM, RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -432,6 +433,7 @@ void render(bool forceLayout) {
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
+        updateTooltipText(AudioOutput, L"Choose the local Windows render endpoint for remote PC audio (Opus and PCM). Changing it disconnects viewers. Inputs are listed only; no microphone capture.");
         updateTooltipText(StudioPCM, L"Allow remote viewers to request uncompressed PC audio. Does not enable microphone capture. Uncheck to revoke immediately.");
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
@@ -656,6 +658,10 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
+    set(AudioOutput, audioBusy ? L"PC audio: working…" : !model.audioRenderSupported ? L"PC audio: unavailable" :
+        L"PC audio: " + (model.audioRender.explicitSelection && !model.audioRender.name.empty()
+            ? model.audioRender.name : L"System default"));
+    enableIfChanged(AudioOutput, model.reachable && model.audioRenderSupported && !audioBusy);
     enableIfChanged(StudioPCM, model.reachable && !studioBusy);
     if (!c.initialized || model.login != c.login) {
         c.login = model.login;

@@ -402,6 +402,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         if (hostLocal) {
             payload.set("skippedUpdateVersion", skippedVer).set("studioPCMAllowed", pcmEnabled);
+            // Audio endpoint identities are private to the authenticated local
+            // owner panel. Remote status never includes this object.
+            const auto render=audioRenderSelection();
+            payload.addObj("audioRenderSelection").set("id",i18n::toUtf8(render.id))
+                .set("name",i18n::toUtf8(render.name)).set("explicit",render.explicitSelection());
         }
         return doc;
     };
@@ -436,6 +441,76 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("enabled",studioPCMHostEnabled());
+        reply(res,doc);
+    });
+    // The local owner selects the program-audio render loopback. This is
+    // process-local (not the OS default), and no Windows capture input is
+    // opened or requested. Both Opus and negotiated PCM share the snapshot.
+    srv.Get("/api/studio/audio-endpoints", [&, isDirect](const Req& r, Res& res){
+        if(isDirect||!local(r))return replyError(res,"Host-local endpoint list only",403);
+        const auto selected=audioRenderSelection();
+        const auto renders=audioRenderEndpoints();
+        const auto captures=audioCaptureEndpoints(); // inventory only, never activated
+        auto doc=MutJsonDoc::object();
+        auto root=doc.root();
+        const bool available=std::any_of(renders.begin(),renders.end(),[&](const auto& e){
+            return selected.explicitSelection()?(e.id==selected.id&&e.name==selected.name):e.isDefault;
+        });
+        root.addObj("selected").set("id",i18n::toUtf8(selected.id)).set("name",i18n::toUtf8(selected.name))
+            .set("explicit",selected.explicitSelection()).set("available",available);
+        auto renderRows=root.addArr("renderEndpoints");
+        for(const auto& e:renders)renderRows.pushObj().set("id",i18n::toUtf8(e.id))
+            .set("name",i18n::toUtf8(e.name)).set("isDefault",e.isDefault);
+        auto captureRows=root.addArr("captureEndpoints");
+        for(const auto& e:captures)captureRows.pushObj().set("id",i18n::toUtf8(e.id))
+            .set("name",i18n::toUtf8(e.name)).set("isDefault",e.isDefault);
+        root.set("captureInputsReadOnly",true);
+        reply(res,doc);
+    });
+    srv.Post("/api/studio/audio-endpoints", [&, isDirect](const Req& r, Res& res){
+        if(isDirect||!local(r))return replyError(res,"Host-local audio selection only",403);
+        const auto body=parseBody(r.body);
+        if(!body||!body.root().isObject()||!body.root()["renderID"].isString()||
+           !body.root()["confirmDisconnect"].isBool())
+            return replyError(res,"Expected renderID and confirmDisconnect",400);
+        const std::string id=body.root().str("renderID");
+        if(id.size()>2048u||std::any_of(id.begin(),id.end(),[](unsigned char c){return c<0x20u||c==0x7fu;}))
+            return replyError(res,"Invalid render endpoint",400);
+        const auto before=audioRenderSelection();
+        const auto wanted=i18n::toWide(id);
+        // Reject malformed UTF-8 rather than quietly accepting a different
+        // identifier (including an accidental empty/default selection).
+        if(i18n::toUtf8(wanted)!=id)return replyError(res,"Invalid render endpoint",400);
+        if(wanted!=before.id&&!body.root().boolean("confirmDisconnect"))
+            return replyError(res,"Changing program audio disconnects current viewers; confirmation required",409);
+        // Unconfirmed same-ID selection is a no-op. A confirmed same-ID
+        // re-selection can refresh a renamed active render endpoint, which
+        // changes its epoch rather than silently mixing a different source.
+        // Every new explicit selection must be an active eRender device.
+        if(body.root().boolean("confirmDisconnect")&&!setAudioRenderSelection(wanted))
+            return replyError(res,"Selected render endpoint unavailable",409);
+        const auto after=audioRenderSelection();
+        // Another local selection may race: never claim we selected a
+        // different endpoint. Retire only old epochs, not fresh sessions.
+        std::vector<std::shared_ptr<Session>> retired;
+        {
+            std::lock_guard lock(mutex);
+            for(auto it=sessions.begin();it!=sessions.end();){
+                if(!audioRenderSelectionCurrent(it->second.session->audioRenderSelectionSnapshot())){
+                    retired.push_back(it->second.session);
+                    it=sessions.erase(it);
+                }else ++it;
+            }
+        }
+        // Revoke capture/close outside the host map mutex. Each session also
+        // checks its selection epoch so a stale callback cannot continue
+        // capturing while this cleanup is in progress.
+        for(auto& session:retired)session->retireAudioRenderSelection();
+        if(after.id!=wanted)return replyError(res,"Audio selection changed; refresh the list",409);
+        auto doc=MutJsonDoc::object();auto root=doc.root();
+        root.addObj("selected").set("id",i18n::toUtf8(after.id)).set("name",i18n::toUtf8(after.name))
+            .set("explicit",after.explicitSelection());
+        root.set("changed",before.epoch!=after.epoch).set("retiredSessions",static_cast<uint64_t>(retired.size()));
         reply(res,doc);
     });
     // Device identifiers/names are local-only: never advertise them to remote peers.

@@ -417,6 +417,10 @@ public sealed class MockHostServer : IDisposable {
     public int Port { get; private set; }
     public bool LaunchAtLogin { get; set; }
     public bool StudioPCMAllowed { get; set; }
+    public string SelectedAudioRenderId { get; private set; } = "";
+    public int AudioSelectionCount { get; private set; }
+    public int AudioEndpointFetchCount { get; private set; }
+    public bool RejectAudioSelection { get; set; }
     public bool DirectEnabled { get; set; }
     public int DirectPort { get; set; }
     public int RotateCount { get; private set; }
@@ -438,6 +442,13 @@ public sealed class MockHostServer : IDisposable {
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _acceptThread = new Thread(AcceptLoop) { IsBackground = true };
         _acceptThread.Start();
+    }
+
+    private string AudioRenderSummary(bool includeAvailable) {
+        string name = SelectedAudioRenderId == "render-speakers" ? "Speakers (fixture)" :
+            SelectedAudioRenderId == "render-interface" ? "USB Interface (fixture)" : "";
+        return "{\"id\":\"" + SelectedAudioRenderId + "\",\"name\":\"" + name + "\",\"explicit\":" +
+            (SelectedAudioRenderId.Length > 0 ? "true" : "false") + (includeAvailable ? ",\"available\":true" : "") + "}";
     }
 
     private void AcceptLoop() {
@@ -517,10 +528,17 @@ public sealed class MockHostServer : IDisposable {
                             "\"launchAtLogin\":" + (LaunchAtLogin ? "true" : "false") + "," +
                             "\"remoteUnlock\":false," +
                             "\"studioPCMAllowed\":" + (StudioPCMAllowed ? "true" : "false") + "," +
+                            "\"audioRenderSelection\":" + AudioRenderSummary(false) + "," +
                             "\"virtualDisplayDriverInstalled\":true," +
                             "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
                             ",\"error\":\"\",\"addresses\":" + addrs + "}," +
                             "\"update\":{\"current\":\"1.2.1\",\"state\":\"idle\",\"available\":\"\",\"progress\":0}}";
+                    } else if (method == "GET" && path == "/api/studio/audio-endpoints") {
+                        AudioEndpointFetchCount++;
+                        json = "{\"selected\":" + AudioRenderSummary(true) + ",\"captureInputsReadOnly\":true," +
+                            "\"renderEndpoints\":[{\"id\":\"render-speakers\",\"name\":\"Speakers (fixture)\",\"isDefault\":true}," +
+                            "{\"id\":\"render-interface\",\"name\":\"USB Interface (fixture)\",\"isDefault\":false}]," +
+                            "\"captureEndpoints\":[{\"id\":\"capture-mic\",\"name\":\"Microphone (fixture)\",\"isDefault\":true}]}";
                     } else if (method == "GET" && path.StartsWith("/api/peers", StringComparison.Ordinal)) {
                         extraHeaders = "X-Discovery-Complete: 1\r\n";
                         if (FailPeers) {
@@ -552,6 +570,19 @@ public sealed class MockHostServer : IDisposable {
                             else if (body.Contains("\"launchAtLogin\":false")) LaunchAtLogin = false;
                             json = "{}";
 
+                        } else if (path == "/api/studio/audio-endpoints") {
+                            string next = body.Contains("\"renderID\":\"render-speakers\"") ? "render-speakers" :
+                                body.Contains("\"renderID\":\"render-interface\"") ? "render-interface" :
+                                body.Contains("\"renderID\":\"\"") ? "" : null;
+                            if (next == null || !body.Contains("\"confirmDisconnect\":true") || RejectAudioSelection) {
+                                code = 409; json = "{\"error\":\"selection rejected\"}";
+                            } else {
+                                bool changed = next != SelectedAudioRenderId;
+                                SelectedAudioRenderId = next;
+                                if (changed) AudioSelectionCount++;
+                                json = "{\"selected\":" + AudioRenderSummary(false) + ",\"changed\":" +
+                                    (changed ? "true" : "false") + ",\"retiredSessions\":0}";
+                            }
                         } else if (path == "/api/studio/pcm") {
                             if (body.Contains("\"enabled\":true")) StudioPCMAllowed = true;
                             else if (body.Contains("\"enabled\":false")) StudioPCMAllowed = false;
@@ -751,6 +782,97 @@ try {
         return (-not $server.StudioPCMAllowed) -and $s.ContainsKey('StudioPCM') -and $s['StudioPCM'].Enabled -and $s['StudioPCM'].ToggleState -eq 0
     } | Out-Null
     Write-Host "[PASS] Native panel UIA Studio PCM permission default off / on / off"
+    # Real native owner panel + isolated mock inventory; no Windows audio
+    # device or system default touched. Accessible button opens actual
+    # dropdown; cancel/confirm/read-only input/failure/default round-trip.
+    $readyAudio = {
+        $p = $uia.Snapshot($hwnd)
+        return $p.ContainsKey('AudioOutput') -and $p['AudioOutput'].Enabled
+    }
+    Wait-Until -Label 'audio output picker ready' -Condition $readyAudio | Out-Null
+    if ($uia.Snapshot($hwnd)['AudioOutput'].Name -ne 'PC audio: System default') {
+        throw 'Default source label missing'
+    }
+    $openAudio = {
+        Wait-Until -Label 'audio output picker enabled' -Condition $readyAudio | Out-Null
+        if (-not $uia.Invoke($hwnd,'AudioOutput')) { throw 'Invoke(AudioOutput) failed' }
+        Wait-Until -Label 'native audio output dropdown open' -TimeoutMs 5000 -Condition {
+            $p = [WinGuiHarness]::FindWindowForPid($proc.Id,'TailRemote.PopupMenu')
+            if ($p -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+            return $null
+        }
+    }
+    $chooseAudioRow = {
+        param([IntPtr]$Menu,[int]$Down)
+        for ($i=0; $i -lt $Down; $i++) {
+            [void][WinGuiHarness]::PostMessageW($Menu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x28,[IntPtr]::Zero)
+            Start-Sleep -Milliseconds 30
+        }
+        [void][WinGuiHarness]::PostMessageW($Menu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x0D,[IntPtr]::Zero)
+    }
+    $replyAudioDialog = {
+        param([int]$Answer)
+        $dlg = Wait-Until -Label 'audio output confirmation dialog' -TimeoutMs 5000 -Condition {
+            $d=[WinGuiHarness]::FindWindowForPid($proc.Id,'#32770')
+            if ($d -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($d)) { return $d }
+            return $null
+        }
+        [void][WinGuiHarness]::PostMessageW($dlg,0x0111,[IntPtr]$Answer,[IntPtr]::Zero)
+        Wait-Until -Label 'audio prompt closed' -TimeoutMs 5000 -Condition {
+            return -not [WinGuiHarness]::IsWindow($dlg)
+        } | Out-Null
+    }
+    $menu=& $openAudio
+    & $chooseAudioRow $menu 2
+    & $replyAudioDialog 7 # reject explicit change
+    Wait-Until -Label 'cancelled output selection kept default' -Condition $readyAudio | Out-Null
+    if ($server.AudioSelectionCount -ne 0 -or $server.SelectedAudioRenderId -ne '') { throw 'Cancelled device switch was sent' }
+
+    $menu=& $openAudio
+    & $chooseAudioRow $menu 3 # named USB interface
+    & $replyAudioDialog 6 # affirm possible viewer disconnect
+    Wait-Until -Label 'selected named render endpoint' -TimeoutMs 5000 -Condition {
+        $p=$uia.Snapshot($hwnd)
+        return $server.SelectedAudioRenderId -eq 'render-interface' -and $p.ContainsKey('AudioOutput') -and
+            $p['AudioOutput'].Enabled -and $p['AudioOutput'].Name -eq 'PC audio: USB Interface (fixture)'
+    } | Out-Null
+    if ($server.AudioSelectionCount -ne 1 -or $server.StudioPCMAllowed) { throw 'Selection toggled PCM permission or wrote more than once' }
+
+    $menu=& $openAudio
+    & $chooseAudioRow $menu 4 # Windows inputs read-only page
+    $inputMenu=Wait-Until -Label 'read-only inputs menu' -TimeoutMs 5000 -Condition {
+        $p=[WinGuiHarness]::FindWindowForPid($proc.Id,'TailRemote.PopupMenu')
+        if ($p -ne [IntPtr]::Zero -and $p -ne $menu -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+        return $null
+    }
+    # Disabled input rows are skipped; escape closes without a request.
+    [void][WinGuiHarness]::PostMessageW($inputMenu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x28,[IntPtr]::Zero)
+    [void][WinGuiHarness]::PostMessageW($inputMenu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x28,[IntPtr]::Zero)
+    [void][WinGuiHarness]::PostMessageW($inputMenu,[WinGuiHarness]::WM_KEYDOWN,[IntPtr]0x1B,[IntPtr]::Zero)
+    Wait-Until -Label 'input inventory dismissed' -Condition $readyAudio | Out-Null
+    if ($server.AudioSelectionCount -ne 1 -or $server.SelectedAudioRenderId -ne 'render-interface') { throw 'Read-only input page wrote route' }
+
+    $server.RejectAudioSelection=$true
+    $menu=& $openAudio
+    & $chooseAudioRow $menu 2 # try another named output
+    & $replyAudioDialog 6
+    & $replyAudioDialog 1 # failed selection message
+    Wait-Until -Label 'failed output selection recovered UI' -Condition $readyAudio | Out-Null
+    if ($server.SelectedAudioRenderId -ne 'render-interface' -or $server.AudioSelectionCount -ne 1) { throw 'Rejected switch changed output' }
+    $server.RejectAudioSelection=$false
+
+    $menu=& $openAudio
+    & $chooseAudioRow $menu 1 # System default
+    & $replyAudioDialog 6
+    Wait-Until -Label 'owner restored system-default loopback selection' -TimeoutMs 5000 -Condition {
+        $p=$uia.Snapshot($hwnd)
+        return $server.SelectedAudioRenderId -eq '' -and $p.ContainsKey('AudioOutput') -and
+            $p['AudioOutput'].Enabled -and $p['AudioOutput'].Name -eq 'PC audio: System default'
+    } | Out-Null
+    if ($server.AudioSelectionCount -ne 2 -or $server.AudioEndpointFetchCount -lt 5 -or $server.StudioPCMAllowed) {
+        throw 'Audio selection did not round-trip safely'
+    }
+    Write-Host "[PASS] Native UIA audio output selector: default/named endpoint, explicit confirmation, read-only inputs, failure, reset; no PCM permission change"
     if ($StudioPCMOnly) {
         Close-IsolatedPanel -Session $activeSession
         $activeSession = $null

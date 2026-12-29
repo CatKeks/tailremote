@@ -489,6 +489,80 @@ class HTTPContract(unittest.TestCase):
             self.assertNotIn('studioMicVersion',remote)
         self.assertEqual(self.post(path,b'{"enabled":true}',headers=direct,port=p)[0],403)
 
+    def test_audio_endpoint_inventory_is_owner_local_and_render_selection_confirmed(self):
+        path='/api/studio/audio-endpoints'
+        self.assertEqual(self.request(path,include_local_key=False)[0],403)
+        self.assertEqual(self.post(path,b'{"renderID":"","confirmDisconnect":true}',include_local_key=False)[0],403)
+        self.assertEqual(self.post(path,b'{"renderID":"","confirmDisconnect":true}',headers={'Origin':'http://wrong.test'})[0],403)
+        local=self.request(path)
+        self.assertEqual(local[0],200)
+        data=json.loads(local[2])
+        self.assertIs(data['captureInputsReadOnly'],True)
+        self.assertEqual(data['selected']['id'],'')
+        self.assertIs(data['selected']['explicit'],False)
+        for key in ('renderEndpoints','captureEndpoints'):
+            self.assertIsInstance(data[key],list)
+            ids=set()
+            for e in data[key]:
+                self.assertIsInstance(e['id'],str); self.assertTrue(e['id'])
+                self.assertIsInstance(e['name'],str); self.assertTrue(e['name'])
+                self.assertIsInstance(e['isDefault'],bool)
+                self.assertNotIn(e['id'],ids); ids.add(e['id'])
+        raw=json.loads(self.request('/api/status')[2])
+        self.assertEqual(raw['audioRenderSelection'],{'id':'','name':'','explicit':False})
+        self.assertIs(raw['studioPCMAllowed'],False)
+        for payload in [b'{}',b'{"renderID":1,"confirmDisconnect":true}',
+            b'{"renderID":"","confirmDisconnect":"true"}',b'{"renderID":""}',
+            b'{"renderID":"\\u0000","confirmDisconnect":true}']:
+            self.assertEqual(self.post(path,payload)[0],400)
+        missing='__fixture_missing_render_endpoint__'
+        def select(id,confirm):
+            return self.post(path,json.dumps({'renderID':id,'confirmDisconnect':confirm}).encode())
+        self.assertEqual(select(missing,False)[0],409) # changing requires explicit confirmation
+        self.assertEqual(select(missing,True)[0],409)  # unavailable must never change source
+        nochange=select('',False)
+        self.assertEqual(nochange[0],200)
+        self.assertEqual(json.loads(nochange[2])['retiredSessions'],0)
+        self.assertIs(json.loads(nochange[2])['changed'],False)
+        render_ids={e['id'] for e in data['renderEndpoints']}
+        for e in data['captureEndpoints']:
+            if e['id'] not in render_ids:
+                self.assertEqual(select(e['id'],True)[0],409) # never open input as render
+                break
+        if data['renderEndpoints']:
+            before_defaults={e['id'] for e in data['renderEndpoints'] if e['isDefault']}
+            id=data['renderEndpoints'][0]['id']
+            self.assertEqual(select(id,False)[0],409)
+            picked=select(id,True)
+            self.assertEqual(picked[0],200)
+            result=json.loads(picked[2]);self.assertEqual(result['selected']['id'],id)
+            self.assertIs(result['selected']['explicit'],True)
+            self.assertIs(result['changed'],True)
+            listed=json.loads(self.request(path)[2])
+            self.assertEqual(listed['selected']['id'],id)
+            self.assertIs(listed['selected']['available'],True)
+            self.assertEqual({e['id'] for e in listed['renderEndpoints'] if e['isDefault']},before_defaults,
+                'program selection must not mutate Windows default')
+            same=select(id,False)
+            self.assertEqual(same[0],200); self.assertIs(json.loads(same[2])['changed'],False)
+            self.assertEqual(select('',False)[0],409)
+            reset=select('',True);self.assertEqual(reset[0],200)
+            self.assertIs(json.loads(reset[2])['changed'],True)
+            print('Actual local endpoint selection/reset verified without opening or changing default device')
+        else:
+            print('No active Windows render endpoint on fixture; actual named endpoint selection deferred (model and mock-panel separately tested)')
+        self.assertEqual(json.loads(self.request(path)[2])['selected']['id'],'')
+        self.assertIs(json.loads(self.request('/api/status')[2])['studioPCMAllowed'],False)
+        p,token=self.enable()
+        self.assertEqual(self.request(path,port=p)[0],401)
+        direct={'Cookie':'tr_direct='+token,'Origin':f'http://127.0.0.1:{p}'}
+        self.assertEqual(self.request(path,headers=direct,port=p)[0],403)
+        self.assertEqual(self.post(path,b'{"renderID":"","confirmDisconnect":true}',headers=direct,port=p)[0],403)
+        remote=json.loads(self.request('/api/status',headers=direct,port=p)[2])
+        self.assertNotIn('audioRenderSelection',remote)
+        self.assertNotIn('renderEndpoints',remote)
+        self.assertNotIn('captureEndpoints',remote)
+
     def test_studio_mic_endpoint_list_is_host_local(self):
         path = '/api/studio/mic-endpoints'
         self.assertEqual(self.request(path, include_local_key=False)[0], 403)

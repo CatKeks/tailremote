@@ -50,7 +50,8 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23, studioPCMDone = WM_APP + 24;
+               wakeDone = WM_APP + 23, studioPCMDone = WM_APP + 24,
+               audioEndpointsDone = WM_APP + 25, audioSelectionDone = WM_APP + 26;
 
 enum ID {
     QR = 10,
@@ -58,6 +59,7 @@ enum ID {
     Login = 13,
     RemoteUnlock = 15,
     StudioPCM = 16,
+    AudioOutput = 17,
     TabTailscale = 20,
     TabDirect = 21,
     DirToggle = 22,
@@ -83,9 +85,9 @@ enum class ShareTab { Tailscale, Direct };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;
-constexpr int kFooterH = 74;
+constexpr int kFooterH = 104;
 constexpr int kDefaultW = 520;
-constexpr int kMinH = 400;
+constexpr int kMinH = 430;
 constexpr int kMaxAutoH = 620;
 constexpr int kMaxH = 680;
 

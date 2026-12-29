@@ -28,11 +28,26 @@ struct Peer {
 struct DirectAddress {
     std::wstring label, url, shareUrl, qrUrl;
 };
+struct AudioEndpoint {
+    std::wstring id, name;
+    bool systemDefault = false;
+};
+struct AudioRenderChoice {
+    std::wstring id, name;
+    bool explicitSelection = false;
+    bool available = false;
+};
+struct AudioEndpointInventory {
+    AudioRenderChoice selected;
+    std::vector<AudioEndpoint> render, capture; // capture list is inventory only
+};
 struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool studioPCMAllowed = false;
+    bool audioRenderSupported = false;
+    AudioRenderChoice audioRender;
     bool directEnabled = false;
     int directPort = 7444;
     std::wstring directError;
@@ -148,6 +163,10 @@ inline Snapshot fetch(std::optional<bool> setting) {
     });
     s.login = status.boolean("launchAtLogin", false);
     s.studioPCMAllowed = status.boolean("studioPCMAllowed", false);
+    if(auto a=status["audioRenderSelection"];a.isObject()&&a["id"].isString()&&a["name"].isString()&&a["explicit"].isBool()){
+        s.audioRenderSupported=true;
+        s.audioRender={wide(a.str("id")),wide(a.str("name")),a.boolean("explicit"),false};
+    }
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
@@ -180,6 +199,42 @@ inline bool setStudioPCM(bool enabled) {
     body.root().set("enabled", enabled);
     auto result = request(conn, L"/api/studio/pcm", body.dump());
     return result && result.root()["enabled"].isBool() && result.root().boolean("enabled") == enabled;
+}
+inline std::optional<AudioRenderChoice> parseAudioRenderChoice(tv::JsonVal row) {
+    if(!row.isObject()||!row["id"].isString()||!row["name"].isString()||!row["explicit"].isBool())return std::nullopt;
+    AudioRenderChoice selected{wide(row.str("id")),wide(row.str("name")),row.boolean("explicit"),row.boolean("available",false)};
+    if(selected.explicitSelection!=!selected.id.empty())return std::nullopt;
+    return selected;
+}
+inline std::optional<AudioEndpointInventory> fetchAudioEndpoints() {
+    auto conn=tv::http::connectDirect(L"127.0.0.1",apiPort(),2000,2000,2000,4000);
+    if(!conn)return std::nullopt;
+    auto doc=request(conn,L"/api/studio/audio-endpoints");
+    if(!doc||!doc.root()["captureInputsReadOnly"].isBool()||!doc.root().boolean("captureInputsReadOnly"))return std::nullopt;
+    auto selected=parseAudioRenderChoice(doc.root()["selected"]);
+    if(!selected||!doc.root()["renderEndpoints"].isArray()||!doc.root()["captureEndpoints"].isArray())return std::nullopt;
+    AudioEndpointInventory result;result.selected=std::move(*selected);
+    auto parse=[&](tv::JsonVal rows,std::vector<AudioEndpoint>& out){
+        rows.forEachArray([&](tv::JsonVal row){
+            if(!row.isObject()||!row["id"].isString()||!row["name"].isString()||!row["isDefault"].isBool())return;
+            auto id=wide(row.str("id")),name=wide(row.str("name"));
+            if(!id.empty()&&!name.empty())out.push_back({std::move(id),std::move(name),row.boolean("isDefault")});
+        });
+    };
+    parse(doc.root()["renderEndpoints"],result.render);
+    parse(doc.root()["captureEndpoints"],result.capture);
+    return result;
+}
+inline std::optional<AudioRenderChoice> selectAudioRenderEndpoint(const std::wstring& id) {
+    auto conn=tv::http::connectDirect(L"127.0.0.1",apiPort(),2000,2000,5000,10000);
+    if(!conn)return std::nullopt;
+    auto body=tv::MutJsonDoc::object();
+    body.root().set("renderID",tv::i18n::toUtf8(id)).set("confirmDisconnect",true);
+    auto doc=request(conn,L"/api/studio/audio-endpoints",body.dump());
+    if(!doc)return std::nullopt;
+    auto selected=parseAudioRenderChoice(doc.root()["selected"]);
+    if(!selected||selected->id!=id)return std::nullopt;
+    return selected;
 }
 inline bool postSettings(const std::string &payload) {
     auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);

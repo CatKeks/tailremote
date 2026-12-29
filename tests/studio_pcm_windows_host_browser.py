@@ -181,6 +181,9 @@ def main():
                     except urllib.error.HTTPError as error: res=error
                     with res: return res.status,json.load(res)
                 status=get("/api/status")
+                initial_audio_endpoints=get("/api/studio/audio-endpoints")
+                assert initial_audio_endpoints["selected"]["id"]=="" and initial_audio_endpoints["captureInputsReadOnly"] is True
+                assert status["audioRenderSelection"]=={"id":"","name":"","explicit":False}
                 assert status.get("studioPCMAllowed") is False and "studioPCMVersion" not in status and "studioPCMLongVersion" not in status, "PCM must default off"
                 display_ids=[d["id"] for d in status.get("displays",[]) if isinstance(d.get("id"),str)]
                 assert display_ids, "Windows CI has no enumerated display; actual signaling test could not run"
@@ -395,6 +398,42 @@ def main():
                             headers={"X-TailRemote-Local":key,"Origin":url})
                         with urllib.request.urlopen(req,timeout=10) as res: assert res.status in (200,204)
                 print("Native malformed TRP3 frames/type/missing-profile route: exact reject with legacy Opus retained; no capture")
+                # Existing active viewer session must not be retired by an
+                # invalid or unconfirmed endpoint selection. The only remote
+                # diagnostics added are fixed booleans, not device IDs/names.
+                current_id=ev("window.__studioHostTest.offers.at(-1).sid")
+                current_diag=get("/api/sessions/"+current_id+"/stats")
+                assert isinstance(current_diag.get("audioEndpointUnavailable"),bool)
+                assert all(k not in current_diag for k in ("audioRenderSelection","renderEndpoints","captureEndpoints"))
+                rc,_=post("/api/studio/audio-endpoints",{"renderID":"__fixture_missing_render_endpoint__","confirmDisconnect":True})
+                assert rc==409
+                assert isinstance(get("/api/sessions/"+current_id+"/stats"),dict)
+                # A real active MMDevice may be absent on Windows Actions.
+                # If present, explicit source change must retire the old
+                # native session; no Win audio defaults or physical capture
+                # are modified by this test. Mock UIA tests select regardless.
+                endpoints=get("/api/studio/audio-endpoints")
+                if endpoints["renderEndpoints"]:
+                    chosen=endpoints["renderEndpoints"][0]["id"]
+                    rc,_=post("/api/studio/audio-endpoints",{"renderID":chosen,"confirmDisconnect":False})
+                    assert rc==409 and isinstance(get("/api/sessions/"+current_id+"/stats"),dict)
+                    starts=ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")
+                    rc,picked=post("/api/studio/audio-endpoints",{"renderID":chosen,"confirmDisconnect":True})
+                    assert rc==200 and picked["selected"]["id"]==chosen and picked["retiredSessions"]>=1
+                    rc,_=post("/api/sessions/"+current_id+"/studio",{"start":True})
+                    assert rc==404, "retired endpoint epoch accepted old capture start"
+                    try:
+                        get("/api/sessions/"+current_id+"/stats")
+                        raise AssertionError("old endpoint session survived")
+                    except urllib.error.HTTPError as error:
+                        assert error.code==404
+                    assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts
+                    rc,reset=post("/api/studio/audio-endpoints",{"renderID":"","confirmDisconnect":True})
+                    assert rc==200 and reset["selected"]["id"]==""
+                    print("Actual native endpoint selection revoked active viewer; old capture denied, default restored without Windows setting change")
+                else:
+                    print("No active Windows render endpoint on fixture; actual named source retirement remains physical testing (invalid selection kept live session)")
+
 
             except Exception:
                 # Deliberately omit keys, addresses, SDP and session identifiers.

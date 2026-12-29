@@ -222,3 +222,65 @@ See the [mixed benchmark evidence](https://github.com/CatKeks/tailremote/blob/st
 These are controlled synthetic comparisons, **not** tests on the user's actual
 WAN, Windows speaker, Intel Mac, or Cubase. This branch is an experimental
 development artifact only after all CI checks pass.
+
+
+## Owner-local Windows PC audio output chooser (development build)
+
+This cumulative experimental Windows x64 build retains verified optional
+TRP3 long-packet PCM and the original TRP2/standard Opus modes. It adds
+process-local WASAPI render endpoint selection. The **Windows default sound
+device is never changed**. No new audio driver, microphone capture, ASIO
+driver, VST3 or system settings access is introduced.
+
+### What the owner can select
+
+In the Windows TailRemote native host panel, click **PC audio: System default**.
+The menu lists active Windows render endpoints by their friendly names and
+marks the current Windows console default. Choose a specific output to capture
+that device's shared-mode mix rather than whichever render device is default.
+The **System default** choice preserves the pre-existing default-following Opus
+behavior. Selection is held until the host exits; it is not a persisted OS
+setting. Device IDs stay in the authenticated local owner API; remote status
+only reports the generic output-unavailable boolean, not names or IDs.
+
+Both ordinary Opus and optional PCM use the **same render selection snapshot**
+for a session, so fallback cannot silently switch to another endpoint.
+Changing to a new source requires explicit confirmation, retires old viewers
+and revokes their capture/mic sessions. Reconnect in the browser and press
+Start PCM again if needed. If an explicitly selected endpoint is unplugged,
+disabled or no longer matches the selected identity, the app does not open a
+different output or input; the owner can restore System default or reselect.
+Any in-flight stale session is denied after the selection epoch changes.
+
+The menu's **Windows inputs (listed only)** section shows the active input
+endpoint inventory, not selectable audio sources. It never opens a microphone
+or sends Windows input audio. Existing optional reverse microphone injection
+continues using its separately gated virtual render route; selecting that same
+render output cannot enable reverse mic/feedback. This is not a local input
+capture implementation.
+
+### Safe physical check (after CI verification)
+
+Keep the known working portable host and RustDesk backup; stop the old
+TailRemote host via its tray before opening a **separate extracted portable**
+copy. Do not remove any drivers or accept upstream auto-update. On the host
+choose the named output your DAW actually uses; this may disconnect the
+current TailRemote viewer (RustDesk and Windows default are not changed).
+Reconnect on Intel Mac Chrome, start ordinary Sound/Opus first, and check
+known local program audio. For PCM, still enable local **Allow Studio PCM
+audio** and explicitly select/start PCM (for example 44.1 kHz/16-bit long
+packets with Robust buffer). Sound OFF must mute both lanes. Compare an
+explicit render endpoint to System default if useful; do not activate any
+input source. The chosen output is restored to System default on host restart.
+
+For Cubase, FlexASIO in **WASAPI Shared** mode is one optional way to route a
+DAW into the chosen shared Windows output. It is not required for normal system
+sound. A hardware/proprietary ASIO exclusive path that bypasses the WASAPI
+shared mixer may not appear in loopback. Selecting a render endpoint is not
+direct ASIO channel capture. Windows may mix or resample in shared mode, and
+the browser's actual DAC/resampling is also separate from the exact PCM wire;
+no claim of end-to-end bit-perfect DAW monitoring. No change to Windows sample
+rate, default device, driver or DAW settings is required by this host update.
+If no active endpoint or its name is unavailable, choose an existing active
+render output or use previous portable build/Opus. Actual hardware/Cubase
+verification remains separate from fixture tests.

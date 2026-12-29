@@ -48,3 +48,16 @@ bounded; no network retransmission for old PCM. Receiver duration is scaled
 to frame count, and severe sustained actual missing playout returns to Opus.
 Only Windows capture offers v3; this does not add native Mac/Windows viewer,
 new ASIO driver or reverse macOS capture. See [test procedure](STUDIO-TESTING.md#optional-long-packet-pcm-development-build-not-a-release).
+
+
+### Local owner render selection
+
+The native host now offers a local-only **PC audio** chooser, with an explicit
+active eRender ID/name or unchanged OS default. Both standard Opus and PCM
+capture the same selected render snapshot when a viewer session starts; a
+changed selection retires old sessions and cannot authorize stale capture.
+Named endpoint removal/failure never selects another endpoint silently.
+Read-only eCapture enumeration does not activate or transmit local inputs.
+The optional reverse virtual mic render route remains separate and cannot
+target the selected program-render destination. No Windows default or device
+settings are changed; selection is process-local and resets on restart.

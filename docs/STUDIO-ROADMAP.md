@@ -87,3 +87,19 @@ rendered-loss fallback, no driver/mic changes. The independent enlarged-flight
 experiment is deliberately not promoted. Continue physical WAN verification,
 capacity-aware prioritization and independent native-client transport research
 before promoting any default. See [testing](STUDIO-TESTING.md#optional-long-packet-pcm-development-build-not-a-release).
+
+
+### Local Windows audio endpoint selection (separate milestone)
+
+With the previous long-packet PCM experiment kept intact, expose process-local
+owner-only render-loopback selection for Opus and PCM. Device inventory uses
+active WASAPI render names/stable local IDs and marks the Windows console
+default. Local native PC audio button, explicit disconnect confirmation,
+stale-session epoch revocation and no substitution for an unavailable named
+endpoint. Capture/input endpoints are **read-only inventory**, not capture
+sources; reverse mic remains separately gated and cannot inject into selected
+program output. No OS default/device/driver mutation, no new VST3, no direct
+ASIO support. FlexASIO WASAPI Shared is optional DAW routing into that mixer,
+and shared capture is not necessarily bit-perfect. Actual input-source
+authorization, ASIO-specific integration and separate native viewer transport
+are later steps. See [test procedure](STUDIO-TESTING.md#owner-local-windows-pc-audio-output-chooser-development-build).

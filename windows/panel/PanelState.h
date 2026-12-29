@@ -59,7 +59,7 @@ inline std::wstring peerFeedbackKey(const Peer &p) {
     return !p.dns.empty() ? p.dns : tv::i18n::toWide(p.id);
 }
 extern int scrollY;
-extern bool busy, settingsBusy, serviceBusy, studioBusy;
+extern bool busy, settingsBusy, serviceBusy, studioBusy, audioBusy;
 extern int width, height;
 extern std::optional<QrCode> qr;
 
@@ -122,6 +122,7 @@ void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);
 void beginDiscovery(bool background = false);
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete = true);
+void showAudioEndpointMenu(const panel::AudioEndpointInventory& inventory);
 bool openUrl(const std::wstring &url, bool appMode = false);
 
 // PanelDraw.cpp
