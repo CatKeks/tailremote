@@ -130,6 +130,7 @@ pub struct DemoReport{
  pub prepared:Prepared,pub host:HostReport,pub receiver:receiver::RxStats,pub adapter_receiver:receiver::AdapterRxStats,pub dispatch:adapter::DispatchStats,
  pub viewer_pcm_sha256:String,pub exact_digest_match:bool,pub stale_epoch_rejected:bool,pub closed_handle_rejected:bool,
  pub quality:LiveStatus,pub status_history:Vec<[u32;3]>,pub child_exit_success:bool,
+ pub media_eos_at_us:u64,pub late_collection_done_at_us:u64,
 }
 impl HostReport{
  fn wire(&self,digest:&[u8])->Vec<u8>{let mut b=Vec::from(b"END1".as_slice());b.extend_from_slice(digest);
@@ -260,7 +261,11 @@ async fn viewer_status(mut cr:quinn::RecvStream,h:adapter::Handle)->Result<HostR
   let mut tag=[0;4];cr.read_exact(&mut tag).await?;
   match &tag{
    b"STS1"=>{let mut b=[0;12];cr.read_exact(&mut b).await?;let n:[u32;3]=std::array::from_fn(|i|u32::from_le_bytes(b[i*4..i*4+4].try_into().unwrap()));
-    if h.push_status(StatusMeta::new(h.meta(),n[0],n[1],n[2]))!=PushResult::Accepted{bail!("unauthorized status")}}
+    let m=StatusMeta::new(h.meta(),n[0],n[1],n[2]);
+    // Late reliable statuses may finish during network telemetry collection
+    // after media EOS. Validate against owner policy even then, but no more
+    // callbacks may run after the dispatcher has joined.
+    if !m.valid(h.meta())||!matches!(h.push_status(m),PushResult::Accepted|PushResult::Closed){bail!("unauthorized status")}}
    b"END1"=>{let mut b=[0;144];cr.read_exact(&mut b).await?;return HostReport::parse(&b)}
    _=>bail!("unknown host reliable status")
   }
@@ -345,10 +350,17 @@ async fn viewer_session(mat:auth::Material,addr:std::net::SocketAddr,pid:u32,pol
  let recv=tokio::spawn(receiver::receive(client.clone(),rx.clone(),origin,origin+Duration::from_secs(u64::from(s.seconds))+Duration::from_millis(350)));
  let play=tokio::spawn(receiver::play(rx.clone(),s,origin));let status=tokio::spawn(viewer_status(cr,h.clone()));
  let (done_tx,done_rx)=oneshot::channel();let fb=tokio::spawn(viewer_feedback(cs,rx.clone(),client.clone(),shared.clone(),keys,done_rx));
- play.await??;recv.await?;let host=timeout(Duration::from_secs(3),status).await???;
- let (stats,adapter_rx)={let mut r=rx.lock().unwrap();(r.finish([NONE;2])?,r.adapter_stats().ok_or_else(||anyhow!("network adapter stats"))?)};
+ play.await??;
+ // End the renderer media stream at its last scheduled deadline, NOT the
+ // later datagram observation/control deadline. Otherwise a drained audio
+ // ring reports artificial steady-state underruns while waiting for stats.
+ rx.lock().unwrap().finish_playout()?;
  let _=dispatcher.stop(0);
+ let media_eos_at_us=origin.elapsed().as_micros() as u64;
  let closed=h.push_audio(AudioMeta::new(meta,0,0,PCM_FRAMES as u32,0,Quality::Direct),vec![0;PCM_FRAMES*4])==PushResult::Closed;
+ recv.await?;let host=timeout(Duration::from_secs(3),status).await???;
+ let (stats,adapter_rx)={let mut r=rx.lock().unwrap();(r.finish([NONE;2])?,r.adapter_stats().ok_or_else(||anyhow!("network adapter stats"))?)};
+ let late_collection_done_at_us=origin.elapsed().as_micros() as u64;
  let _=done_tx.send(());timeout(Duration::from_secs(3),fb).await???;
  let digest=shared.digest.lock().unwrap().clone().ok_or_else(||anyhow!("callback digest missing"))?;
  let dispatch=h.stats();let mut quality=shared.status.lock().unwrap().clone();quality.completed=true;let history=shared.history.lock().unwrap().clone();
@@ -357,7 +369,7 @@ async fn viewer_session(mat:auth::Material,addr:std::net::SocketAddr,pid:u32,pol
  let exact_digest_match=digest==host.pcm_sha256;
  if !policy.impair&&(!exact_digest_match||quality.quality_blocks[0]!=u64::from(s.count(Kind::Pcm))){bail!("clean localhost PCM digest mismatch: qualities={:?}, received={:?}, late={}, direct={}, dispatch accepted={}, expected={}, video={}, host digest={}, viewer digest={}",quality.quality_blocks,stats.exact_received,stats.late_pcm,stats.direct_blocks,dispatch.accepted_audio,s.count(Kind::Pcm),dispatch.accepted_video,host.pcm_sha256,digest)}
  if policy.impair&&(host.fixture_pcm_suppressed==0||host.fixture_shadow_suppressed==0||quality.quality_blocks[2]==0||quality.quality_blocks[3]+quality.quality_blocks[4]+quality.quality_blocks[5]==0){bail!("impairment did not exercise actual repair/concealment")}
- Ok(DemoReport{prepared,host,receiver:stats,adapter_receiver:adapter_rx,dispatch,viewer_pcm_sha256:digest,exact_digest_match,stale_epoch_rejected:stale,closed_handle_rejected:closed,quality,status_history:history,child_exit_success:false})
+ Ok(DemoReport{prepared,host,receiver:stats,adapter_receiver:adapter_rx,dispatch,viewer_pcm_sha256:digest,exact_digest_match,stale_epoch_rejected:stale,closed_handle_rejected:closed,quality,status_history:history,child_exit_success:false,media_eos_at_us,late_collection_done_at_us})
 }
 #[cfg(test)]mod tests{
  use super::*;

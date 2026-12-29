@@ -90,7 +90,7 @@ impl StatusMeta{
  pub fn new(s:SessionMeta,actual_mode:u32,reason:u32,pcm_level:u32)->Self{
   Self{struct_size:size_of::<Self>() as u32,requested_room_mode:s.requested_room_mode,actual_mode,reason,pcm_level,reserved:0,generation:s.generation,epoch:s.epoch}
  }
- fn valid(&self,s:SessionMeta)->bool{
+ pub(crate) fn valid(&self,s:SessionMeta)->bool{
   self.struct_size==size_of::<Self>() as u32&&self.requested_room_mode==s.requested_room_mode&&self.reserved==0&&
   match self.actual_mode{
    ACTUAL_PCM=>self.pcm_level==4&&[REASON_POLICY,REASON_RECOVERED].contains(&self.reason),

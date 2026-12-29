@@ -41,3 +41,32 @@ Actual independent-process regression passed with Rust 1.101.0, pinned lock grap
 Hybrid 44.1k16: 2205 blocks / 264,600 source-frame positions represented; 1345 direct + 749 decoded Opus + 22 PLC + 2 fade + 87 explicitly muted blocks. 165 intentionally suppressed PCM, 30 suppressed Opus source blocks/packets, zero Quinn lost packets, zero callback/sequence errors or drops. 180/180 actual H264 decoded, 458 fragments (max3/AU), feedback120 and one explicitly requested IDR. Host PCM hash differs from received as expected; never call repaired Opus bitperfect. Reliable status trace PCM(policy) → Opus(congestion) → Probe25 → Probe50 → Probe75 → Probe100 → PCM(recovered). Previous epoch rejected, closed push rejected, host child exited normally. Actual playout p95 151.876ms (not monitor or DAC latency). Independent receiver does not have source oracle, so per-sample source comparison/SNR counters are not applicable; hash proves clean exactness. Win32 shell Rust type-check passed on Linux, which does not prove Windows execution.
 
 Earlier local runs exposed app sender queue evictions (even when QUIC lost-packet count was zero) and callback starvation when decoding inside dispatcher, fixed by the separate decoder worker and the explicitly bounded deadline configuration above. These observations distinguish sender scheduling from network loss; they do not justify larger WAN buffers.
+
+## First remote CI: actual Win32 viewer — baseline before EOS fix
+
+Verified source [d3c5cc3e17794678ae9adf4386c357f8c8249ccf](https://github.com/CatKeks/tailremote/commit/d3c5cc3e17794678ae9adf4386c357f8c8249ccf), [CI 52614039220](https://github.com/CatKeks/tailremote/actions/runs/52614039220). Linux 19+12 unit tests + independent-process actual H264/PCM test + previous adapter smoke all passed; [report](https://github.com/CatKeks/tailremote/actions/runs/52614039220/artifacts/18182139538). Windows C++/C11 baseline regression, independent process decoder test, UI core 10 tests, Rust bridge, actual real MF software decoding + WARP and paced null backend, and strict screenshot gates all passed.
+
+| Windows baseline | PCM48/16, clean 3s | Hybrid44.1/16, omitted source 6s |
+|---|---:|---:|
+| Independent host/viewer PID | 744 / 5192 | 1912 / 5192 |
+| Exact PCM blocks | 1200/1200 | 1344/2205 |
+| Actual decoded Opus / PLC / fade / mute | 0/0/0/0 | 750/22/2/87 |
+| Source vs receiver PCM SHA256 | exact match | different, as expected |
+| Native MF frames decoded / rendered | 90 / 90 | 180 / 180 |
+| Source video fragments (max per AU) | 227 (3) | 458 (3) |
+| Null PCM frames written / rendered | 144,000 / 144,000 | 264,600 / 264,600 |
+| Renderer audio queue/ring drops; decoder errors | 0 / 0 / 0 | 0 / 0 / 0 |
+| Callback queue, sequence, stale acceptance, decoder errors | 0 | 0 |
+| Transport audio playout p95 | 152.444ms | 152.425ms |
+| Renderer A/V presentation timestamp avg delta | 28.864ms | 28.990ms |
+| Null backend total / steady underrun events | **48 / 16** | **48 / 16** |
+
+Microsoft H264 Video Decoder MFT actually produced the pictures, Microsoft Basic Render Driver WARP software GPU actually rendered them. Both synthetic stage PNGs passed independent chromatic pixel gate (~99.77% / 99.71% of tested stage pixels, 2389 / 2351 distinct pixel values), not fake screenshots. UI HUD accurately showed Hybrid, PCM probe25%, exact current quality, 111 concealed blocks, direct localhost RTT around 1ms, Null CI. Remote CI hybrid had same PCM→Opus→25/50/75/100% probe→PCM recovered status history as Linux. Explicit reliable IDR request confirmed host count1 per pass; no actual DLL keyframe trigger fired (0), so don't claim decoder error recovery tested. Prior epoch and closed submissions rejected, no physical hardware or audio device verification.
+
+[Original reports and screenshots](https://github.com/CatKeks/tailremote/actions/runs/52614039220/artifacts/18184481085), [original test ZIP](https://github.com/CatKeks/tailremote/actions/runs/52614039220/artifacts/18182379558), ZIP 3,673,298 bytes, SHA256 `cbc73f785062cbd14c4e59e9f1372381732adf59eaac43cb084d68fde7e362c8` independently verified after download. A visual inspection of Hybrid PNG confirmed the actual decoded color bars and localhost HUD.
+
+### EOS refinement hypothesis and new gate
+
+All received frames were written and rendered; no transport/network/receiver/callback packet loss in clean baseline. The identical 16 *steady* underrun events in 3s and 6s runs suggest a lifecycle artifact. Inspection confirmed the prior viewer awaited late-packet observation through source end+350ms even though final media deadline was source end+150ms; then it stopped the media dispatcher, whose end callback notified the viewer EOS. The baseline C++ null audio ring classifies periods with insufficient frames **before** its EOS flag as steady underruns, even when media is already finished. Candidate refinement closes the media dispatcher/EOS immediately after final nominal media deadline, while separately observing late datagrams / host report / reliable ACK. It reports end-of-media and end-of-network-collection source-relative times, and startup/steady/drain underrun events **and frames**; existing strict real render/hash/independent-process/PNG gates retained, with an additional zero steady underrun gate. Don't infer hardware or WAN glitch-free audio from an EOS classification improvement.
+
+Local unchanged strict re-test after EOS refinement: clean 48k16 EOS at 3.151354s, late stats done at 3.350451s (**199.097ms separate**); 44.1k Hybrid EOS at 6.151120s, late stats done at 6.350511s (**199.391ms separate**), clean SHA match and all 1200/2205 callback blocks delivered, no callback drops. The first local attempt under cloud scheduler contention received all 1200 direct PCM blocks but dropped 15 at the explicit 40ms callback-age gate, so failed the clean hash, as intended. No gate/age/buffer relaxation was applied for the successful re-test. This is observable CPU scheduling pressure, not packet loss or an EOS explanation. Win32 type-check after refinement passed; remote Windows result below when available.

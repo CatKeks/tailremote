@@ -1333,7 +1333,8 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
         let renderer_ok=m.active_decode_path==crate::viewer_ffi::TRV_DECODE_PATH_SOFTWARE_CPU_FALLBACK
           &&m.is_warp_adapter!=0&&m.active_audio_backend==crate::viewer_ffi::TRV_AUDIO_BACKEND_NULL_PACED_CI_ONLY
           &&m.physical_hw_verified==0&&m.video_frames_decoded>=8&&m.video_frames_rendered>=5
-          &&m.video_decode_errors==0&&m.audio_frames_written>=expected*8/10&&m.audio_frames_rendered>=expected*8/10;
+          &&m.video_decode_errors==0&&m.audio_frames_written>=expected*8/10&&m.audio_frames_rendered>=expected*8/10
+          &&m.audio_underrun_steady_state_events==0;
         let transport_ok=report.prepared.host_pid!=report.prepared.viewer_pid&&report.child_exit_success&&report.host.max_fragments>=2
           &&report.host.video_fragments>report.host.video_aus&&report.dispatch.accepted_video>=8&&report.host.feedback_messages>0
           &&report.host.keyframe_requests>0&&report.closed_handle_rejected&&(i==0||report.stale_epoch_rejected)
@@ -1350,6 +1351,9 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
            "audio_packets_submitted":m.audio_packets_submitted,"audio_frames_written":m.audio_frames_written,"audio_frames_rendered":m.audio_frames_rendered,
            "audio_queue_drop":m.audio_packets_dropped_queue,"audio_ring_dropped":m.audio_frames_dropped_ring_overflow,
            "audio_underruns_steady":m.audio_underrun_steady_state_events,"audio_underruns_total":m.audio_underrun_events,
+           "audio_underruns_startup":m.audio_underrun_startup_events,"audio_underruns_drain":m.audio_underrun_drain_events,
+           "audio_underrun_frames_startup":m.audio_underrun_startup_frames,"audio_underrun_frames_steady":m.audio_underrun_steady_state_frames,
+           "audio_underrun_frames_drain":m.audio_underrun_drain_frames,"audio_ring_peak_frames":m.audio_ring_peak_frames,
            "av_clock_delta_avg_us":m.av_clock_delta_us.avg_us,
            "av_clock_delta_min_us":m.av_clock_delta_us.min_us,"av_clock_delta_max_us":m.av_clock_delta_us.max_us,
            "decode_p50_us":m.decode_time_us.p50_us,"render_p50_us":m.render_time_us.p50_us,

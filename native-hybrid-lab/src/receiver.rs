@@ -290,9 +290,15 @@ impl Receiver{
  pub fn feedback(&self)->Feedback{Feedback{late_pcm:self.stats.late_pcm,
   concealed:self.stats.opus_plc_blocks+self.stats.fade_blocks+self.stats.muted_blocks,
   playable:self.stats.direct_blocks+self.stats.fec_exact_blocks+self.stats.opus_repair_blocks,exact_pcm:self.stats.direct_blocks+self.stats.fec_exact_blocks,video_bytes:self.stats.video_ontime_bytes}}
- pub fn finish(&mut self,blackouts:[Blackout;2])->Result<RxStats>{
+ /// All nominal media deadlines have passed. Signal EOS to the callback
+ /// worker now; the network may continue collecting late arrivals/stats.
+ pub fn finish_playout(&mut self)->Result<()>{
   if self.next_pcm!=self.s.count(Kind::Pcm){bail!("playout count mismatch")}
   if let Some(a)=self.adapter.as_mut(){a.emit_due(u64::from(self.s.seconds)*1_000_000+PLAYOUT_US);}
+  Ok(())
+ }
+ pub fn finish(&mut self,blackouts:[Blackout;2])->Result<RxStats>{
+  self.finish_playout()?;
   let mut r=self.stats.clone();
   for (i,f) in self.frames.iter().enumerate(){if f.frags>0{
    let target=(1u16<<f.frags)-1;
