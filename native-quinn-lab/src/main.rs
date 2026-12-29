@@ -94,6 +94,7 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
    let Some(p)=q.poll(now,server.datagram_send_buffer_space())else{break};
    // Never send_datagram_wait. Only the single scheduler task submits
    // DATAGRAMs, so video won't accidentally evict admitted audio.
+   debug_assert!(!p.replace_older||p.packet.kind==Kind::Audio);
    let ok=server.send_datagram(p.packet.bytes.clone()).is_ok();q.account(&p,now,ok);
   }
   if now>=send_end_us+100_000 && q.empty(){break}
