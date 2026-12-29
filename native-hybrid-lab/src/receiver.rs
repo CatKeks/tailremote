@@ -7,6 +7,43 @@ use std::{collections::{BTreeMap,VecDeque},sync::{Arc,Mutex},time::Duration};
 use tokio::time::{Instant,timeout_at,sleep_until};use quinn::Connection;
 use crate::{signal::{self,Signal,PCM_FRAMES,PCM_BYTES,OPUS_FRAMES,OPUS_RATE,FEC_GROUP,lerp,decode_pcm},
  scheduler::Feedback,wire::{self,Packet,Kind,Session,PLAYOUT_US,VIDEO_RX_US},proxy::Blackout};
+use tailremote_hybrid_pcm_lab::adapter::{self,Handle,AudioMeta,VideoMeta,Quality};
+struct AdapterRx{
+ handle:Handle,oracle:Arc<Vec<Bytes>>,video:BTreeMap<u32,Vec<Option<Arrival>>>,
+ next_video:u32,gap:bool,missing:u64,assembled:u64,peak:usize,
+}
+#[derive(Clone,Debug,Default,Serialize)]
+pub struct AdapterRxStats{pub missing_video:u64,pub assembled_video:u64,pub peak_frames:usize}
+impl AdapterRx{
+ fn exact_fragment(&self,p:&Packet)->bool{
+  let Some(au)=self.oracle.get(p.frame as usize)else{return false};
+  let offset=p.frag as usize*wire::MAX_BODY;let end=(offset+wire::MAX_BODY).min(au.len());
+  p.frags as usize==au.len().div_ceil(wire::MAX_BODY)&&offset<end&&&au[offset..end]==p.body()
+ }
+ fn record(&mut self,p:&Packet,a:Arrival){
+  if p.frame<self.next_video||p.frame>=self.next_video+16{return}
+  let frags=self.video.entry(p.frame).or_insert_with(||vec![None;p.frags as usize]);
+  if let Some(slot)=frags.get_mut(p.frag as usize){*slot=Some(a);}
+  self.peak=self.peak.max(self.video.len());
+ }
+ fn emit_due(&mut self,nominal_us:u64){
+  let s=self.handle.meta();
+  while u64::from(self.next_video)<s.total_video_frames{
+   let capture=u64::from(self.next_video)*1_000_000/30;
+   let deadline=capture+PLAYOUT_US;if deadline>nominal_us{break}
+   let mut bytes=Vec::new();
+   let complete=self.video.remove(&self.next_video).is_some_and(|frags|{
+    for x in frags{let Some(a)=x.filter(|a|a.at<=deadline)else{return false};bytes.extend_from_slice(&a.body);}
+    true
+   });
+   if complete{
+    let m=VideoMeta::new(s,u64::from(self.next_video),capture,true,self.gap);
+    self.assembled+=1;self.gap=self.handle.push_video(m,bytes)!=adapter::PushResult::Accepted;
+   }else{self.missing+=1;self.gap=true;}
+   self.next_video+=1;
+  }
+ }
+}
 const PCM_AHEAD:u32=160;const OPUS_AHEAD:u32=64;const DECODED_CAP:usize=8;
 const PLC_MAX_FRAMES:u32=6; // at most 60ms decoder PLC, then bounded fade/mute
 pub type Ledger=Arc<Mutex<Vec<Option<Bytes>>>>;
@@ -47,7 +84,7 @@ pub struct Receiver{
  frames:Vec<Frame>,next_pcm:u32,next_opus:u32,decoder:Option<opus::Decoder>,decoded:VecDeque<Decoded>,plc_run:u32,
  last_output:[i16;2],last_cat:Cat,fade_left:usize,fade_anchor:[i16;2],conceal_run:u64,
  stats:RxStats,categories:Vec<Cat>,play_ages:Vec<u64>,arrive_ages:Vec<u64>,last_primary:Option<u64>,
- opus_energy:f64,opus_error:f64,
+ opus_energy:f64,opus_error:f64,adapter:Option<AdapterRx>,
 }
 impl Receiver{
  pub fn new(s:Session,signal:Arc<Signal>,ledger:Ledger,lookahead:u32)->Result<Self>{
@@ -56,8 +93,12 @@ impl Receiver{
    decoder:if s.mode.bitrate()>0{Some(signal::decoder()?)}else{None},decoded:VecDeque::new(),plc_run:0,
    last_output:[0;2],last_cat:Cat::Muted,fade_left:0,fade_anchor:[0;2],conceal_run:0,
    stats:RxStats{video_complete_per_sec:vec![0;s.seconds as usize],playable_per_sec:vec![0;s.seconds as usize],exact_per_sec:vec![0;s.seconds as usize],opus_per_sec:vec![0;s.seconds as usize],concealed_per_sec:vec![0;s.seconds as usize],..Default::default()},
-   categories:Vec::new(),play_ages:Vec::new(),arrive_ages:Vec::new(),last_primary:None,opus_energy:0.0,opus_error:0.0})
+   categories:Vec::new(),play_ages:Vec::new(),arrive_ages:Vec::new(),last_primary:None,opus_energy:0.0,opus_error:0.0,adapter:None})
  }
+ pub fn attach_adapter(&mut self,handle:Handle,video:Arc<Vec<Bytes>>){
+  self.adapter=Some(AdapterRx{handle,oracle:video,video:BTreeMap::new(),next_video:0,gap:true,missing:0,assembled:0,peak:0});
+ }
+ pub fn adapter_stats(&self)->Option<AdapterRxStats>{self.adapter.as_ref().map(|a|AdapterRxStats{missing_video:a.missing,assembled_video:a.assembled,peak_frames:a.peak})}
  fn deadline(&self,seq:u32)->u64{self.s.rate.pcm_end_us(seq)+PLAYOUT_US}
  pub fn record(&mut self,bytes:Bytes,now:u64){
   let p=match wire::parse(self.s,bytes){Ok(x)=>x,Err(_)=>{self.stats.invalid+=1;return}};
@@ -67,7 +108,7 @@ impl Receiver{
    Kind::Pcm=>p.body()==self.signal.pcm(p.seq).as_slice(),
    Kind::Parity=>p.body()==self.signal.parity(p.seq).as_slice(),
    Kind::Opus=>self.ledger.lock().unwrap().get(p.seq as usize).and_then(|b|b.as_ref()).is_some_and(|b|b.as_ref()==p.body()),
-   Kind::Video=>p.body()==wire::video_bytes(p.seq,p.body().len()).as_slice(),
+   Kind::Video=>self.adapter.as_ref().map_or_else(||p.body()==wire::video_bytes(p.seq,p.body().len()).as_slice(),|a|a.exact_fragment(&p)),
   };
   if !exact{self.stats.invalid+=1;return}
   if p.kind==Kind::Video{
@@ -105,6 +146,7 @@ impl Receiver{
    Kind::Video=>{
     let f=&mut self.frames[p.frame as usize];let bit=1u16<<p.frag;
     f.frags=p.frags;f.exact_mask|=bit;if age<=VIDEO_RX_US{f.ontime_mask|=bit;self.stats.video_ontime_bytes+=a.body.len() as u64;}
+    if let Some(x)=self.adapter.as_mut(){x.record(&p,a);}
    }
   }
  }
@@ -223,6 +265,12 @@ impl Receiver{
    if !cat.exact()||!self.last_cat.exact(){self.stats.repair_boundary_max_step=self.stats.repair_boundary_max_step.max(step);}
    self.last_output[ch]=output[(PCM_FRAMES-1)*2+ch];
   }
+  if let Some(a)=self.adapter.as_mut(){
+   let quality=match cat{Cat::Direct=>Quality::Direct,Cat::Fec=>Quality::FecExact,Cat::Opus=>Quality::DecodedOpus,Cat::Plc=>Quality::OpusPlc,Cat::Fade=>Quality::Fade,Cat::Muted=>Quality::Muted};
+   let meta=AudioMeta::new(a.handle.meta(),u64::from(seq),u64::from(seq)*PCM_FRAMES as u64,PCM_FRAMES as u32,self.s.stamp(Kind::Pcm,seq,seq),quality);
+   let data=output.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+   let _=a.handle.push_audio(meta,data);a.emit_due(deadline);
+  }
   self.categories.push(cat);self.last_cat=cat;
   self.play_ages.push(now.saturating_sub(self.s.stamp(Kind::Pcm,seq,seq)));
   self.stats.max_playout_schedule_late_ms=self.stats.max_playout_schedule_late_ms.max(now.saturating_sub(deadline) as f64/1000.0);
@@ -236,6 +284,7 @@ impl Receiver{
   playable:self.stats.direct_blocks+self.stats.fec_exact_blocks+self.stats.opus_repair_blocks,exact_pcm:self.stats.direct_blocks+self.stats.fec_exact_blocks,video_bytes:self.stats.video_ontime_bytes}}
  pub fn finish(&mut self,blackouts:[Blackout;2])->Result<RxStats>{
   if self.next_pcm!=self.s.count(Kind::Pcm){bail!("playout count mismatch")}
+  if let Some(a)=self.adapter.as_mut(){a.emit_due(u64::from(self.s.seconds)*1_000_000+PLAYOUT_US);}
   let mut r=self.stats.clone();
   for (i,f) in self.frames.iter().enumerate(){if f.frags>0{
    let target=(1u16<<f.frags)-1;
