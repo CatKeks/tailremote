@@ -5,7 +5,7 @@ import { canSwapCtrlCmd } from './input.js';
 import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig, parseAudioProfile, audioProfileLabel, studioActualAudio, studioReasonText } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
-  if (!path) return '';
+  if (typeof path !== 'string'||!path) return '';
   if (path === 'direct') return 'Direct';
   if (path === 'peer-relay') return 'Peer relay';
   if (path.startsWith('relay:')) {
@@ -307,7 +307,9 @@ export function renderStreamPanel({
   }
 
   relayFixBtn.onclick = async () => {
-    const path = formatNetworkPath(lastNetworkPath) || 'DERP';
+    if (!lastNetworkPath.startsWith('relay:')) return;
+    const path = formatNetworkPath(lastNetworkPath);
+    if (!path) return;
     const detail = lastRttText ? ' (' + lastRttText + ')' : '';
     const host = getHost().name || 'this host';
     const prompt = t('panel.relayFixPrompt', { path, detail, host });
@@ -326,7 +328,7 @@ export function renderStreamPanel({
 
   const join = (...values) => values.filter(Boolean).join(' · ');
   const renderNetwork = () => {
-    network.textContent = join(formatNetworkPath(lastNetworkPath), lastRttText, lastMbpsText) || 'Waiting for network…';
+    network.textContent = join(formatNetworkPath(lastNetworkPath)||'Path unknown', lastRttText, lastMbpsText);
     relayFixRow.hidden = !lastNetworkPath.startsWith('relay:');
   };
   const isVisible = (session) =>
@@ -362,13 +364,16 @@ export function renderStreamPanel({
           'framesEncoded',
           previousSender,
         ) || 'Waiting for encoder…';
-      lastNetworkPath = record.networkPath || '';
+      lastNetworkPath = typeof record.networkPath === 'string'?record.networkPath:'';
       renderNetwork();
       previousSender = record;
       renderStudioHost(record);
       renderStudioViewer(session);
     } catch (error) {
-      if (isVisible(session)) {sender.textContent = error?.message || String(error); studioHost.textContent='Host diagnostics unavailable';}
+      if (isVisible(session)) {
+        sender.textContent = error?.message || String(error); studioHost.textContent='Host diagnostics unavailable';
+        lastNetworkPath=''; renderNetwork();
+      }
     } finally {
       samplingSender = false;
     }
@@ -408,6 +413,7 @@ export function renderStreamPanel({
     previousSession = session;
     previousReceiver = previousSender = null;
     lastNetworkPath = lastRttText = lastMbpsText = '';
+    renderNetwork();
     studioHost.textContent='Waiting for host…';
     renderStudioViewer(session);
   };
@@ -423,6 +429,7 @@ export function renderStreamPanel({
     stopStats?.();
     stopStats = null;
     if (!details.open) return;
+    lastNetworkPath=''; renderNetwork(); // a reopened panel needs a fresh path sample
     const session = getCurrent();
     if (session?.id && isVisible(session)) {
       resetSessionStats(session);

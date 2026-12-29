@@ -88,6 +88,73 @@ JS=r"""
 })()
 """
 
+
+ADVANCED_JS=r"""
+(async()=>{
+  const {renderStreamPanel}=await import('/panel-stream.js');
+  const realFetch=window.fetch.bind(window);
+  let current={id:'adv-one',pc:{connectionState:'connected',getStats:async()=>new Map()}},
+      path='relay:hel',tick,delay=null;
+  const panel=document.createElement('dialog'),content=document.createElement('div');
+  panel.append(content);document.body.append(panel);panel.show();
+  const wait=async(pred,name)=>{
+    const end=performance.now()+4000;
+    while(!pred()&&performance.now()<end)await new Promise(r=>setTimeout(r,20));
+    if(!pred())throw Error('Advanced fixture '+name);
+  };
+  window.fetch=async(input,init)=>{
+    const url=new URL(typeof input==='string'?input:input.url,location.href);
+    if(url.pathname.startsWith('/api/sessions/')&&url.pathname.endsWith('/stats')){
+      const sampled=path,hold=delay;
+      if(hold)await hold;
+      return new Response(JSON.stringify(sampled===null?{error:'fixture unavailable'}:
+        {networkPath:sampled,framesEncoded:1,totalEncodeTime:0.01}),{status:sampled===null?500:200,
+        headers:{'Content-Type':'application/json'}});
+    }
+    return realFetch(input,init);
+  };
+  const prefs={audio:true,audioProfile:'opus',hud:false};
+  const stream=renderStreamPanel({panel,content,touchViewer:false,input:{},
+    getHost:()=>({platform:'windows'}),getPrefs:()=>prefs,getCurrent:()=>current,
+    getSwapCtrlCmd:()=>false,setSwapCtrlCmd:()=>{},save:()=>{},setDataSaver:()=>{},
+    selectAudioProfile:async()=>true,selectStudioBuffer:async()=>true,startStudioPCM:async()=>true,
+    refreshHud:()=>{},closePanel:()=>{},subscribeRtcStats:cb=>{tick=cb;return()=>{tick=null;}},getLatestRtcStats:()=>null});
+  const details=content.querySelector('details');
+  const connection=[...content.querySelectorAll('dt')].find(x=>x.textContent==='Connection').nextElementSibling;
+  const fix=content.querySelector('.relay-fix-row');
+  const report=()=>tick?.(current,new Map());
+  const out=[];
+  const snap=name=>out.push({name,path:connection.textContent,fixHidden:fix.hidden});
+  try {
+    details.open=true;
+    await wait(()=>connection.textContent.includes('DERP (hel)')&&!fix.hidden,'confirmed relay');
+    snap('relay');
+    path='direct';report();
+    await wait(()=>connection.textContent.includes('Direct')&&fix.hidden,'direct');
+    snap('direct');
+    path='relay:hel';report();
+    await wait(()=>connection.textContent.includes('DERP (hel)')&&!fix.hidden,'relay again');
+    path=null;report();
+    await wait(()=>connection.textContent.includes('Path unknown')&&fix.hidden,'refresh failure');
+    snap('failed-refresh');
+    path='relay:hel';report();
+    await wait(()=>connection.textContent.includes('DERP (hel)')&&!fix.hidden,'old relay');
+    let release;delay=new Promise(r=>{release=r;});
+    report();
+    current={id:'adv-two',pc:{connectionState:'connected',getStats:async()=>new Map()}};
+    report();await wait(()=>connection.textContent.includes('Path unknown')&&fix.hidden,'new session clears stale path');
+    release();delay=null;
+    await new Promise(r=>setTimeout(r,80));
+    if(!fix.hidden||connection.textContent.includes('DERP'))throw Error('stale path revived');
+    snap('stale-session');
+    path='direct';report();
+    await wait(()=>connection.textContent.includes('Direct')&&fix.hidden,'fresh session direct');
+    snap('new-direct');
+    return out;
+  }finally{stream.dispose();panel.remove();window.fetch=realFetch;}
+})()
+"""
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--web-dir',type=Path,default=ROOT/'web')
@@ -150,6 +217,10 @@ def main():
                 for name,r in cases.items():
                     if name not in ('derp-loss','peer-relay-loss'):
                         assert all('Check relay' not in t['message'] for t in r['toasts']),(name,r)
+                advanced=cdp.evaluate(ADVANCED_JS,sid,timeout=25)
+                print('Actual browser Advanced network cases:',json.dumps(advanced),flush=True)
+                assert [r['name'] for r in advanced]==['relay','direct','failed-refresh','stale-session','new-direct'],advanced
+                assert [r['fixHidden'] for r in advanced]==[False,True,True,True,True],advanced
             finally:
                 if cdp:
                     try:cdp.call('Browser.close',timeout=3)
