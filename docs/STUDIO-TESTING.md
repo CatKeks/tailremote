@@ -23,7 +23,9 @@ Inspect `SOURCE-COMMIT.txt` and `SHA256SUMS.txt` within the outer downloaded art
 
 Do not install an artifact from an unsuccessful job or an unexpected commit. These artifacts expire in 14 days. GitHub Actions may need enabling for the fork; until a run succeeds, there is no verified installer.
 
-## Studio selectable receiver buffer (development branch; artifact pending CI)
+## Studio selectable receiver buffer (verified Windows development artifact)
+
+**[Download the verified Windows x64 portable artifact](https://github.com/CatKeks/tailremote/actions/runs/52555114036/artifacts/18158787402)**, [all four CI jobs green](https://github.com/CatKeks/tailremote/actions/runs/52555114036), source `4318b1b8f6fcae572abad3e44cd5ce21c3ae8c1f`, outer ZIP 1,303,392 bytes and SHA-256 `c8126679064a7bb31018a0659f4b155d54f2c045e513459dd0ff30fada1fc22e`, expires 2027-01-12 15:46:34 UTC. 97/97 JS tests, 24/24 real Windows MSVC, 39/39 HTTP authorization contracts, native panel UIA, 11/11 ZIP/setup extraction hashes, real packaged Chrome/native host: Robust and Low actual Worklet settings, new authorized offer on mode change, no capture before separate Start, explicit mute/revoke. Actual source and minified Worklet rendered exact 960+1440 nonzero frames in adaptive refill all four profiles. No physical WASAPI endpoint available in CI.
 
 A physical 44.1 kHz/16-bit run of the prior UI artifact confirmed audible PCM and correct isolation (Opus track disabled; PCM gain active), but reported crackling/stuttering. The screenshot showed 6284 valid signal packets received, 102 out-of-window drops, 51 gaps, 15 underruns, 2 reanchors and 98 skipped packets, queue high-water 32/32, 47 host transport admission drops of 6331 queued. Connection RTT was 138 ms with no video drops. The old 8-packet target (20–22 ms) and 32-slot receive window were not adequate for those arrival patterns. The previous total buffering frame counter also included pre-start AudioContext silence; it cannot be interpreted as only audible glitches. No audio sample content, addresses or device identifiers were recorded.
 
