@@ -17,7 +17,7 @@ def main():
         key = Path(directory) / 'key.pem'
         subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                         '-keyout', str(key), '-out', str(cert), '-days', '1',
-                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
                         '-addext', 'extendedKeyUsage=serverAuth'], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         fingerprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
@@ -73,6 +73,7 @@ def main():
                 payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
                 valid = (self.path == '/api/wake' and payload.get('mac') == '02:11:22:33:44:55'
                          and 'broadcast' not in payload)
+                print(f'Fixture relay POST: valid={valid}', flush=True)
                 body = b'{"ok":true,"via":"Relay"}'
                 self.send_response(200 if valid else 400)
                 self.send_header('Content-Length', str(len(body)))
