@@ -12,7 +12,7 @@ Parent: [native session queue](STUDIO-PCM-NATIVE-QUEUE.md), [5c0b696](https://gi
 
 Four local Node tests passed covering all four profile combinations, exact signed stereo output, packet/quantum and stream/sample wrap, loss/reorder/stale, bounded slot reuse, output silence/mute/rebase/irreversible stop, denied owner and rate mismatch.
 
-Actual Chromium OfflineAudioContext regression is added to CI: load this AudioWorklet in a 2-channel context at exact sample rate, seed out-of-order packets around a wrapped uint64/uint32 stream position with a missing packet, render the entire buffer, compare every left/right sample to expected including missing frame and buffering silence, and verify unauthorized instance produces only zeros. No physical audio device is opened. Python/JS syntax verified locally; Chromium binary missing locally, CI execution pending.
+Actual Chromium OfflineAudioContext regression is added to CI: load this AudioWorklet in a 2-channel context at exact sample rate, seed out-of-order packets around a wrapped uint64/uint32 stream position with a missing packet, render the entire buffer, compare every left/right sample to expected including missing frame and buffering silence, and verify unauthorized instance produces only zeros. No physical audio device is opened. Python/JS syntax verified locally; Chromium binary missing locally, The [browser playout CI](https://github.com/CatKeks/tailremote/actions/runs/52495440171) completed successfully: 72/72 Node tests and all five actual OfflineAudioContext/AudioWorklet sessions (four profiles at exact stereo output plus disabled all-zero output).
 
 ```sh
 node --test tests/studio-pcm-playout.test.mjs

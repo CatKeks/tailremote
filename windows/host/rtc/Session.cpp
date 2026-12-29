@@ -44,9 +44,9 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx)
+                 Input::InputSink inputSink, void* inputSinkCtx, std::optional<StudioPCMProfile> studioPCM)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
-      fps_(fps), maxBitrate_(maxBitrate),
+      studioProfile_(studioPCM), fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
       lastTargetBitrate_(std::min(kDefaultBweStartBps, std::max(kMinBitrateBps, maxBitrate))),
       displayId_(display_.id) {
@@ -73,6 +73,11 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
     cfg.mtu = 1200u;
     cfg.tailscale_only = 1;
+    if (studioProfile_) {
+        cfg.studio_pcm_tx_enabled = 1;
+        cfg.studio_pcm_tx_rate = studioProfile_->rate;
+        cfg.studio_pcm_tx_bits = studioProfile_->bits;
+    }
 
     transport_ = tailrtc_create(&cfg);
     if (!transport_) {
@@ -91,6 +96,7 @@ Session::~Session() {
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
+    studioLoopback_.stop();
     std::unique_ptr<VideoPipeline> videoToStop;
     {
         std::lock_guard lock(videoMutex_);
@@ -111,7 +117,48 @@ Session::~Session() {
 
 void Session::closeSession() {
     closed_.store(true, std::memory_order_release);
+    if (studioProfile_ && transport_) {
+        studioRevoked_.store(true,std::memory_order_release);
+        tailrtc_studio_pcm_revoke_tx(transport_);
+    }
     input_.close();
+}
+
+bool Session::startStudioPCM() {
+    std::lock_guard lock(negotiation_);
+    if (!studioProfile_ || !studioPCMHostEnabled() || !transport_ ||
+        studioRevoked_.load(std::memory_order_acquire) ||
+        closed_.load(std::memory_order_acquire) || !connected_.load(std::memory_order_acquire) ||
+        !tailrtc_studio_pcm_tx_ready(transport_)) return false;
+    if (studioLoopback_.running()) return true;
+    const bool started = studioLoopback_.start(*studioProfile_,
+        [this](const uint8_t* packet,size_t len) {
+            return !closed_.load(std::memory_order_acquire) && !studioRevoked_.load(std::memory_order_acquire) &&
+                tailrtc_studio_pcm_enqueue(transport_,packet,len)==0;
+        },
+        [this] {
+            return !closed_.load(std::memory_order_acquire) && !studioRevoked_.load(std::memory_order_acquire) &&
+                tailrtc_studio_pcm_tx_ready(transport_);
+        },
+        [this] {
+            studioRevoked_.store(true,std::memory_order_release);
+            tailrtc_studio_pcm_revoke_tx(transport_);
+            if (!closed_.load(std::memory_order_acquire)) sendMessage("studio-pcm-failed");
+        });
+    if (!started || closed_.load(std::memory_order_acquire)) {
+        studioRevoked_.store(true,std::memory_order_release);
+        tailrtc_studio_pcm_revoke_tx(transport_);
+        studioLoopback_.stop();
+        return false;
+    }
+    return true;
+}
+
+void Session::stopStudioPCM() {
+    std::lock_guard lock(negotiation_);
+    studioRevoked_.store(true,std::memory_order_release);
+    if (transport_) tailrtc_studio_pcm_revoke_tx(transport_);
+    studioLoopback_.stop();
 }
 
 void Session::onConnectedCb(void* ud) {

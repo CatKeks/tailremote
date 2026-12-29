@@ -18,7 +18,8 @@ from e2e.smoke.cdp import CDPClient
 from e2e.smoke.web_harness import find_chrome, launch_chrome
 
 ROOT = Path(__file__).resolve().parent.parent
-MODULES = {"/web/pcm-audio-wire.js", "/web/studio-pcm-playout-worklet.js"}
+MODULES = {"/pcm-audio-wire.js", "/studio-pcm-playout-worklet.js"}
+WEB_DIR = ROOT / "web"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -29,7 +30,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/":
             data, kind = b"<!doctype html><title>Studio PCM offline playout</title>", "text/html"
         elif self.path in MODULES:
-            data, kind = (ROOT / self.path.lstrip("/")).read_bytes(), "text/javascript"
+            data, kind = (WEB_DIR / self.path.lstrip("/")).read_bytes(), "text/javascript"
         elif self.path == "/favicon.ico":
             data, kind = b"", "image/x-icon"
         else:
@@ -56,7 +57,7 @@ JS = r"""
   const p0=packet(0), p2=packet(2);
   const ctx=new OfflineAudioContext(2,length,rate);
   if (!ctx.audioWorklet) throw new Error('Offline AudioWorklet unsupported');
-  await ctx.audioWorklet.addModule('/web/studio-pcm-playout-worklet.js');
+  await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
   const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
     numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
     processorOptions:{format,authorized:enabled,target:2,capacity:8,initialPackets:[p2,p0]},
@@ -86,7 +87,10 @@ JS = r"""
 def main() -> int:
     parser=argparse.ArgumentParser()
     parser.add_argument("--chrome")
+    parser.add_argument("--web-dir", type=Path, default=ROOT/"web")
     args=parser.parse_args()
+    global WEB_DIR
+    WEB_DIR=args.web_dir.resolve(strict=True)
     chrome=find_chrome(args.chrome)
     server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
     server_thread=threading.Thread(target=server.serve_forever,daemon=True)

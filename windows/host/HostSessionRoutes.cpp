@@ -199,7 +199,17 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             targetDisplay = *d;
         }
         // Construct Session outside `mutex`.
-        std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
+        // Studio is output-only, independently gated by host opt-in and
+        // explicit viewer offer. A missing/unsupported profile is legacy Opus.
+        std::optional<StudioPCMProfile> studio;
+        const auto requestedStudio = offer["studioPCM"];
+        if (requestedStudio.isObject() && requestedStudio["version"].isInt() &&
+            requestedStudio["rate"].isInt() && requestedStudio["bits"].isInt()) {
+            studio = selectStudioPCM(studioPCMHostEnabled(), offer.boolean("audio",false),
+                requestedStudio["version"].i64(), requestedStudio["rate"].i64(), requestedStudio["bits"].i64());
+        }
+        std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor,
+                                                                      nullptr, nullptr, studio);
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
@@ -296,6 +306,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
+        if (studio) doc.root().addObj("studioPCM").set("version",2)
+                         .set("rate",static_cast<int>(studio->rate)).set("bits",static_cast<int>(studio->bits));
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -323,6 +335,21 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (r.method == "DELETE") return replyEmpty(res);
+        if (r.method == "POST" && r.path.ends_with("/studio")) {
+            auto body = parseBody(r.body);
+            if (!body || !body.root().isObject() || !body.root()["start"].isBool())
+                return replyError(res,"Expected a Studio start boolean",400);
+            auto doc = MutJsonDoc::object();
+            if (body.root().boolean("start",false)) {
+                if (!studioPCMHostEnabled() || !session->studioProfile() || !session->startStudioPCM())
+                    return replyError(res,"Studio PCM capture unavailable; use Opus",409);
+                doc.root().set("active",true);
+            } else {
+                session->stopStudioPCM();
+                doc.root().set("active",false);
+            }
+            return reply(res,doc);
+        }
         if (r.method == "POST" && r.path.ends_with("/stream")) {
             const auto bodyDoc = parseBody(r.body);
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
@@ -570,6 +597,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Get("/api/sessions/{session}/stats", sessionRoute);
     srv.Post("/api/sessions/{session}/audio", sessionRoute);
+    srv.Post("/api/sessions/{session}/studio", sessionRoute);
     srv.Post("/api/sessions/{session}/stream", sessionRoute);
     srv.Post("/api/sessions/{session}/display", sessionRoute);
     srv.Delete("/api/sessions/{session}", sessionRoute);

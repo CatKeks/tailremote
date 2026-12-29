@@ -1,4 +1,5 @@
 #include "HostInternal.h"
+#include "rtc/StudioPCMOptions.h"
 #include "DisplayModes.h"
 #include "input/Stylus.h"
 #include "media/DesktopSync.h"
@@ -219,6 +220,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto buildStatusDoc = [&, isDirect](const Req& r) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
+        if (studioPCMHostEnabled()) payload.set("studioPCMVersion",2);
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();
         const auto vddState = vdd::queryDriverState();

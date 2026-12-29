@@ -6,6 +6,7 @@
 #include <avrt.h>
 #include <mmdeviceapi.h>
 #include "TailOpus.h"
+#include "pcm_capture.h"
 #include "tailrtc.h"
 #include <atomic>
 #include <cstdio>
@@ -258,5 +259,97 @@ void Loopback::stop() {
         thread_.join();
     }
     running_.store(false, std::memory_order_release);
+}
+
+bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
+                           KeepRunning keepRunning, FailureCallback failure) {
+    if (running_.load(std::memory_order_acquire)) return true;
+    if (!selectStudioPCM(true, true, 2, profile.rate, profile.bits) || !emit || !keepRunning) return false;
+    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!readyEvent) return false;
+    struct EventGuard { HANDLE h; ~EventGuard() { if (h) CloseHandle(h); } } eventGuard{readyEvent};
+    bool readyOk = false;
+    thread_ = std::jthread([this, profile, emit=std::move(emit), keepRunning=std::move(keepRunning),
+                            failure=std::move(failure), readyEvent, &readyOk](std::stop_token stop) mutable {
+        MmcssGuard mmcss;
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool opened = false;
+        bool unexpected = false;
+        auto signal = [&](bool ok) {
+            readyOk = ok;
+            SetEvent(readyEvent);
+        };
+        auto permitted = [&] { return !stop.stop_requested() && keepRunning(); };
+        if (SUCCEEDED(co) && permitted()) {
+            ComPtr<IMMDeviceEnumerator> enumerator;
+            ComPtr<IMMDevice> speaker;
+            ComPtr<IAudioClient> audio;
+            ComPtr<IAudioCaptureClient> capture;
+            // True float source before the old S16/Opus pipeline. Shared-mode
+            // endpoint conversion may resample; never claim native DAC bit-perfectness.
+            WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT, 2, profile.rate, profile.rate * 8u, 8, 32, 0};
+            tr_pcm_capture packetizer{};
+            tr_pcm_format wire{profile.rate,profile.bits};
+            tr_pcm_position first{0u,0u};
+            auto emitBridge = [](void* ctx, const uint8_t* packet, size_t len) -> int {
+                return (*static_cast<PacketCallback*>(ctx))(packet,len) ? 1 : 0;
+            };
+            if (tr_pcm_capture_init(&packetizer, wire, first, emitBridge, &emit) &&
+                SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator))) &&
+                SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender,eConsole,&speaker)) &&
+                SUCCEEDED(speaker->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)audio.GetAddressOf())) &&
+                SUCCEEDED(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+                                             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                             200000,0,&fmt,nullptr)) &&
+                SUCCEEDED(audio->GetService(IID_PPV_ARGS(&capture))) &&
+                permitted() && SUCCEEDED(audio->Start())) {
+                opened = true;
+                running_.store(true,std::memory_order_release);
+                signal(true);
+                bool firstBuffer = true;
+                uint64_t nextFrame = 0u;
+                std::array<float, 2048u> zeros{};
+                while (permitted()) {
+                    UINT32 size = 0;
+                    if (FAILED(capture->GetNextPacketSize(&size))) { unexpected = true; break; }
+                    if (!size) { Sleep(3); continue; }
+                    BYTE* data = nullptr;
+                    DWORD flags = 0;
+                    UINT64 position = 0, qpc = 0;
+                    if (FAILED(capture->GetBuffer(&data,&size,&flags,&position,&qpc))) { unexpected=true;break; }
+                    // A later device discontinuity requires a new authorized
+                    // epoch. Stop and fall back instead of inventing a clock.
+                    bool ok = firstBuffer || !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
+                    firstBuffer = false;
+                    size_t offset = 0;
+                    while (ok && offset < size && permitted()) {
+                        const size_t take = std::min<size_t>(1024u,size-offset);
+                        const float* source = (flags & AUDCLNT_BUFFERFLAGS_SILENT)
+                            ? zeros.data() : (data ? reinterpret_cast<const float*>(data) + offset*2u : nullptr);
+                        ok = source && tr_pcm_capture_push(&packetizer,TR_PCM_CAPTURE_FLOAT32,source,take,
+                                                             profile.rate,nextFrame) == TR_PCM_CAPTURE_OK;
+                        if (ok) { offset+=take; nextFrame+=take; }
+                    }
+                    if (FAILED(capture->ReleaseBuffer(size))) ok=false;
+                    if (!ok) { unexpected=true; break; }
+                }
+                audio->Stop();
+            }
+        }
+        if (!opened) signal(false);
+        running_.store(false,std::memory_order_release);
+        if (SUCCEEDED(co)) CoUninitialize();
+        if (opened && unexpected && permitted() && failure) failure();
+    });
+    WaitForSingleObject(readyEvent,INFINITE);
+    return readyOk;
+}
+
+void StudioLoopback::stop() {
+    if (thread_.joinable()) {
+        thread_.request_stop();
+        thread_.join();
+    }
+    running_.store(false,std::memory_order_release);
 }
 } // namespace tv

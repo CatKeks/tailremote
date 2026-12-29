@@ -168,7 +168,7 @@ function startViewer() {
 
   function refreshSound() {
     if (!prefs) return;
-    const active = prefs.audio && !video.muted;
+    const active = prefs.audio && (!!getCurrent()?.studio?.active || !video.muted);
     setLabel('sound', t('toolbar.sound'));
     $('sound').setAttribute('aria-pressed', String(active));
     $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
@@ -177,12 +177,13 @@ function startViewer() {
   $('sound').onclick = async () => {
     const activeSession = getCurrent();
     if (!prefs || !activeSession?.id) return;
-    const enable = !(prefs.audio && !video.muted);
+    const enable = !(prefs.audio && (!!activeSession.studio?.active || !video.muted));
     prefs.audio = enable;
     save();
     video.muted = !enable;
     refreshSound();
     if (!enable) {
+      void activeSession.studio?.stop();
       restoreStageFocus($('sound'));
       return;
     }
@@ -348,7 +349,7 @@ function startViewer() {
         return;
       }
       if (fellBackFromRoute) {
-        history.replaceState(null, '', '/display/' + encodeURIComponent(next.id));
+        history.replaceState(null, '', '/display/' + encodeURIComponent(next.id) + location.search);
       }
       await selectDisplay(next, false, generation);
     } catch (error) {
@@ -475,7 +476,7 @@ function startViewer() {
         } else {
           const fallback = status.displays.find((d) => d.primary) || status.displays[0];
           if (fallback) {
-            history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id));
+            history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id) + location.search);
             await selectDisplay(fallback, false, beginSelection(), false);
           } else {
             panels?.closePanel();

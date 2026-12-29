@@ -588,8 +588,25 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
                 if res.returncode != 0:
                     print(f"JS syntax check failed after bundle: {app_js}\n{res.stderr}", file=sys.stderr)
                     return 1
+            # AudioWorklet is loaded by a browser URL, not by the app's module
+            # graph. Bundle its dependencies separately before removing them.
+            entry_points = {"app.js"}
+            studio_worklet = os.path.join(web_dir, "studio-pcm-playout-worklet.js")
+            if os.path.isfile(studio_worklet):
+                worklet_bundle = _esbuild_bundle_app(esbuild, studio_worklet)
+                if worklet_bundle is None:
+                    print("Studio PCM AudioWorklet bundle failed", file=sys.stderr)
+                    return 1
+                with open(studio_worklet, "wb") as f:
+                    f.write(_terser_minify(worklet_bundle))
+                if node:
+                    res = subprocess.run([node, "--check", studio_worklet], capture_output=True, text=True)
+                    if res.returncode != 0:
+                        print(f"JS syntax check failed after worklet bundle: {studio_worklet}\n{res.stderr}", file=sys.stderr)
+                        return 1
+                entry_points.add("studio-pcm-playout-worklet.js")
             for name in os.listdir(web_dir):
-                if name.endswith(".js") and name != "app.js":
+                if name.endswith(".js") and name not in entry_points:
                     os.remove(os.path.join(web_dir, name))
                     removed_js.add(name)
             bundled_js = True

@@ -12,13 +12,22 @@ An efficient remote desktop for studio work on Windows x64, macOS Intel (x86_64,
 |---|---|---|
 | 0. Fork baseline | Done | Isolated `studio` branch at explicit upstream SHA; fork `main` unchanged. |
 | 1. Build and baseline test | In progress | CI builds test artifacts for Windows x64, macOS arm64, macOS x86_64; automated tests pass; install and launch checked on physical systems, including Ventura. |
-| 2. PCM contract | Planned | Strict versioned signed S16LE/S24LE codec; 44.1/48 kHz stereo; exact C/JS interoperability; negotiation fallback; bounds, loss/reorder and regression tests. |
-| 3. Real audio I/O | Planned | Existing Opus works; native capture/resampling and peer playback; selected reverse microphone appears as a real app-accessible input; no talkback leakage into program mix. |
+| 2. PCM contract | Verified synthetic | Strict versioned signed S16LE/S24LE codec; 44.1/48 kHz stereo; exact C/JS interoperability; negotiation fallback; bounds, loss/reorder and regression tests. |
+| 3. Real audio I/O | In progress (gated Windows output patch, device tests pending) | Existing Opus works; native capture/resampling and peer playback; selected reverse microphone appears as a real app-accessible input; no talkback leakage into program mix. |
 | 4. Timing and performance | Planned | Studio (low latency) and AV Sync (common clock + bounded buffers), stable sample clock drift handling, end-to-end comparative measurements, network adaptation. |
 | 5. Peer matrix | Planned | Intel ↔ Windows, ARM ↔ Windows, Intel ↔ ARM; both directions per pair, device/profile switching, reconnect, loss and sustained sessions. |
 | 6. Autonomous networking | Planned | Secure direct UDP discovery/signaling, NAT traversal, authenticated optional self-hosted fallback relay, route and RTT telemetry. No forced relay. |
 | 7. Studio Room | Planned | 2–3+ authenticated participants to one host; shared picture/program PCM, isolated voice talkback, invitations, per-participant volumes, view/control permissions and explicit control token. |
 | 8. UX and distribution | Planned | Clear setup and settings, diagnostics, release artifacts, security review, installation instructions and real-device verification; no claim of official release. |
+
+### Engineering checkpoints (separate branches; no official release)
+
+- Baseline [studio](https://github.com/CatKeks/tailremote/tree/studio), upstream SHA aeb64bb: [build CI](https://github.com/CatKeks/tailremote/actions/runs/52489393004). Web passed; Windows packaging not yet verified; both Mac runner jobs cancelled before setup. No test installer was available when this status was written.
+- [PCM v2 wire contract](STUDIO-PCM-CONTRACT.md), [studio-pcm-contract](https://github.com/CatKeks/tailremote/tree/studio-pcm-contract): exact signed 16/24-bit and 44.1/48 kHz stereo native/JS codec, bounded reorder/fallback selection verified; [CI](https://github.com/CatKeks/tailremote/actions/runs/52490076324).
+- [Isolated receive](STUDIO-PCM-RX-GATE.md) and [duplex transport](STUDIO-PCM-DUPLEX-TRANSPORT.md): actual Chromium/native ICE + DTLS + SCTP synthetic packet exchange in both directions, all four profiles, disabled/extra traffic and legacy control protected. [Duplex CI](https://github.com/CatKeks/tailremote/actions/runs/52493423339). No hardware or latency benchmark.
+- [Capture core](STUDIO-PCM-CAPTURE-CORE.md) and [native queue](STUDIO-PCM-NATIVE-QUEUE.md): real 24-bit precision from float/native samples, bounded SPSC, native session I/O and revoke. [Capture CI](https://github.com/CatKeks/tailremote/actions/runs/52494100529), [queue CI](https://github.com/CatKeks/tailremote/actions/runs/52494886637).
+- [Browser playout](STUDIO-PCM-BROWSER-PLAYOUT.md): actual offline Chromium AudioWorklet stereo exact samples across four profiles and disabled silence; [CI](https://github.com/CatKeks/tailremote/actions/runs/52495440171).
+- [Gated Windows output integration](STUDIO-PCM-WINDOWS-OUTPUT.md): current limited patch, portable/mock web tests passed locally; native Windows compiler and physical device tests still required. Remote sound output only, no actual reverse microphone/virtual endpoint yet. The host gate and explicit viewer gesture/authorization retain standard Opus fallback.
 
 ### Build matrix
 

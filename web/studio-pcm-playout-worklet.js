@@ -170,10 +170,15 @@ if (typeof registerProcessor === 'function' && typeof AudioWorkletProcessor === 
       if (Array.isArray(config.initialPackets) && config.initialPackets.length <= this.playout.capacity) {
         for (const p of config.initialPackets) this.playout.push(p);
       }
+      this.primedSent = false;
       this.port.onmessage = ({data}) => {
-        if (data?.type === 'packet') this.playout.push(data.packet);
-        else if (data?.type === 'mute') this.playout.setMuted(data.muted);
-        else if (data?.type === 'reset') this.playout.reset();
+        if (data?.type === 'packet') {
+          if (this.playout.push(data.packet) && this.playout.started && !this.primedSent) {
+            this.primedSent = true;
+            this.port.postMessage({type:'primed'});
+          }
+        } else if (data?.type === 'mute') this.playout.setMuted(data.muted);
+        else if (data?.type === 'reset') { this.playout.reset(); this.primedSent = false; }
         else if (data?.type === 'stop') this.playout.stop();
         else if (data?.type === 'stats') this.port.postMessage({type:'stats', stats:{...this.playout.stats}});
       };

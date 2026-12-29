@@ -48,9 +48,13 @@ struct SessionDiag {
 class Session {
 public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
-            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr,
+            std::optional<StudioPCMProfile> studioPCM = std::nullopt);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+    std::optional<StudioPCMProfile> studioProfile() const { return studioProfile_; }
+    bool startStudioPCM();
+    void stopStudioPCM();
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr,
@@ -95,6 +99,9 @@ private:
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;
     Loopback loopback_;
+    StudioLoopback studioLoopback_;
+    const std::optional<StudioPCMProfile> studioProfile_;
+    std::atomic_bool studioRevoked_{false};
 
     int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};

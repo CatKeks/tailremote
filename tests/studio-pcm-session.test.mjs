@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chooseStudioPCM, prepareStudioPCM} from '../web/studio-pcm-session.js';
+import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
+
+const profile={rate:48000,bits:24};
+const host={platform:'windows',studioPCMVersion:2};
+const offer={host,audio:true,search:'?studioPCM=48000-24',secureContext:true};
+test('gates require Windows host opt-in, explicit URL choice, audio enabled and secure context',()=>{
+  assert.deepEqual(chooseStudioPCM(offer),profile);
+  for(const overrides of [
+    {host:{platform:'windows'}},{host:{platform:'macos',studioPCMVersion:2}},
+    {host:{platform:'windows',studioPCMVersion:1}},{audio:false},{secureContext:false},
+    {search:''},{search:'?studioPCM=96000-24'},{search:'?studioPCM=48000-32'},
+  ]) assert.equal(chooseStudioPCM({...offer,...overrides}),null);
+});
+
+function fakeEnvironment({startFails=false,stopFails=false}={}) {
+  const events=new Map(), calls=[], states=[], fallback=[], posted=[];
+  const channel={
+    readyState:'open',bufferedAmount:0,binaryType:'',
+    addEventListener(n,fn){if(!events.has(n))events.set(n,new Set());events.get(n).add(fn);},
+    removeEventListener(n,fn){events.get(n)?.delete(fn);},
+    emit(n,e){for(const fn of [...(events.get(n)??[])])fn(e);},
+    close(){this.readyState='closed';this.emit('close',{});},
+  };
+  const pc={connectionState:'connected',createDataChannel(label,opts){assert.equal(label,'studio-pcm-v2');assert.deepEqual(opts,{ordered:false,maxRetransmits:0});return channel;}};
+  class Ctx {
+    constructor(opts){this.sampleRate=opts.sampleRate;this.state='suspended';this.audioWorklet={addModule:async p=>assert.equal(p,'/studio-pcm-playout-worklet.js')};}
+    createGain(){return {gain:{value:1},connect(){},disconnect(){}};}
+    async resume(){this.state='running';}
+    async close(){this.state='closed';}
+  }
+  class Node {
+    constructor(){
+      let accepted=0;
+      this.port={postMessage:m=>{
+        posted.push(m);
+        if(m.type==='packet' && ++accepted===8) this.port.onmessage?.({data:{type:'primed'}});
+      }};
+    }
+    connect(){} disconnect(){}
+  }
+  const api=async(path,method,body)=>{
+    calls.push({path,method,body});
+    if(body.start && startFails) throw new Error('start failed');
+    if(!body.start && stopFails) throw new Error('stop failed');
+    return {active:body.start};
+  };
+  return {pc,channel,calls,states,fallback,posted,opts:{pc,profile,api,
+    onActive:v=>states.push(v),onFallback:r=>fallback.push(r),AudioContextClass:Ctx,WorkletNodeClass:Node}};
+}
+function packets(channel,n=8,start=0) {
+  for(let i=start;i<start+n;i++) channel.emit('message',{data:encodePCM({
+    format:profile,sequence:i,frameStart:BigInt(i*120),samples:new Int32Array(PCM_SAMPLES)
+  })});
+}
+test('no host start prior to matching acknowledged offer and explicit start, then mute/stop',async()=>{
+  const env=fakeEnvironment();
+  const s=await prepareStudioPCM(env.opts);
+  assert(s);
+  assert.equal(await s.start('id'),false);
+  assert.equal(env.calls.length,0);
+  packets(env.channel);
+  assert.equal(env.posted.length,0);
+  assert.equal(s.confirm({studioPCM:{version:2,...profile}}),true);
+  assert.equal(env.calls.length,0);
+  assert.equal(await s.start('id'),true);
+  assert.equal(env.calls[0].path,'/api/sessions/id/studio');
+  assert.deepEqual(env.calls[0].body,{start:true});
+  assert.equal(s.active,false);
+  packets(env.channel,7);
+  assert.equal(s.active,false);
+  packets(env.channel,1,7);
+  assert.equal(s.active,true);
+  assert.deepEqual(env.states,[true]);
+  await s.stop();
+  assert.equal(s.active,false);
+  assert.deepEqual(env.states,[true,false]);
+  assert.deepEqual(env.calls[1].body,{start:false});
+  assert.equal(await s.start('id'),false);
+});
+test('unsupported answer stays Opus and closes Studio; no start request',async()=>{
+  const env=fakeEnvironment(),s=await prepareStudioPCM(env.opts);
+  assert.equal(s.confirm({studioPCM:{version:2,rate:44100,bits:24}}),false);
+  assert.equal(await s.start('id'),false);
+  assert.equal(env.calls.length,0);
+  assert.equal(env.channel.readyState,'closed');
+});
+test('ambiguous capture start failure always attempts authenticated stop; failure asks retirement',async()=>{
+  const env=fakeEnvironment({startFails:true,stopFails:true}),s=await prepareStudioPCM(env.opts);
+  assert(s.confirm({studioPCM:{version:2,...profile}}));
+  assert.equal(await s.start('id'),false);
+  assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
+  assert.deepEqual(env.fallback,[{stopFailed:true}]);
+  assert.equal(s.active,false);
+});

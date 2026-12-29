@@ -12,6 +12,7 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
+import { chooseStudioPCM, prepareStudioPCM } from './studio-pcm-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
@@ -42,6 +43,7 @@ export function initSession({
   const stage = $('stage');
   const panel = $('panel');
   let current = null;
+  let studioSuppressed = false;
   let lastIceState = 'none';
   let lastConnState = 'none';
   let lastRtcStats = null;
@@ -151,6 +153,7 @@ export function initSession({
   function retire(session, { pageExit = false, deleteRemote = true } = {}) {
     if (!session) return;
     const id = session.id;
+    session.studio?.retire();
     session.id = null;
     session.stopInputRecovery?.();
     session.stopJb?.();
@@ -345,6 +348,10 @@ export function initSession({
           await getTransfer().handleRemoteMessage(msg);
           return;
         }
+        if (data === 'studio-pcm-failed') {
+          session.studio?.fallback();
+          return;
+        }
         if (data === 'display-configuration-changed') {
           await onDisplayConfigChanged();
           return;
@@ -353,6 +360,29 @@ export function initSession({
         if (data === 'direction-switched' || data === 'session-replaced') directionSwitched(data === 'session-replaced' ? t('conn.lost') : t('conn.directionSwitched'));
       };
       const stream = new MediaStream();
+      const studioProfile = studioSuppressed ? null : chooseStudioPCM({
+        host, audio:prefs.audio, search:location.search, secureContext:globalThis.isSecureContext,
+      });
+      if (studioProfile) {
+        const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
+          onActive:active=>{
+            if (current !== session) return;
+            for (const track of stream.getAudioTracks()) track.enabled = !active;
+            refreshSound();
+          },
+          onFallback:({stopFailed})=>{
+            if (current !== session) return;
+            if (stopFailed) {
+              // Cannot confirm capture stop: retire this session and reconnect
+              // without Studio rather than leaving the optional source running.
+              studioSuppressed = true;
+              connect();
+            }
+          },
+        });
+        if (generation !== version) { prepared?.retire(); return; }
+        session.studio = prepared;
+      }
       let firstFrameReady = false;
       const isStreamReady = () => video.srcObject === stream && video.videoWidth > 0 && video.readyState >= 2;
       const markFirstFrameReady = () => {
@@ -514,6 +544,7 @@ export function initSession({
       pc.ontrack = ({ track, receiver }) => {
         if (current !== session) return;
         stream.addTrack(track);
+        if (track.kind === 'audio' && session.studio?.active) track.enabled = false;
         if (track.kind === 'video') {
           jb.setReceiver(receiver);
           video.srcObject = stream;
@@ -598,6 +629,7 @@ export function initSession({
         showCursor: false,
         clientId: getClientId(),
       };
+      if (session.studio) request.studioPCM = session.studio.offer;
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (offerMeta.hdr && !prefs.dataSaver) {
@@ -620,6 +652,7 @@ export function initSession({
         retire(session);
         return;
       }
+      session.studio?.confirm(answer);
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
       onSessionReady?.();
@@ -662,6 +695,7 @@ export function initSession({
 
   const unlockAutoplayAudio = () => {
     current?.tryAutoUnmute?.();
+    if (current?.studio && current.id && getPrefs()?.audio) void current.studio.start(current.id);
     if (current?.pc?.connectionState === 'connected' && video.paused && video.srcObject) {
       clearTimeout(pauseResumeTimer);
       pauseResumeAttempts = 0;
