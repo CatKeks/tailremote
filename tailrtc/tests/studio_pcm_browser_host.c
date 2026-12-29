@@ -14,7 +14,8 @@ typedef struct {
     _Atomic unsigned sent_mask;
     _Atomic unsigned errors;
     tr_pcm_format fmt;
-    tailrtc_t *rtc;
+    size_t lengths[3];
+    uint8_t packets[3][TR_PCM_MAX_PACKET];
 } fixture_t;
 
 static void opened(void *opaque, const char *label)
@@ -54,21 +55,20 @@ static void pcm_message(void *opaque, uint32_t seq, uint64_t frame_start,
         }
     }
     unsigned bit = 1u << idx;
-    if ((atomic_fetch_or(&fx->valid_mask, bit) & bit) != 0u) {
+    if ((atomic_load(&fx->valid_mask) & bit) != 0u) {
         atomic_fetch_add(&fx->errors, 1u);
         return;
     }
-    /* Synthetic-only echo on the same isolated stream from the I/O thread.
-     * This is a transport test, not a user's talkback or an audio device.
-     * A production audio thread must instead use its own bounded queue. */
-    uint8_t packet[TR_PCM_MAX_PACKET];
+    /* Copy synthetic samples from the native I/O receive callback, then
+     * publish to the fixture main thread. It is the one independent
+     * producer invoking the same queue API as future native capture. */
     tr_pcm_position pos = {seq, frame_start};
-    size_t size = tr_pcm_encode(packet, sizeof(packet), fx->fmt, pos, samples, count);
-    if (!size || !fx->rtc || tailrtc_sctp_try_send_studio_pcm(fx->rtc->sctp, packet, size, tailrtc_now_ms()) != 0) {
+    fx->lengths[idx] = tr_pcm_encode(fx->packets[idx], sizeof(fx->packets[idx]), fx->fmt, pos, samples, count);
+    if (!fx->lengths[idx]) {
         atomic_fetch_add(&fx->errors, 1u);
         return;
     }
-    atomic_fetch_or(&fx->sent_mask, bit);
+    atomic_fetch_or_explicit(&fx->valid_mask, bit, memory_order_release);
 }
 
 int main(int argc, char **argv)
@@ -92,7 +92,7 @@ int main(int argc, char **argv)
     atomic_init(&fx.sent_mask, 0u);
     atomic_init(&fx.errors, 0u);
     fx.fmt = fmt;
-    fx.rtc = NULL;
+    memset(fx.lengths, 0, sizeof(fx.lengths));
     tailrtc_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.user_data = &fx;
@@ -109,7 +109,7 @@ int main(int argc, char **argv)
     }
     tailrtc_t *rtc = tailrtc_create(&cfg);
     CHECK(rtc != NULL);
-    fx.rtc = rtc;
+    CHECK(!tailrtc_studio_pcm_tx_ready(rtc));
     const char *host_ips[] = {"127.0.0.1"};
     CHECK(tailrtc_handle_offer(rtc, offer, host_ips, 1u, answer, sizeof(answer)) == 0);
     size_t answer_size = strlen(answer);
@@ -122,6 +122,15 @@ int main(int argc, char **argv)
     int ping_replied = 0, first_replied = 0, done_replied = 0;
     uint64_t done_at = 0;
     while (tailrtc_now_ms() < deadline && !atomic_load(&fx.errors)) {
+        unsigned pending = atomic_load_explicit(&fx.valid_mask, memory_order_acquire) &
+                           ~atomic_load(&fx.sent_mask);
+        for (unsigned i = 0; i < 3u; ++i) {
+            unsigned bit = 1u << i;
+            if (pending & bit) {
+                CHECK(tailrtc_studio_pcm_enqueue(rtc, fx.packets[i], fx.lengths[i]) == 0);
+                atomic_fetch_or(&fx.sent_mask, bit);
+            }
+        }
         unsigned control = atomic_load(&fx.control);
         if (control >= 1u && !ping_replied) {
             CHECK(tailrtc_send_datachannel(rtc, "control-pong", 12u) == 0);
@@ -140,6 +149,18 @@ int main(int argc, char **argv)
         if (done_replied && tailrtc_now_ms() - done_at > 500u) break;
         test_usleep(2000u);
     }
+    tailrtc_studio_pcm_revoke_tx(rtc);
+    CHECK(!tailrtc_studio_pcm_tx_ready(rtc));
+    if (enabled) CHECK(tailrtc_studio_pcm_enqueue(rtc, fx.packets[0], fx.lengths[0]) == -2);
+    tailrtc_studio_pcm_stats_t tx_stats;
+    tailrtc_studio_pcm_get_stats(rtc, &tx_stats);
+    CHECK(tx_stats.queued == (enabled ? 3u : 0u));
+    CHECK(tx_stats.handed_to_dtls == (enabled ? 3u : 0u));
+    CHECK(tx_stats.full_drops == 0u && tx_stats.stale_drops == 0u &&
+          tx_stats.transport_drops == 0u && tx_stats.revoked_drops == 0u);
+    fprintf(stderr, "studio producer queue: queued=%u handed=%u full_drop=%u stale_drop=%u transport_drop=%u revoked_drop=%u\n",
+            tx_stats.queued, tx_stats.handed_to_dtls, tx_stats.full_drops, tx_stats.stale_drops,
+            tx_stats.transport_drops, tx_stats.revoked_drops);
     tailrtc_destroy(rtc);
     unsigned opens = atomic_load(&fx.opens), control = atomic_load(&fx.control);
     unsigned mask = atomic_load(&fx.valid_mask), sent = atomic_load(&fx.sent_mask), errors = atomic_load(&fx.errors);

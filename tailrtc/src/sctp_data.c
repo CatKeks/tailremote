@@ -398,8 +398,11 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                         (sctp->studio_pcm_stream_id != UINT16_MAX &&
                          sctp->studio_pcm_stream_id != stream_id)) return;
                     uint8_t ack = DCEP_TYPE_ACK;
-                    if (sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, now_ms) == 0)
+                    if (sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, now_ms) == 0) {
                         sctp->studio_pcm_stream_id = stream_id;
+                        if (sctp_studio_tx_allowed(sctp) && sctp->cfg.on_studio_tx_state)
+                            sctp->cfg.on_studio_tx_state(sctp->cfg.cb_ctx, 1);
+                    }
                     return;
                 }
                 if (sctp_is_studio_reserved(sctp, stream_id) ||

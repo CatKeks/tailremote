@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "tailrtc_platform.h"
+#include "../../shared/pcm_spsc.h"
 
 static inline uint16_t tailrtc_rd_be16(const uint8_t *p)
 {
@@ -444,6 +445,7 @@ typedef struct tailrtc_sctp_config_s {
     int studio_pcm_tx_enabled; /* explicit internal test opt-in; production remains disabled */
     uint32_t studio_pcm_tx_rate;
     uint8_t studio_pcm_tx_bits;
+    void (*on_studio_tx_state)(void *ctx, int ready);
 } tailrtc_sctp_config_t;
 
 uint32_t tailrtc_crc32c(const uint8_t *data, size_t len);
@@ -557,6 +559,15 @@ struct tailrtc_s {
     tailrtc_sctp_t *sctp;
     _Atomic uint32_t peer_max_dc_msg_size;
     _Atomic(tailrtc_srtp_t *) srtp;
+    /* Allocated only on explicit negotiated TX config; one producer and I/O consumer. */
+    tr_pcm_spsc *studio_pcm_tx_queue;
+    uint32_t studio_pcm_tx_max_age_us;
+    _Atomic int studio_pcm_tx_stream_ready;
+    _Atomic int studio_pcm_tx_revoked;
+    _Atomic uint32_t studio_pcm_tx_queued;
+    _Atomic uint32_t studio_pcm_tx_handed;
+    _Atomic uint32_t studio_pcm_tx_transport_drops;
+    _Atomic uint32_t studio_pcm_tx_revoked_drops;
 
     tailrtc_rtp_sender_t rtp_sender;
     tailrtc_rtp_sender_t audio_rtp_sender;
@@ -669,6 +680,7 @@ int tailrtc_sctp_dtls_send_cb(void *ctx, const uint8_t *buf, size_t len);
 void tailrtc_sctp_dc_open_cb(void *ctx, uint16_t stream_id, const char *label);
 void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                             const uint8_t *data, size_t len);
+void tailrtc_sctp_studio_tx_state_cb(void *ctx, int ready);
 void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                                     const uint8_t *data, size_t len);
 void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps);

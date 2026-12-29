@@ -231,6 +231,43 @@ void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
     rtc->config.on_datachannel_message(rtc->config.user_data, data, len);
 }
 
+void tailrtc_sctp_studio_tx_state_cb(void *ctx, int ready)
+{
+    tailrtc_t *rtc = (tailrtc_t *)ctx;
+    if (!rtc) return;
+    int allowed = ready && !atomic_load_explicit(&rtc->studio_pcm_tx_revoked, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire);
+    atomic_store_explicit(&rtc->studio_pcm_tx_stream_ready, allowed, memory_order_release);
+}
+
+static int studio_pcm_pending(const tailrtc_t *rtc)
+{
+    const tr_pcm_spsc *q = rtc->studio_pcm_tx_queue;
+    return q && atomic_load_explicit(&q->head, memory_order_acquire) !=
+                atomic_load_explicit(&q->tail, memory_order_relaxed);
+}
+
+/* I/O worker only: bounded per-iteration drain, control SCTP already ticked.
+ * Dropped or rejected PCM is not retried through the reliable data queue. */
+static void drain_studio_pcm(tailrtc_t *rtc)
+{
+    tr_pcm_spsc *q = rtc->studio_pcm_tx_queue;
+    if (!q) return;
+    uint8_t packet[TR_PCM_MAX_PACKET];
+    for (unsigned i = 0; i < 4u; ++i) {
+        int n = tr_pcm_spsc_pop(q, tailrtc_now_us(), rtc->studio_pcm_tx_max_age_us,
+                                 packet, sizeof(packet), NULL);
+        if (n <= 0) break;
+        if (!tailrtc_studio_pcm_tx_ready(rtc) || !rtc->sctp) {
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops, 1u, memory_order_relaxed);
+            continue;
+        }
+        if (tailrtc_sctp_try_send_studio_pcm(rtc->sctp, packet, (size_t)n, tailrtc_now_ms()) == 0)
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_handed, 1u, memory_order_relaxed);
+        else atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops, 1u, memory_order_relaxed);
+    }
+}
+
 void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                                     const uint8_t *data, size_t len)
 {
@@ -434,6 +471,7 @@ static void mark_ice_connected(tailrtc_t *rtc, int refresh_consent)
 
 static uint64_t compute_io_wait_us(const tailrtc_t *rtc, int tx_backpressure)
 {
+    if (studio_pcm_pending(rtc)) return 0u;
     uint64_t wait_us = 15000ULL;
     if (tx_backpressure == 3) {
         wait_us = (rtc->pacer_next_wait_us > 0ULL) ? rtc->pacer_next_wait_us : 200ULL;
@@ -734,6 +772,7 @@ static void *io_thread_main(void *arg)
             }
         }
 
+        drain_studio_pcm(rtc);
         tx_backpressure = tailrtc_drain_tx_slab(rtc);
 
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);

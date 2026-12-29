@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core]
+    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core, studio-pcm-native-queue]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -37,7 +37,7 @@ jobs:
           python3 tests/web_smoke.py
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-pcm-capture-core'
+    if: github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -56,7 +56,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core'
+    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

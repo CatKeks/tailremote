@@ -255,6 +255,50 @@ int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *fra
     return pkts;
 }
 
+int tailrtc_studio_pcm_tx_ready(const tailrtc_t *rtc)
+{
+    return rtc && rtc->studio_pcm_tx_queue &&
+        atomic_load_explicit(&rtc->connected, memory_order_acquire) &&
+        atomic_load_explicit(&rtc->studio_pcm_tx_stream_ready, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->studio_pcm_tx_revoked, memory_order_acquire) &&
+        !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire);
+}
+
+int tailrtc_studio_pcm_enqueue(tailrtc_t *rtc, const uint8_t *packet, size_t len)
+{
+    if (!rtc || !rtc->studio_pcm_tx_queue || !packet) return -1;
+    tr_pcm_format expected = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
+    int32_t samples[TR_PCM_SAMPLES];
+    tr_pcm_position pos;
+    if (!tr_pcm_decode(packet, len, expected, &pos, samples, TR_PCM_SAMPLES)) return -1;
+    if (!tailrtc_studio_pcm_tx_ready(rtc)) return -2;
+    if (!tr_pcm_spsc_push(rtc->studio_pcm_tx_queue, packet, len, tailrtc_now_us())) return -2;
+    atomic_fetch_add_explicit(&rtc->studio_pcm_tx_queued, 1u, memory_order_relaxed);
+    tailrtc_wake_io_thread(rtc);
+    return 0;
+}
+
+void tailrtc_studio_pcm_revoke_tx(tailrtc_t *rtc)
+{
+    if (!rtc) return;
+    atomic_store_explicit(&rtc->studio_pcm_tx_revoked, 1, memory_order_release);
+    atomic_store_explicit(&rtc->studio_pcm_tx_stream_ready, 0, memory_order_release);
+    tailrtc_wake_io_thread(rtc);
+}
+
+void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!rtc || !rtc->studio_pcm_tx_queue) return;
+    out->queued = atomic_load_explicit(&rtc->studio_pcm_tx_queued, memory_order_relaxed);
+    out->handed_to_dtls = atomic_load_explicit(&rtc->studio_pcm_tx_handed, memory_order_relaxed);
+    out->full_drops = atomic_load_explicit(&rtc->studio_pcm_tx_queue->full_drops, memory_order_relaxed);
+    out->stale_drops = atomic_load_explicit(&rtc->studio_pcm_tx_queue->stale_drops, memory_order_relaxed);
+    out->transport_drops = atomic_load_explicit(&rtc->studio_pcm_tx_transport_drops, memory_order_relaxed);
+    out->revoked_drops = atomic_load_explicit(&rtc->studio_pcm_tx_revoked_drops, memory_order_relaxed);
+}
+
 static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len, bool is_binary)
 {
     if (!rtc || !rtc->sctp || (!data && len > 0)) {

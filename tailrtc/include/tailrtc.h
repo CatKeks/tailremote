@@ -39,12 +39,15 @@ typedef struct tailrtc_config_s {
     uint8_t studio_pcm_rx_bits;
     void (*on_studio_pcm_packet)(void *user_data, uint32_t sequence, uint64_t frame_start,
                                  const int32_t *samples, size_t sample_count);
-    /* Experimental test-stage TX permission/profile. No capture or production
-     * send API uses this yet. An explicitly authorized session and negotiated
-     * profile are required; unset/invalid leaves native TX disabled. */
+    /* Experimental TX permission/profile. No automatic device capture. The
+     * session owner must negotiate and explicitly authorize TX; unset/invalid
+     * leaves native TX disabled. Queue capacity is a power of two (1..32),
+     * default 8; max queued age in microseconds default 20000 (1000..100000). */
     int studio_pcm_tx_enabled;
     uint32_t studio_pcm_tx_rate;
     uint8_t studio_pcm_tx_bits;
+    uint8_t studio_pcm_tx_queue_packets;
+    uint32_t studio_pcm_tx_max_age_us;
 } tailrtc_config_t;
 
 typedef struct tailrtc_video_frame_s {
@@ -164,6 +167,28 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
  */
 int tailrtc_send_datachannel(tailrtc_t *rtc, const char *utf8, size_t len);
 int tailrtc_send_datachannel_binary(tailrtc_t *rtc, const uint8_t *data, size_t len);
+
+/* Experimental Studio native PCM producer -> I/O handoff. Packet is exact TRP2
+ * for the authorized TX profile. Exactly ONE producer per session, no allocation
+ * or blocking queue lock. Stop/join the producer before session destruction.
+ * 0 queued (not guaranteed delivery), -1 invalid/disabled, -2 not ready/revoked/full.
+ * No audio device is opened here. Legacy Opus is independent.
+ */
+int tailrtc_studio_pcm_tx_ready(const tailrtc_t *rtc);
+int tailrtc_studio_pcm_enqueue(tailrtc_t *rtc, const uint8_t *packet, size_t len);
+/* Revoke TX permanently for this session (owner also stops its capture).
+ * Pending queue is discarded by the I/O worker. A datagram already handed to
+ * DTLS before revocation cannot be recalled; use a new session to reauthorize. */
+void tailrtc_studio_pcm_revoke_tx(tailrtc_t *rtc);
+typedef struct tailrtc_studio_pcm_stats_s {
+    uint32_t queued;
+    uint32_t handed_to_dtls;
+    uint32_t full_drops;
+    uint32_t stale_drops;
+    uint32_t transport_drops;
+    uint32_t revoked_drops;
+} tailrtc_studio_pcm_stats_t;
+void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats_t *out);
 
 #define TAILRTC_AUDIO_MAX_PAYLOAD 1200u
 

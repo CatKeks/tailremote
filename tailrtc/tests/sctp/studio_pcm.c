@@ -428,3 +428,44 @@ void test_studio_pcm_transmit_policy(void)
     }
     printf("Studio TX policy: PR negotiation, no PCM retransmits, safe FORWARD-TSN, control and backpressure, wrap: PASS\n");
 }
+
+void test_studio_pcm_session_queue_permission(void)
+{
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    const tr_pcm_format fmt = {48000u, 24u};
+    const tr_pcm_position pos = {0u, 0u};
+    int32_t samples[TR_PCM_SAMPLES] = {0};
+    uint8_t packet[TR_PCM_MAX_PACKET];
+    size_t len = tr_pcm_encode(packet, sizeof(packet), fmt, pos, samples, TR_PCM_SAMPLES);
+    CHECK(len == sizeof(packet));
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc && !tailrtc_studio_pcm_tx_ready(rtc));
+    CHECK(tailrtc_studio_pcm_enqueue(rtc, packet, len) == -1);
+    tailrtc_destroy(rtc);
+
+    cfg.studio_pcm_tx_enabled = 1;
+    cfg.studio_pcm_tx_rate = fmt.rate;
+    cfg.studio_pcm_tx_bits = fmt.bits;
+    cfg.studio_pcm_tx_queue_packets = 3u; /* invalid non-power-of-two */
+    rtc = tailrtc_create(&cfg);
+    CHECK(rtc && !tailrtc_studio_pcm_tx_ready(rtc));
+    CHECK(tailrtc_studio_pcm_enqueue(rtc, packet, len) == -1);
+    tailrtc_destroy(rtc);
+
+    cfg.studio_pcm_tx_queue_packets = 8u;
+    rtc = tailrtc_create(&cfg);
+    CHECK(rtc && !tailrtc_studio_pcm_tx_ready(rtc)); /* not negotiated/connected */
+    CHECK(tailrtc_studio_pcm_enqueue(rtc, packet, len) == -2);
+    CHECK(tailrtc_studio_pcm_enqueue(rtc, packet, len-1u) == -1);
+    tailrtc_studio_pcm_revoke_tx(rtc);
+    tailrtc_sctp_studio_tx_state_cb(rtc, 1); /* late/stale DCEP callback cannot re-enable */
+    CHECK(!tailrtc_studio_pcm_tx_ready(rtc));
+    CHECK(tailrtc_studio_pcm_enqueue(rtc, packet, len) == -2);
+    tailrtc_studio_pcm_stats_t stats;
+    tailrtc_studio_pcm_get_stats(rtc, &stats);
+    CHECK(stats.queued == 0u && stats.handed_to_dtls == 0u && stats.full_drops == 0u &&
+          stats.stale_drops == 0u && stats.transport_drops == 0u && stats.revoked_drops == 0u);
+    tailrtc_destroy(rtc);
+    printf("Studio session queue permission: pre-negotiation, invalid config, revoke: PASS\n");
+}
