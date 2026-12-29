@@ -2,6 +2,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef TAILRTC_WAN_BENCH_DIAG
+#include <stdio.h>
+#endif
 
 /* ---- CRC-32C (Castagnoli, reflected polynomial 0x82F63B78) ---- */
 static uint32_t s_crc32c_table[256];
@@ -229,6 +232,17 @@ void tailrtc_sctp_destroy(tailrtc_sctp_t *sctp)
     if (!sctp) {
         return;
     }
+#ifdef TAILRTC_WAN_BENCH_DIAG
+    if(sctp->cfg.studio_pcm_tx_enabled) {
+        fprintf(stderr,"wan_diag unsent=%u window=%u inflight=%u cwnd=%u peer=%u control=%u dtls=%u gap_sacks=%u gap_no_new=%u reneged=%u reneged_studio=%u fast_events=%u fast_abandoned=%u t3_events=%u t3_abandoned=%u min_cwnd=%u max_cwnd=%u max_flight=%u max_inflight=%u min_peer=%u min_limit=%u\n",
+            sctp->wan_diag.reject_unsent,sctp->wan_diag.reject_window,sctp->wan_diag.reject_inflight,
+            sctp->wan_diag.reject_cwnd,sctp->wan_diag.reject_peer,sctp->wan_diag.reject_control,sctp->wan_diag.reject_dtls,
+            sctp->wan_diag.gap_sacks,sctp->wan_diag.gap_no_new,sctp->wan_diag.reneged_slots,sctp->wan_diag.reneged_studio,
+            sctp->wan_diag.fast_events,sctp->wan_diag.fast_abandoned,sctp->wan_diag.t3_events,sctp->wan_diag.t3_abandoned,
+            sctp->wan_diag.min_cwnd,sctp->wan_diag.max_cwnd,sctp->wan_diag.max_flight,sctp->wan_diag.max_inflight,
+            sctp->wan_diag.min_peer,sctp->wan_diag.min_limit);
+    }
+#endif
     tailrtc_zeroize(sctp->cookie_secret, sizeof(sctp->cookie_secret));
     tailrtc_mutex_destroy(&sctp->tx_msg_lock);
     free(sctp);
@@ -542,6 +556,9 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
         if (sctp->tx_tail == sctp->tx_next_send) {
             sctp->t3_active = 0;
         } else {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+            sctp->wan_diag.t3_events++;
+#endif
             sctp->ssthresh = sctp->cwnd / 2u;
             if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) {
                 sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
@@ -553,6 +570,9 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
                  (rtx_budget > 0 || sctp->cfg.studio_pcm_tx_enabled); idx++) {
                 sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
                 if (c->pr_studio) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+                    if(!c->sacked&&!c->abandoned)sctp->wan_diag.t3_abandoned++;
+#endif
                     sctp_abandon_studio(sctp, c);
                 } else if (!c->sacked && rtx_budget > 0) {
                     (void)sctp_send_data_chunk(sctp, c);

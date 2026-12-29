@@ -23,11 +23,13 @@ from e2e.smoke.web_harness import find_chrome, launch_chrome
 ROOT=Path(__file__).resolve().parent.parent
 
 class Proxy:
-    def __init__(self,host_port,low,high,loss):
+    def __init__(self,host_port,low,high,loss,ordered):
         self.target=('127.0.0.1',host_port)
         self.front=self.bind()
         self.port=self.front.getsockname()[1]
         self.low,self.high,self.loss=low,high,loss
+        self.ordered=ordered
+        self.last_due={}
         self.rng=random.Random(137)
         self.backends={}
         self.pending=[]
@@ -54,6 +56,10 @@ class Proxy:
         if len(self.pending)>=8192: raise RuntimeError('proxy queue exceeded bounded capacity')
         self.serial+=1
         due=time.monotonic()+self.rng.uniform(self.low,self.high)/1000
+        if self.ordered:
+            key=(s.fileno(),dst)
+            due=max(due,self.last_due.get(key,0)+.000001)
+            self.last_due[key]=due
         heapq.heappush(self.pending,(due,self.serial,s,data,dst))
         self.max_pending=max(self.max_pending,len(self.pending))
     def loop(self):
@@ -107,7 +113,10 @@ class Server(http.server.ThreadingHTTPServer):
             lines=err.decode(errors='replace').splitlines()
             metric=next((l for l in lines if l.startswith('load_metrics ')),None)
             if metric is None:raise RuntimeError('missing native load counters')
-            return {k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',metric)}
+            native={k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',metric)}
+            diag=next((l for l in lines if l.startswith('wan_diag ')),None)
+            if diag is None:raise RuntimeError('missing benchmark-specific SCTP admission counters')
+            return native,{k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',diag)}
         finally:
             if p.poll() is None:p.kill();p.communicate()
     def close_proxy(self):
@@ -134,6 +143,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if uri.path!='/offer' or self.server.proc is not None:raise ValueError('wrong state')
             rate,bits=int(q['rate'][0]),int(q['bits'][0])
             low,high,loss=float(q['low'][0]),float(q['high'][0]),float(q['loss'][0])
+            ordered=q['ordered'][0]=='true'
             if rate not in (44100,48000) or bits not in (16,24) or not 0<=low<=high<=100 or not 0<=loss<=.02:
                 raise ValueError('invalid synthetic profile')
             n=int(self.headers.get('Content-Length',0))
@@ -152,7 +162,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if l.startswith('a=candidate:') and len(parts)>=8 and parts[2].lower()=='udp' and parts[4]=='127.0.0.1':
                     ports.add(int(parts[5]))
             if len(ports)!=1:raise ValueError('unexpected native ICE candidates')
-            proxy=Proxy(ports.pop(),low,high,loss)
+            proxy=Proxy(ports.pop(),low,high,loss,ordered)
             self.server.proxy=proxy
             rewritten=[]
             for l in lines:
@@ -166,7 +176,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(str(e).encode(),'text/plain',400)
 
 JS=r"""
-(async ({rate,bits,low,high,loss})=>{
+(async ({rate,bits,low,high,loss,ordered})=>{
   const {openStudioPCMChannel}=await import('/web/studio-pcm-channel.js');
   const {PCM_VERSION}=await import('/web/pcm-audio-wire.js');
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -195,7 +205,7 @@ JS=r"""
     if(!adapter)throw Error('fixture adapter');
     await pc.setLocalDescription(await pc.createOffer());
     await wait(()=>pc.iceGatheringState==='complete','ICE gather');
-    const url='/offer?'+new URLSearchParams({rate,bits,low,high,loss});
+    const url='/offer?'+new URLSearchParams({rate,bits,low,high,loss,ordered});
     const ans=await fetch(url,{method:'POST',body:pc.localDescription.sdp});
     const sdp=await ans.text();
     if(!ans.ok)throw Error('proxy answer failed');
@@ -230,10 +240,13 @@ def main():
     server=Server(args.host.resolve(strict=True))
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
     scenarios=[
-      dict(rate=44100,bits=16,low=0,high=0,loss=0),
-      dict(rate=48000,bits=24,low=25,high=25,loss=0),
-      dict(rate=44100,bits=16,low=25,high=70,loss=0),
-      dict(rate=48000,bits=24,low=25,high=70,loss=.005)]
+
+      dict(rate=44100,bits=16,low=0,high=0,loss=0,ordered=False),
+      dict(rate=48000,bits=24,low=25,high=25,loss=0,ordered=False),
+      dict(rate=44100,bits=16,low=70,high=70,loss=0,ordered=False),
+      dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=True),
+      dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=False),
+      dict(rate=48000,bits=24,low=25,high=70,loss=.005,ordered=False)]
     try:
         with tempfile.TemporaryDirectory(prefix='studio-wan-',ignore_cleanup_errors=True) as td:
             proc,ws=launch_chrome(find_chrome(args.chrome),Path(td))
@@ -251,8 +264,9 @@ def main():
                 else:raise RuntimeError('fixture page not ready')
                 for config in scenarios:
                     result=cdp.evaluate(f'({JS})({json.dumps(config)})',sid,timeout=60)
-                    native=server.finish();proxy=server.close_proxy()
-                    print('Studio real transport benchmark:',json.dumps({'scenario':config,'native':native,'browser':result,'proxy':proxy}),flush=True)
+                    native,diag=server.finish();proxy=server.close_proxy()
+                    print('Studio real transport benchmark:',json.dumps({'scenario':config,'native':native,'sctp':diag,'browser':result,'proxy':proxy}),flush=True)
+                    assert sum(diag[k] for k in ('unsent','window','inflight','cwnd','peer','control','dtls'))==native['transport_drop'], 'unclassified transport drop'
                     assert native['generated']==config['rate']*8//120
                     assert 0<result['received']<=native['handed']<=native['generated']
                     assert result['probes']==native['probes'],'reliable ordered probes did not all deliver'
@@ -265,6 +279,6 @@ def main():
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
     finally:
         server.abort();server.shutdown();server.server_close();t.join(3)
-    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (four controlled scenarios)')
+    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (six controlled scenarios; classified native admission)')
 
 if __name__=='__main__':main()

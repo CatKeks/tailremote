@@ -224,20 +224,45 @@ int tailrtc_sctp_try_send_studio_pcm(tailrtc_sctp_t *sctp, const uint8_t *data, 
     sctp_drain_user_queue(sctp, now_ms);
     sctp_flush_tx(sctp, now_ms);
     uint32_t limit = sctp->cwnd < sctp->peer_a_rwnd ? sctp->cwnd : sctp->peer_a_rwnd;
+#ifdef TAILRTC_WAN_BENCH_DIAG
+    if(!sctp->wan_diag.min_cwnd||sctp->cwnd<sctp->wan_diag.min_cwnd)sctp->wan_diag.min_cwnd=sctp->cwnd;
+    if(sctp->cwnd>sctp->wan_diag.max_cwnd)sctp->wan_diag.max_cwnd=sctp->cwnd;
+    if(sctp->flight_bytes>sctp->wan_diag.max_flight)sctp->wan_diag.max_flight=sctp->flight_bytes;
+    if(sctp->studio_inflight>sctp->wan_diag.max_inflight)sctp->wan_diag.max_inflight=sctp->studio_inflight;
+    if(!sctp->wan_diag.min_peer||sctp->peer_a_rwnd<sctp->wan_diag.min_peer)sctp->wan_diag.min_peer=sctp->peer_a_rwnd;
+    if(!sctp->wan_diag.min_limit||limit<sctp->wan_diag.min_limit)sctp->wan_diag.min_limit=limit;
+#endif
     if (sctp->tx_head != sctp->tx_next_send ||
         sctp->tx_head - sctp->tx_tail >= SCTP_TX_WINDOW - SCTP_STUDIO_MAX_INFLIGHT ||
         sctp->studio_inflight >= SCTP_STUDIO_MAX_INFLIGHT ||
         limit < SCTP_STUDIO_CONTROL_RESERVE ||
-        len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) return -2;
+        len + sctp->flight_bytes > limit - SCTP_STUDIO_CONTROL_RESERVE) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+        if(sctp->tx_head!=sctp->tx_next_send)sctp->wan_diag.reject_unsent++;
+        else if(sctp->tx_head-sctp->tx_tail>=SCTP_TX_WINDOW-SCTP_STUDIO_MAX_INFLIGHT)sctp->wan_diag.reject_window++;
+        else if(sctp->studio_inflight>=SCTP_STUDIO_MAX_INFLIGHT)sctp->wan_diag.reject_inflight++;
+        else if(sctp->peer_a_rwnd<sctp->cwnd)sctp->wan_diag.reject_peer++;
+        else sctp->wan_diag.reject_cwnd++;
+#endif
+        return -2;
+    }
     tailrtc_mutex_lock(&sctp->tx_msg_lock);
     int pending = sctp->tx_msg_head != sctp->tx_msg_tail;
     tailrtc_mutex_unlock(&sctp->tx_msg_lock);
-    if (pending) return -2;
+    if (pending) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+        sctp->wan_diag.reject_control++;
+#endif
+        return -2;
+    }
     sctp_tx_chunk_t *c = sctp_alloc_tx_chunk(sctp, sctp->studio_pcm_stream_id, 0u, SCTP_PPID_BINARY,
                                            (uint16_t)len, SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E | SCTP_DATA_FLAG_U);
     c->pr_studio = 1u;
     memcpy(c->data, data, len);
     if (sctp_send_data_chunk(sctp, c) <= 0) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+        sctp->wan_diag.reject_dtls++;
+#endif
         sctp->tx_head--;
         sctp->next_tsn--;
         return -2;
@@ -834,6 +859,10 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
         if (c->sacked == 2u) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+            sctp->wan_diag.reneged_slots++;
+            if(c->pr_studio)sctp->wan_diag.reneged_studio++;
+#endif
             c->sacked = 0u;
             sctp->flight_bytes += c->len;
             reneged = 1;
@@ -846,6 +875,10 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 
     int studio_fast_loss = 0;
     if (num_gaps > 0) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+        sctp->wan_diag.gap_sacks++;
+        if(!newly_acked_bytes)sctp->wan_diag.gap_no_new++;
+#endif
         int fast_rtx_budget = 8;
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send && fast_rtx_budget > 0; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
@@ -854,6 +887,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
                 if (c->miss_indications == 3u) {
                     if (c->pr_studio) {
                         sctp_abandon_studio(sctp, c);
+#ifdef TAILRTC_WAN_BENCH_DIAG
+                        sctp->wan_diag.fast_abandoned++;
+#endif
                         studio_fast_loss = 1;
                     } else {
                         (void)sctp_send_data_chunk(sctp, c);
@@ -878,6 +914,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     }
 
     if (studio_fast_loss) {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+        sctp->wan_diag.fast_events++;
+#endif
         sctp->ssthresh = sctp->cwnd / 2u;
         if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
         sctp->cwnd = sctp->ssthresh;

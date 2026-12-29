@@ -118,6 +118,15 @@ struct tailrtc_sctp_s {
     uint8_t forward_pending;
     uint32_t forward_tsn;
     uint64_t forward_due_ms;
+#ifdef TAILRTC_WAN_BENCH_DIAG
+    /* Disposable benchmark-only instrumentation. I/O-thread counters read
+     * only at destruction; no production ABI or policy change. */
+    struct {
+        uint32_t reject_unsent,reject_window,reject_inflight,reject_cwnd,reject_peer,reject_control,reject_dtls;
+        uint32_t gap_sacks,gap_no_new,reneged_slots,reneged_studio,fast_events,fast_abandoned,t3_events,t3_abandoned;
+        uint32_t min_cwnd,max_cwnd,max_flight,max_inflight,min_peer,min_limit;
+    } wan_diag;
+#endif
 
     uint8_t cookie_secret[32];
     uint8_t peer_cookie[512];
