@@ -587,6 +587,15 @@ struct tailrtc_s {
     _Atomic uint32_t studio_pcm_tx_transport_drops;
     _Atomic uint32_t studio_pcm_tx_revoked_drops;
     _Atomic uint32_t studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_COUNT];
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    /* Consumer-only retry deadline; metrics read atomically by lab fixture. */
+    uint64_t studio_pcm_retry_due_us;
+    _Atomic uint32_t studio_pcm_retry_deferrals;
+    _Atomic uint32_t studio_pcm_retry_attempts;
+    _Atomic uint32_t studio_pcm_retry_recovered;
+    _Atomic uint32_t studio_pcm_retry_expired;
+    _Atomic uint32_t studio_pcm_retry_max_age_us;
+#endif
 
     tailrtc_rtp_sender_t rtp_sender;
     tailrtc_rtp_sender_t audio_rtp_sender;

@@ -251,6 +251,14 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->studio_pcm_tx_transport_drops, 0u);
     atomic_init(&rtc->studio_pcm_tx_revoked_drops, 0u);
     for(unsigned i=0;i<TAILRTC_STUDIO_ADMIT_COUNT;i++)atomic_init(&rtc->studio_pcm_tx_admission_drops[i],0u);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    rtc->studio_pcm_retry_due_us=0u;
+    atomic_init(&rtc->studio_pcm_retry_deferrals,0u);
+    atomic_init(&rtc->studio_pcm_retry_attempts,0u);
+    atomic_init(&rtc->studio_pcm_retry_recovered,0u);
+    atomic_init(&rtc->studio_pcm_retry_expired,0u);
+    atomic_init(&rtc->studio_pcm_retry_max_age_us,0u);
+#endif
     tr_pcm_format tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
     if (rtc->config.studio_pcm_tx_enabled && tr_pcm_tx_profile_valid(tx_format,rtc->config.studio_pcm_tx_version,rtc->config.studio_pcm_tx_frames) &&
         (rtc->config.studio_pcm_tx_version!=TR_PCM_LONG_VERSION || !rtc->config.on_studio_pcm_packet)) {

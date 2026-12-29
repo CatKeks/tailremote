@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(TAILRTC_CRYPTO_BACKEND "mbedtls" CACHE STRING "Crypto/DTLS backend: mbedtls or openssl")
 option(TAILRTC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TAILRTC_BUILD_TESTS "Build TailRTC C unit tests" ON)
+option(TAILRTC_TEST_STUDIO_FRESH_RETRY "Lab-only experiment: retry fresh PCM admission" OFF)
 option(TAILRTC_DTLS_SERVER_ONLY "Build TailRTC with DTLS server role only (size optimization)" OFF)
 
 if(TAILRTC_CRYPTO_BACKEND STREQUAL "openssl")
@@ -95,6 +96,12 @@ else()
 endif()
 
 add_library(tailrtc STATIC ${TAILRTC_SOURCES})
+if(TAILRTC_TEST_STUDIO_FRESH_RETRY)
+    if(NOT TAILRTC_BUILD_TESTS)
+        message(FATAL_ERROR "PCM retry experiment is restricted to test builds")
+    endif()
+    target_compile_definitions(tailrtc PUBLIC TAILRTC_TEST_STUDIO_FRESH_RETRY=1)
+endif()
 
 target_include_directories(tailrtc
     PUBLIC include

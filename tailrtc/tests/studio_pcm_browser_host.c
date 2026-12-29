@@ -208,6 +208,14 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx,const char *media_path)
             generated,(unsigned long long)generated_us,admitted,stats.handed_to_dtls,stats.full_drops,
             stats.stale_drops,stats.transport_drops,stats.revoked_drops,stats.cwnd_drops,stats.flight_drops,
             stats.peer_drops,stats.control_drops,stats.dtls_drops,stats.other_drops,atomic_load(&fx->probes));
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    fprintf(stderr,"retry_metrics variant=1 deferrals=%u attempts=%u recovered=%u expired=%u max_age_us=%u\n",
+            stats.retry_deferrals,stats.retry_attempts,stats.retry_recovered,stats.retry_expired,stats.retry_max_age_us);
+    CHECK(stats.retry_recovered<=stats.retry_deferrals && stats.retry_expired<=stats.retry_deferrals &&
+          stats.retry_max_age_us<=20000u);
+#else
+    fprintf(stderr,"retry_metrics variant=0 deferrals=0 attempts=0 recovered=0 expired=0 max_age_us=0\n");
+#endif
     tailrtc_stats_t media_stats;
     tailrtc_get_stats(rtc,&media_stats);
     fprintf(stderr,"load_media video_attempts=%u video_enqueued=%u video_rejected=%u video_packets=%llu video_bytes=%llu video_frames=%llu opus_attempts=%u opus_queued=%u opus_packets=%llu opus_bytes=%llu video_slab_drops=%llu probe_acks=%u\n",

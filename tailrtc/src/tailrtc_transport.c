@@ -259,6 +259,71 @@ static int studio_pcm_pending(const tailrtc_t *rtc)
 
 /* I/O worker only: bounded per-iteration drain, control SCTP already ticked.
  * Dropped or rejected PCM is not retried through the reliable data queue. */
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+#define STUDIO_FRESH_RETRY_INTERVAL_US 2000u
+/*
+ * Lab-only admission retry. No TSN has been allocated for CWND/flight
+ * rejection. The fresh SPSC head remains in its existing slot, so neither
+ * memory nor age limits grow, and no transmitted media is ever retried.
+ * Stop on control, peer window, DTLS or other failures, exactly like baseline.
+ * A nonzero retry deadline is consumer-owned; the wait never busy-spins on
+ * a rejected packet. Existing I/O control/Opus/video drains remain unchanged.
+ */
+static void drain_studio_pcm(tailrtc_t *rtc)
+{
+    tr_pcm_spsc *q=rtc->studio_pcm_tx_queue;
+    if(!q)return;
+    if(rtc->studio_pcm_retry_due_us && tailrtc_studio_pcm_tx_ready(rtc) &&
+       tailrtc_now_us()<rtc->studio_pcm_retry_due_us)return;
+    uint8_t packet[TR_PCM_TX_MAX_PACKET];
+    for(unsigned i=0;i<4u;i++){
+        uint64_t now=tailrtc_now_us(),enqueue_us=0;
+        uint32_t tail_before=atomic_load_explicit(&q->tail,memory_order_relaxed);
+        int was_retry=rtc->studio_pcm_retry_due_us!=0;
+        int n=tr_pcm_spsc_peek_fresh(q,now,rtc->studio_pcm_tx_max_age_us,packet,sizeof(packet),&enqueue_us);
+        // Peek may have expired the previously deferred slot. Its existing
+        // stale counter is authoritative; separate lab metrics explain it.
+        if(was_retry&&atomic_load_explicit(&q->tail,memory_order_relaxed)!=tail_before){
+            atomic_fetch_add_explicit(&rtc->studio_pcm_retry_expired,1u,memory_order_relaxed);
+            rtc->studio_pcm_retry_due_us=0;
+            was_retry=0;
+        }
+        if(n<=0)break;
+        if(!tailrtc_studio_pcm_tx_ready(rtc)||!rtc->sctp){
+            tr_pcm_spsc_consume_peeked(q);
+            rtc->studio_pcm_retry_due_us=0;
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_revoked_drops,1u,memory_order_relaxed);
+            continue;
+        }
+        tailrtc_studio_admit_reason_t reason=TAILRTC_STUDIO_ADMIT_OTHER;
+        if(was_retry)atomic_fetch_add_explicit(&rtc->studio_pcm_retry_attempts,1u,memory_order_relaxed);
+        if(tailrtc_sctp_try_send_studio_pcm_reason(rtc->sctp,packet,(size_t)n,tailrtc_now_ms(),&reason)==0){
+            tr_pcm_spsc_consume_peeked(q);
+            rtc->studio_pcm_retry_due_us=0;
+            if(was_retry){
+                const uint32_t age=(uint32_t)(now-enqueue_us);
+                uint32_t prev=atomic_load_explicit(&rtc->studio_pcm_retry_max_age_us,memory_order_relaxed);
+                if(age>prev)atomic_store_explicit(&rtc->studio_pcm_retry_max_age_us,age,memory_order_relaxed);
+                atomic_fetch_add_explicit(&rtc->studio_pcm_retry_recovered,1u,memory_order_relaxed);
+            }
+            atomic_fetch_add_explicit(&rtc->studio_pcm_tx_handed,1u,memory_order_relaxed);
+            continue;
+        }
+        const uint64_t after=tailrtc_now_us();
+        if((reason==TAILRTC_STUDIO_ADMIT_CWND||reason==TAILRTC_STUDIO_ADMIT_FLIGHT)&&
+           after>=enqueue_us && after-enqueue_us+STUDIO_FRESH_RETRY_INTERVAL_US<=rtc->studio_pcm_tx_max_age_us){
+            if(!was_retry)atomic_fetch_add_explicit(&rtc->studio_pcm_retry_deferrals,1u,memory_order_relaxed);
+            rtc->studio_pcm_retry_due_us=after+STUDIO_FRESH_RETRY_INTERVAL_US;
+            break;
+        }
+        tr_pcm_spsc_consume_peeked(q);
+        rtc->studio_pcm_retry_due_us=0;
+        if(reason<=TAILRTC_STUDIO_ADMIT_OK||reason>=TAILRTC_STUDIO_ADMIT_COUNT)reason=TAILRTC_STUDIO_ADMIT_OTHER;
+        atomic_fetch_add_explicit(&rtc->studio_pcm_tx_admission_drops[reason],1u,memory_order_relaxed);
+        atomic_fetch_add_explicit(&rtc->studio_pcm_tx_transport_drops,1u,memory_order_relaxed);
+    }
+}
+#else
 static void drain_studio_pcm(tailrtc_t *rtc)
 {
     tr_pcm_spsc *q = rtc->studio_pcm_tx_queue;
@@ -283,6 +348,8 @@ static void drain_studio_pcm(tailrtc_t *rtc)
         }
     }
 }
+
+#endif
 
 void tailrtc_sctp_studio_pcm_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                                     const uint8_t *data, size_t len)
@@ -492,7 +559,16 @@ static void mark_ice_connected(tailrtc_t *rtc, int refresh_consent)
 
 static uint64_t compute_io_wait_us(const tailrtc_t *rtc, int tx_backpressure)
 {
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    uint64_t retry_wait_us=0u;
+    if(studio_pcm_pending(rtc)){
+        const uint64_t now=tailrtc_now_us();
+        if(!tailrtc_studio_pcm_tx_ready(rtc)||rtc->studio_pcm_retry_due_us<=now)return 0u;
+        retry_wait_us=rtc->studio_pcm_retry_due_us-now;
+    }
+#else
     if (studio_pcm_pending(rtc)) return 0u;
+#endif
     uint64_t wait_us = 15000ULL;
     if (tx_backpressure == 3) {
         wait_us = (rtc->pacer_next_wait_us > 0ULL) ? rtc->pacer_next_wait_us : 200ULL;
@@ -505,6 +581,9 @@ static uint64_t compute_io_wait_us(const tailrtc_t *rtc, int tx_backpressure)
         if (sctp_ms == 0ULL) return 0ULL;
         if (sctp_ms < 15ULL && sctp_ms * 1000ULL < wait_us) wait_us = sctp_ms * 1000ULL;
     }
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    if(retry_wait_us&&retry_wait_us<wait_us)wait_us=retry_wait_us;
+#endif
     return wait_us;
 }
 

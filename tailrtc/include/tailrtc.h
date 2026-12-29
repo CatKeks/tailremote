@@ -208,6 +208,9 @@ typedef struct tailrtc_studio_pcm_stats_s {
     uint32_t control_drops;
     uint32_t dtls_drops;
     uint32_t other_drops;
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    uint32_t retry_deferrals, retry_attempts, retry_recovered, retry_expired, retry_max_age_us;
+#endif
 } tailrtc_studio_pcm_stats_t;
 void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats_t *out);
 

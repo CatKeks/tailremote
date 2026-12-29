@@ -100,4 +100,40 @@ static inline int tr_pcm_spsc_pop(tr_pcm_spsc *q, uint64_t now_us, uint64_t max_
     return 0;
 }
 
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+/* Lab-only: consumer holds the current head in its original SPSC slot.
+ * It may retry pre-allocation admission while the original age is valid.
+ * Producer cannot overwrite the held slot. Peek still expires stale items. */
+static inline int tr_pcm_spsc_peek_fresh(tr_pcm_spsc *q, uint64_t now_us, uint64_t max_age_us,
+                                  uint8_t *out, size_t out_capacity, uint64_t *enqueue_us) {
+    if (!q || !out || !q->capacity || q->capacity > TR_PCM_SPSC_MAX_CAPACITY) return -1;
+    /* At most one queue's capacity is inspected per call even while a producer
+     * concurrently fills newly freed slots. */
+    for (uint32_t i = 0; i < q->capacity; ++i) {
+        uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+        uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+        if (tail == head) return 0;
+        const tr_pcm_spsc_item *item = &q->items[tail & (q->capacity - 1u)];
+        if (now_us < item->enqueue_us) return 0;
+        if (now_us - item->enqueue_us > max_age_us) {
+            atomic_fetch_add_explicit(&q->stale_drops, 1u, memory_order_relaxed);
+            atomic_store_explicit(&q->tail, tail + 1u, memory_order_release);
+            continue;
+        }
+        if (item->len > out_capacity) return -1;
+        size_t len = item->len;
+        memcpy(out, item->payload, len);
+        if (enqueue_us) *enqueue_us = item->enqueue_us;
+        return (int)len;
+    }
+    return 0;
+}
+
+/* Called by the one consumer only after a successful peek; no intervening peek. */
+static inline void tr_pcm_spsc_consume_peeked(tr_pcm_spsc *q) {
+    uint32_t tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
+    atomic_store_explicit(&q->tail,tail+1u,memory_order_release);
+}
+#endif
+
 #endif

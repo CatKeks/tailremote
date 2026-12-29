@@ -1,0 +1,45 @@
+name: Studio PCM fresh admission A/B (lab only)
+on:
+  push:
+    branches: [studio-pcm-fresh-retry-lab]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - bits: 16
+            rounds: 2
+          - bits: 24
+            rounds: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build exact baseline and bounded lab candidate
+        run: |
+          cmake -S tailrtc -B "$RUNNER_TEMP/base" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/base" -j2
+          cmake -S tailrtc -B "$RUNNER_TEMP/candidate" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_TEST_STUDIO_FRESH_RETRY=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/candidate" -j2
+      - name: SCTP regression and held-head queue safety
+        run: |
+          ctest --test-dir "$RUNNER_TEMP/base" -R '^test_sctp$' --output-on-failure --timeout 120
+          ctest --test-dir "$RUNNER_TEMP/candidate" -R '^test_sctp$' --output-on-failure --timeout 120
+          cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -DTAILRTC_TEST_STUDIO_FRESH_RETRY tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/pcm-wire-retry"
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-wire-retry"
+      - name: Synthetic encoded media dependency
+        run: python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/flight-deps" imageio-ffmpeg==0.6.0
+      - name: Actual native/Chromium A/B, mixed audio/video/control
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/flight-deps${PYTHONPATH:+:$PYTHONPATH}" python3 tests/studio_pcm_fresh_retry_lab.py --baseline "$RUNNER_TEMP/base/studio_pcm_browser_host" --candidate "$RUNNER_TEMP/candidate/studio_pcm_browser_host" --bits ${{ matrix.bits }} --rounds ${{ matrix.rounds }} --report "$RUNNER_TEMP/fresh-retry-${{ matrix.bits }}.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fresh-retry-metrics-${{ matrix.bits }}-${{ github.sha }}
+          path: ${{ runner.temp }}/fresh-retry-${{ matrix.bits }}.json
+          if-no-files-found: warn

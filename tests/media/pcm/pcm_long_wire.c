@@ -69,6 +69,24 @@ int main(int argc,char **argv) {
         assert(tr_pcm_spsc_push(&q,packet,len,1));
         assert(tr_pcm_spsc_pop(&q,2,20000,copy,sizeof(copy),NULL)==984);
         assert(memcmp(copy,packet,len)==0);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+        assert(tr_pcm_spsc_init_version(&q,2,3));
+        assert(tr_pcm_spsc_push(&q,packet,len,1000));
+        packet[4]^=1u;
+        assert(tr_pcm_spsc_push(&q,packet,len,2000));
+        assert(!tr_pcm_spsc_push(&q,packet,len,3000)); // original cap, no overwrite
+        uint64_t stamp=0;
+        assert(tr_pcm_spsc_peek_fresh(&q,5000,20000,copy,sizeof(copy),&stamp)==984&&stamp==1000);
+        uint8_t held[TR_PCM_TX_MAX_PACKET];
+        memcpy(held,copy,len);
+        assert(tr_pcm_spsc_peek_fresh(&q,19000,20000,copy,sizeof(copy),&stamp)==984&&stamp==1000);
+        assert(!memcmp(copy,held,len)); // retry never renews queue age or changes data
+        assert(tr_pcm_spsc_peek_fresh(&q,21001,20000,copy,sizeof(copy),&stamp)==984&&stamp==2000);
+        assert(atomic_load(&q.stale_drops)==1u && !memcmp(copy,packet,len)); // head expired
+        tr_pcm_spsc_consume_peeked(&q);
+        assert(tr_pcm_spsc_pop(&q,22000,20000,copy,sizeof(copy),NULL)==0);
+        packet[4]^=1u;
+#endif
         len=tr_pcm_encode(packet,sizeof(packet),f,pos,samples,TR_PCM_SAMPLES);
         assert(len==tr_pcm_packet_size(f));
         assert(!tr_pcm_spsc_push(&q,packet,len,3));

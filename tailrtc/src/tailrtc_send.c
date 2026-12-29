@@ -329,6 +329,13 @@ void tailrtc_studio_pcm_get_stats(const tailrtc_t *rtc, tailrtc_studio_pcm_stats
     out->control_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_CONTROL],memory_order_relaxed);
     out->dtls_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_DTLS],memory_order_relaxed);
     out->other_drops = atomic_load_explicit(&rtc->studio_pcm_tx_admission_drops[TAILRTC_STUDIO_ADMIT_OTHER],memory_order_relaxed);
+#ifdef TAILRTC_TEST_STUDIO_FRESH_RETRY
+    out->retry_deferrals=atomic_load_explicit(&rtc->studio_pcm_retry_deferrals,memory_order_relaxed);
+    out->retry_attempts=atomic_load_explicit(&rtc->studio_pcm_retry_attempts,memory_order_relaxed);
+    out->retry_recovered=atomic_load_explicit(&rtc->studio_pcm_retry_recovered,memory_order_relaxed);
+    out->retry_expired=atomic_load_explicit(&rtc->studio_pcm_retry_expired,memory_order_relaxed);
+    out->retry_max_age_us=atomic_load_explicit(&rtc->studio_pcm_retry_max_age_us,memory_order_relaxed);
+#endif
 }
 
 struct tailrtc_studio_source_s {
