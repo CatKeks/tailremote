@@ -34,13 +34,13 @@ impl Material{
   Ok(Self{ca:ca.der().clone(),server:issue(true)?,client:issue(false)?})
  }
  fn roots(&self)->Result<RootCertStore>{let mut r=RootCertStore::empty();r.add(self.ca.clone())?;Ok(r)}
+ /// Export only server credentials via the inherited anonymous stdin pipe.
+ /// Never serialize the client private key or log/store these bytes.
+ pub fn server_bundle(&self)->[Vec<u8>;3]{
+  [self.ca.as_ref().to_vec(),self.server.cert.as_ref().to_vec(),self.server.key.clone()]
+ }
  pub fn server_config(&self,reorder_tolerant:bool)->Result<ServerConfig>{
-  let verifier=WebPkiClientVerifier::builder(Arc::new(self.roots()?)).build()?;
-  let mut tls=rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-   .with_client_cert_verifier(verifier).with_single_cert(vec![self.server.cert.clone()],self.server.key())?;
-  tls.alpn_protocols=vec![ALPN.to_vec()];tls.max_early_data_size=0;tls.send_tls13_tickets=0;
-  let mut c=ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-  c.transport_config(Arc::new(transport(reorder_tolerant)));Ok(c)
+  server_config_from_bundle(self.server_bundle(),reorder_tolerant)
  }
  pub fn client_config(&self,identity:Option<&Self>,reorder_tolerant:bool)->Result<ClientConfig>{
   let b=rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
@@ -50,6 +50,18 @@ impl Material{
   let mut c=ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
   c.transport_config(Arc::new(transport(reorder_tolerant)));Ok(c)
  }
+}
+/// Import private ephemeral server credentials from the parent process.
+pub fn server_config_from_bundle(bundle:[Vec<u8>;3],reorder_tolerant:bool)->Result<ServerConfig>{
+ let [ca,cert,key]=bundle;
+ if [ca.len(),cert.len(),key.len()].into_iter().any(|n|n==0||n>16384){bail!("ephemeral identity bundle length")}
+ let mut roots=RootCertStore::empty();roots.add(CertificateDer::from(ca))?;
+ let verifier=WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
+ let mut tls=rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+  .with_client_cert_verifier(verifier).with_single_cert(vec![CertificateDer::from(cert)],PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)))?;
+ tls.alpn_protocols=vec![ALPN.to_vec()];tls.max_early_data_size=0;tls.send_tls13_tickets=0;
+ let mut c=ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+ c.transport_config(Arc::new(transport(reorder_tolerant)));Ok(c)
 }
 fn transport(reorder_tolerant:bool)->TransportConfig{
  let mut t=TransportConfig::default();

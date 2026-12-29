@@ -694,11 +694,11 @@ fn paint_session(
 
     let pill_h = (l.status_hud.h - s(10)).max(s(18));
     let pill_y = (l.status_hud.h - pill_h) / 2;
-    let badge_r = Rect::new(s(8), pill_y, s(96), pill_h);
+    let badge_r = Rect::new(s(8), pill_y, s(if app.loopback_demo { 134 } else { 96 }), pill_h);
     draw_pill(
         hdc,
         badge_r,
-        if app.telemetry.running { "LOCAL DEMO" } else { "IDLE · OFFLINE" },
+        if app.loopback_demo { "QUIC LOOPBACK" } else if app.telemetry.running { "LOCAL DEMO" } else { "IDLE · OFFLINE" },
         fonts.caption,
         if app.telemetry.running { palette::ACCENT_TEAL_BG } else { palette::DEMO_BG },
         if app.telemetry.running { palette::ACCENT_TEAL_BORDER } else { palette::DEMO_BORDER },
@@ -761,7 +761,7 @@ fn paint_session(
     let hud_w = (rx - hud_x - s(6)).max(0);
     if hud_w > s(120) {
         let out_tag = if app.settings.use_null_audio_ci { "Null CI" } else { "WASAPI" };
-        let hud_txt = if !app.telemetry.running {
+        let hud_txt = if app.loopback_demo { format!("{} · {:.0} FPS · Null CI", app.loopback_status, app.telemetry.achieved_fps) } else if !app.telemetry.running {
             format!("Offline · {} ({})", app.settings.requested_format_short(), out_tag)
         } else if app.diagnostics_visible {
             format!(
@@ -1385,6 +1385,26 @@ fn analyze_bgr24(pixels: &[u8], w: usize, h: usize, row_stride: usize) -> (f64, 
 /// retries via `PW_CLIENTONLY` (`WM_PRINTCLIENT`) if DWM composition returned blank,
 /// and enforces non-blank meaningful variation before writing the BMP.
 pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<CaptureSummary, String> {
+    capture_window_bmp_impl(hwnd,path,false)
+}
+/// Only for the explicit isolated loopback CI mode: verify the D3D-rendered
+/// synthetic color stage, not merely the GDI chrome. Some PrintWindow paths
+/// omit the swap chain, so fall back to the visible window's exact client
+/// rectangle on the CI desktop. Never used in the ordinary local demo.
+pub fn capture_loopback_window_bmp(hwnd: HWND,path:&str)->Result<CaptureSummary,String>{
+    capture_window_bmp_impl(hwnd,path,true)
+}
+fn stage_chroma(px:&[u8],w:usize,h:usize,stride:usize)->f64{
+    let mut total=0usize;let mut chroma=0usize;
+    for y in (h/8..7*h/8).step_by(8){let row=&px[y*stride..];
+        for x in (w/6..5*w/6).step_by(8){
+            let v=[row[3*x],row[3*x+1],row[3*x+2]];total+=1;
+            if v.iter().max().unwrap()-v.iter().min().unwrap()>25{chroma+=1;}
+        }
+    }
+    chroma as f64/total.max(1) as f64
+}
+fn capture_window_bmp_impl(hwnd: HWND, path: &str, stage:bool) -> Result<CaptureSummary, String> {
     if hwnd.is_null() {
         return Err("NULL hwnd".to_string());
     }
@@ -1468,6 +1488,16 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<CaptureSummary, Stri
             }
         }
 
+        if stage && (lines==0||stage_chroma(&pixels,cli_w as usize,cli_h as usize,row_stride)<0.10){
+            let screen_dc=GetDC(std::ptr::null_mut());
+            if !screen_dc.is_null(){
+                if BitBlt(crop_dc,0,0,cli_w,cli_h,screen_dc,origin.x,origin.y,SRCCOPY|0x40000000)!=0{
+                    let n=GetDIBits(crop_dc,crop_bmp,0,cli_h as u32,pixels.as_mut_ptr() as *mut _,&mut bmi,DIB_RGB_COLORS);
+                    if n>0{lines=n;(non_black,distinct)=analyze_bgr24(&pixels,cli_w as usize,cli_h as usize,row_stride);}
+                }
+                ReleaseDC(std::ptr::null_mut(),screen_dc);
+            }
+        }
         SelectObject(crop_dc, old_crop);
         DeleteObject(crop_bmp);
         DeleteDC(crop_dc);
@@ -1476,6 +1506,9 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<CaptureSummary, Stri
         DeleteDC(full_dc);
         ReleaseDC(hwnd, wnd_dc);
 
+        if stage && (lines==0||stage_chroma(&pixels,cli_w as usize,cli_h as usize,row_stride)<0.10){
+            return Err(format!("Actual loopback video stage screenshot is unavailable: {path}"));
+        }
         if lines == 0 {
             return Err(format!("GetDIBits failed capturing {path}"));
         }

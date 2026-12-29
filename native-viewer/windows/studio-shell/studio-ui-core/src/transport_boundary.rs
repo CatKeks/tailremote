@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKind {
     LocalSyntheticDemo,
+    LocalQuicDemo,
     LiveTransport,
 }
 
@@ -30,6 +31,9 @@ pub enum TransportAudioIntegrity {
     PcmExact,
     FecRecovered,
     OpusRepair,
+    OpusPlc,
+    Fade,
+    Muted,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

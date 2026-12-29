@@ -267,6 +267,8 @@ pub struct StudioAppState {
     pub settings: AudioSettings,
     pub telemetry: FfiTelemetry,
     pub status_notice: String,
+    pub loopback_demo: bool,
+    pub loopback_status: String,
     pub dirty: bool,
 }
 
@@ -327,6 +329,8 @@ impl StudioAppState {
             next_source_id: 3,
             settings: AudioSettings::default(),
             telemetry: FfiTelemetry::default(),
+            loopback_demo: false,
+            loopback_status: String::new(),
             status_notice: "Local native shell ready. No network ports open.".to_string(),
             dirty: true,
         }

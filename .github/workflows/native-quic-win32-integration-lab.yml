@@ -1,0 +1,150 @@
+name: Native Win32 encrypted localhost integration lab
+
+on:
+  push:
+    branches: [native-quic-win32-integration-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-quic-win32-integration-lab
+  cancel-in-progress: true
+
+jobs:
+  loopback-process:
+    name: Independent authenticated host/viewer and actual H264 decoder (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned Rust/Quinn/libopus/OpenH264 and independent processes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p ci-reports
+          cd native-hybrid-lab
+          cargo fetch --locked
+          cargo test --locked --release --features loopback -- --nocapture | tee ../ci-reports/loopback-linux.log
+          cargo run --locked --release --features h264-fixture -- --adapter-smoke | tee ../ci-reports/adapter-regression-linux.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: independent-loopback-linux-reports
+          path: ci-reports/
+          retention-days: 7
+
+  windows-viewer:
+    name: Real MF decode + D3D11 WARP rendering + null PCM through existing Win32 shell
+    runs-on: windows-2022
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build exact baseline C ABI DLL and C/C++ regressions
+        shell: pwsh
+        run: |
+          cmake -S native-viewer/windows -B build-native-viewer -G "Visual Studio 17 2022" -A x64 -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
+          cmake --build build-native-viewer --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "C ABI DLL build failed" }
+          ctest --test-dir build-native-viewer -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Native viewer regressions failed" }
+      - name: Build independent child host and exact Rust Win32 MediaSink bridge
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ci-reports | Out-Null
+          $env:CARGO_TARGET_DIR = Join-Path (Get-Location) "build-native-rust"
+          $env:TRV_LIB_DIR = (Resolve-Path "build-native-viewer/Release").Path
+          $env:PATH = "$env:TRV_LIB_DIR;$env:PATH"
+          cargo fetch --locked --manifest-path native-hybrid-lab/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Locked transport graph" }
+          cargo test --locked --release --features loopback --manifest-path native-hybrid-lab/Cargo.toml --test loopback_process -- --nocapture | Tee-Object ci-reports/loopback-windows.log
+          if ($LASTEXITCODE -ne 0) { throw "Independent process regression" }
+          cargo build --locked --release --features loopback --manifest-path native-hybrid-lab/Cargo.toml --bin tailremote-loopback-host
+          if ($LASTEXITCODE -ne 0) { throw "Host child build" }
+          cargo test --locked --manifest-path native-viewer/windows/studio-shell/studio-ui-core/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "UI core regression" }
+          cargo build --locked --release --manifest-path native-viewer/windows/studio-shell/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Win32 bridge build" }
+          Copy-Item "build-native-viewer/Release/tailremote_native_viewer.dll" "build-native-rust/release/"
+      - name: Actual encrypted localhost Win32 session, two owner-approved profiles
+        shell: pwsh
+        run: |
+          $exe = "build-native-rust/release/tailremote-studio-shell.exe"
+          & $exe --quic-loopback-smoke --width 1280 --height 800 --json-report "ci-reports/quic-win32.json" --capture-session-collapsed "ci-reports/quic-pcm.bmp" --capture-loopback-hybrid "ci-reports/quic-hybrid.bmp"
+          if ($LASTEXITCODE -ne 0) { throw "Actual Win32 loopback smoke failed" }
+          $j = Get-Content "ci-reports/quic-win32.json" -Raw | ConvertFrom-Json
+          if ($j.mode -ne "encrypted_localhost_synthetic_quic_independent_processes" -or $j.physical_hw_verified -ne $false -or $j.external_ports -ne $false -or $j.passes.Count -ne 2) { throw "Loopback proof identity/gate" }
+          foreach ($p in $j.passes) {
+            if (!$p.renderer_ok -or !$p.transport_ok -or !$p.viewer.warp -or $p.viewer.active_decode_path -ne "CPU SW" -or $p.viewer.audio_backend -ne 1 -or $p.viewer.video_decoded -lt 8 -or $p.viewer.video_rendered -lt 5 -or $p.viewer.audio_frames_rendered -le 0 -or $p.transport.host.max_fragments -lt 2 -or $p.transport.prepared.host_pid -eq $p.transport.prepared.viewer_pid) { throw "Actual decode/render/PCM proof" }
+            Write-Host "pass $($p.pass) MF=$($p.viewer.decoder), decoded=$($p.viewer.video_decoded), rendered=$($p.viewer.video_rendered), audio=$($p.viewer.audio_frames_rendered), host/viewer pid=$($p.transport.prepared.host_pid)/$($p.transport.prepared.viewer_pid), maxfrags=$($p.transport.host.max_fragments)"
+          }
+          if (!$j.passes[0].transport.exact_digest_match -or !$j.passes[1].transport.stale_epoch_rejected -or $j.passes[1].transport.quality.quality_blocks[2] -le 0) { throw "Exact hash / reconnect / actual Opus repair gate" }
+          Add-Type -AssemblyName System.Drawing
+          foreach ($name in @("quic-pcm","quic-hybrid")) {
+            $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path "ci-reports/$name.bmp").Path)
+            if ($bmp.Width -lt 1000 -or $bmp.Height -lt 600) { throw "Small screenshot" }
+            # Check actual client stage pixels, not just colored UI chrome.
+            $colors = New-Object 'System.Collections.Generic.HashSet[Int32]'
+            $total=0; $chromatic=0
+            for ($yy=100; $yy -lt $bmp.Height-100; $yy+=8) {
+              for ($xx=200; $xx -lt $bmp.Width-200; $xx+=8) {
+                $p=$bmp.GetPixel($xx,$yy);$total++
+                if (([Math]::Max($p.R,[Math]::Max($p.G,$p.B))-[Math]::Min($p.R,[Math]::Min($p.G,$p.B))) -gt 25) {$chromatic++}
+                $null=$colors.Add([int]($p.ToArgb()))
+              }
+            }
+            $ratio=$chromatic/[Math]::Max(1,$total)
+            Write-Host "Stage screenshot $name chromatic=$ratio distinct=$($colors.Count)"
+            $bmp.Save((Join-Path (Get-Location) "ci-reports/$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            if ($ratio -lt 0.1 -or $colors.Count -lt 16) { throw "Central rendered video screenshot lacks synthetic color bars" }
+          }
+      - name: Package test artifact, not release/installer
+        shell: pwsh
+        run: |
+          $dir = "dist-loopback/stage"
+          New-Item -ItemType Directory -Force "$dir/ci-reports","$dir/licenses" | Out-Null
+          Copy-Item "build-native-rust/release/tailremote-studio-shell.exe","build-native-rust/release/tailremote-loopback-host.exe","build-native-viewer/Release/tailremote_native_viewer.dll" $dir
+          Copy-Item "LICENSE","THIRD_PARTY_LICENSES.md","docs/STUDIO-NATIVE-WIN32-QUIC-LOOPBACK.md" $dir
+          Copy-Item "ci-reports/quic-win32.json","ci-reports/quic-pcm.png","ci-reports/quic-hybrid.png" "$dir/ci-reports"
+          # Include shipped codec dependency notices; this is a locked dev lab
+          # artifact only. Do not treat it as commercial H264 license clearance.
+          $registry=Join-Path $env:USERPROFILE ".cargo/registry/src"
+          if (Test-Path $registry) {
+            foreach ($pattern in @("openh264-0.9.10","openh264-sys2-0.9.10","opus-0.4.0","opusic-sys-0.7.6")) {
+              $pkg=Get-ChildItem $registry -Directory | ForEach-Object {Join-Path $_.FullName $pattern} | Where-Object {Test-Path $_} | Select-Object -First 1
+              if ($pkg) {
+                $dest="$dir/licenses/$pattern"; New-Item -ItemType Directory -Force $dest | Out-Null
+                Get-ChildItem $pkg -Recurse -File | Where-Object {$_.Name -match "^(LICENSE|COPYING|NOTICE)([.].*)?$"} | ForEach-Object {
+                  $rel=$_.FullName.Substring($pkg.Length).TrimStart('\');$name=$rel -replace '[\\/]','_';Copy-Item $_.FullName "$dest/$name"
+                }
+              }
+            }
+          }
+          $zip = "dist-loopback/tailremote-quic-loopback-lab-windows-x64.zip"
+          Compress-Archive -Path "$dir/*" -DestinationPath $zip -Force
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  tailremote-quic-loopback-lab-windows-x64.zip" | Out-File "$zip.sha256" -Encoding ascii -NoNewline
+          Write-Host "CI lab bundle SHA256 $hash"
+      - name: Upload diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: win32-native-quic-loopback-reports
+          path: ci-reports/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload verified lab ZIP (only after strict gates)
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tailremote-quic-loopback-lab-windows-x64
+          path: |
+            dist-loopback/tailremote-quic-loopback-lab-windows-x64.zip
+            dist-loopback/tailremote-quic-loopback-lab-windows-x64.zip.sha256
+          retention-days: 7
+

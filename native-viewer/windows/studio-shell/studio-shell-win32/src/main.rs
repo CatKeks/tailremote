@@ -5,6 +5,7 @@ mod app;
 mod paint;
 mod viewer_ffi;
 mod win32_sys;
+mod quic_bridge;
 
 use app::{run_studio_shell, ShellConfig};
 use std::env;
@@ -13,10 +14,12 @@ use std::process;
 fn print_help() {
     println!("TailRemote Native Studio Shell v2 (Windows x64, AGPL-3.0)");
     println!("Embeds tailremote_native_viewer.dll into a central child HWND (external_hwnd).");
-    println!("No Electron, no WebView, no network sockets, no mic/camera/screen capture.\n");
+    println!("No Electron, no WebView, no physical capture. Explicit localhost lab uses only encrypted loopback sockets.\n");
     println!("Usage: tailremote-studio-shell.exe [options]");
     println!("  --width <W>                         Initial client width (default: 1280)");
     println!("  --height <H>                        Initial client height (default: 800)");
+    println!("  --quic-loopback-smoke               Independent encrypted localhost synthetic host; WARP + null only");
+    println!("  --capture-loopback-hybrid <bmp>     Capture actual hybrid localhost playback (optional)");
     println!("  --ci-smoke                          Automated v2 flow + external-HWND smoke (WARP + null)");
     println!("  --duration-sec <N>                  Duration for --ci-smoke (default: 2.0)");
     println!("  --force-warp                        Force D3D11 WARP software adapter");
@@ -41,6 +44,15 @@ fn main() {
             "-h" | "--help" => {
                 print_help();
                 return;
+            }
+            "--quic-loopback-smoke" => {
+                cfg.quic_loopback_smoke = true;
+                cfg.force_warp = true;
+                cfg.use_null_audio_ci = true;
+            }
+            "--capture-loopback-hybrid" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_loopback_hybrid_bmp = Some(args[i].clone());
             }
             "--ci-smoke" => {
                 cfg.ci_smoke = true;
@@ -105,6 +117,7 @@ fn main() {
         i += 1;
     }
 
+    if cfg.ci_smoke && cfg.quic_loopback_smoke { eprintln!("Choose only one lab mode"); process::exit(2); }
     if let Err(err) = run_studio_shell(cfg) {
         eprintln!("Studio Shell error: {err}");
         process::exit(1);

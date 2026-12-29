@@ -24,6 +24,15 @@ pub const REASON_RECOVERED:u32=4;
 const AUDIO_CAP:usize=16;
 const VIDEO_CAP:usize=4;
 const MAX_AU:usize=64*1024;
+/// Count and freshness bound. Existing comparator uses default; this
+/// integration's localhost catch-up configuration has explicit age expiry.
+#[derive(Clone,Copy)]
+pub struct DispatchLimits{audio_cap:usize,video_cap:usize,max_age:Option<std::time::Duration>}
+impl DispatchLimits{
+ pub fn localhost_catchup()->Self{Self{audio_cap:48,video_cap:4,max_age:Some(std::time::Duration::from_millis(40))}}
+}
+impl Default for DispatchLimits{fn default()->Self{Self{audio_cap:AUDIO_CAP,video_cap:VIDEO_CAP,max_age:None}}}
+
 #[repr(u32)]
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize)]
 pub enum Quality{Direct=0,FecExact=1,DecodedOpus=2,OpusPlc=3,Fade=4,Muted=5}
@@ -146,6 +155,7 @@ pub struct DispatchStats{
  pub status_accepted:u64,pub status_rejected:u64,pub status_replaced:u64,
  pub began:u64,pub ended:u64,pub begin_errors:u64,pub end_errors:u64,
  pub queued_audio:u64,pub queued_video:u64,pub queue_dropped_audio:u64,pub queue_dropped_video:u64,
+ pub stale_queue_audio:u64,pub stale_queue_video:u64,
  pub peak_audio:usize,pub peak_video:usize,pub accepted_audio:u64,pub accepted_video:u64,
  pub sink_rejected_audio:u64,pub sink_rejected_video:u64,pub sink_evicted_audio:u64,pub sink_evicted_video:u64,
  pub invalid_metadata:u64,pub sequence_errors:u64,pub stale_rejected:u64,pub closed_rejected:u64,
@@ -153,7 +163,7 @@ pub struct DispatchStats{
  pub max_callback_us:u128,pub audio_discontinuities:u64,pub video_discontinuities:u64,
 }
 struct State{
- meta:SessionMeta,stats:DispatchStats,audio:VecDeque<(AudioMeta,Vec<u8>)>,video:VecDeque<(VideoMeta,Vec<u8>)>,
+ meta:SessionMeta,stats:DispatchStats,limits:DispatchLimits,audio:VecDeque<(AudioMeta,Vec<u8>,Instant)>,video:VecDeque<(VideoMeta,Vec<u8>,Instant)>,
  status:Option<StatusMeta>,
  next_audio:u64,next_pos:u64,next_video:u64,last_audio_capture:u64,last_video_capture:u64,
  audio_gap:bool,video_gap:bool,closing:bool,reason:u32,
@@ -185,9 +195,9 @@ impl Handle{
   }
   if m.sequence!=s.next_audio||m.sample_position!=s.next_pos{s.stats.sequence_errors+=1;return PushResult::Invalid}
   s.next_audio+=1;s.next_pos+=u64::from(m.frame_count);s.last_audio_capture=m.capture_mono_us;
-  if s.audio.len()>=AUDIO_CAP{s.stats.queue_dropped_audio+=1;s.audio_gap=true;return PushResult::Full}
+  if s.audio.len()>=s.limits.audio_cap{s.stats.queue_dropped_audio+=1;s.audio_gap=true;return PushResult::Full}
   if s.audio_gap{m.flags|=AUDIO_DISCONTINUITY;s.audio_gap=false;}
-  s.audio.push_back((m,d));s.stats.queued_audio+=1;s.stats.peak_audio=s.stats.peak_audio.max(s.audio.len());
+  s.audio.push_back((m,d,Instant::now()));s.stats.queued_audio+=1;s.stats.peak_audio=s.stats.peak_audio.max(s.audio.len());
   drop(s);self.shared.changed.notify_one();PushResult::Accepted
  }
  pub fn push_video(&self,mut m:VideoMeta,d:Vec<u8>)->PushResult{
@@ -206,20 +216,23 @@ impl Handle{
    s.stats.sequence_errors+=1;return PushResult::Invalid
   }
   let gap=m.sequence-s.next_video;s.stats.video_gap_frames+=gap;s.next_video=m.sequence+1;s.last_video_capture=m.capture_mono_us;
-  if s.video.len()>=VIDEO_CAP{s.stats.queue_dropped_video+=1;s.video_gap=true;return PushResult::Full}
+  if s.video.len()>=s.limits.video_cap{s.stats.queue_dropped_video+=1;s.video_gap=true;return PushResult::Full}
   if s.video_gap{if m.flags&VIDEO_KEYFRAME==0{s.stats.queue_dropped_video+=1;return PushResult::Full}m.flags|=VIDEO_DISCONTINUITY;s.video_gap=false;}
-  s.video.push_back((m,d));s.stats.queued_video+=1;s.stats.peak_video=s.stats.peak_video.max(s.video.len());
+  s.video.push_back((m,d,Instant::now()));s.stats.queued_video+=1;s.stats.peak_video=s.stats.peak_video.max(s.video.len());
   drop(s);self.shared.changed.notify_one();PushResult::Accepted
  }
 }
-enum Event{Status(StatusMeta),Audio(AudioMeta,Vec<u8>),Video(VideoMeta,Vec<u8>)}
+enum Event{Status(StatusMeta),Audio(AudioMeta,Vec<u8>,Instant),Video(VideoMeta,Vec<u8>,Instant)}
 pub struct Dispatcher{handle:Handle,thread:Option<JoinHandle<()>>}
 impl Dispatcher{
  /// The factory runs on the dispatch worker: native decoder/sink state need
  /// not cross threads. No caller/RT thread ever invokes media callbacks.
  pub fn new(meta:SessionMeta,factory:impl FnOnce()->Box<dyn MediaSink>+Send+'static)->Result<Self,&'static str>{
+  Self::new_with_limits(meta,DispatchLimits::default(),factory)
+ }
+ pub fn new_with_limits(meta:SessionMeta,limits:DispatchLimits,factory:impl FnOnce()->Box<dyn MediaSink>+Send+'static)->Result<Self,&'static str>{
   if !meta.valid(){return Err("invalid session")}
-  let shared=Arc::new(Shared{state:Mutex::new(State{meta,stats:DispatchStats::default(),audio:VecDeque::new(),video:VecDeque::new(),
+  let shared=Arc::new(Shared{state:Mutex::new(State{meta,stats:DispatchStats::default(),limits,audio:VecDeque::new(),video:VecDeque::new(),
    status:None,next_audio:0,next_pos:0,next_video:0,last_audio_capture:0,last_video_capture:0,audio_gap:true,video_gap:true,closing:false,reason:0}),changed:Condvar::new()});
   let h=Handle{shared:shared.clone()};
   let (tx,rx)=std::sync::mpsc::sync_channel(1);
@@ -236,15 +249,18 @@ impl Dispatcher{
      if s.status.is_none()&&s.audio.is_empty()&&s.video.is_empty()&&s.closing{break}
      if let Some(m)=s.status.take(){Event::Status(m)}
      else if !s.video.is_empty()&&(s.audio.is_empty()||audio_streak>=8){
-      audio_streak=0;let (m,d)=s.video.pop_front().unwrap();Event::Video(m,d)
+      audio_streak=0;let (m,d,t)=s.video.pop_front().unwrap();Event::Video(m,d,t)
      }else{
-      audio_streak+=1;let (m,d)=s.audio.pop_front().unwrap();Event::Audio(m,d)
+      audio_streak+=1;let (m,d,t)=s.audio.pop_front().unwrap();Event::Audio(m,d,t)
      }
     };
     let t=Instant::now();
     match event{
      Event::Status(m)=>{let r=sink.status(&m);let mut s=shared.state.lock().unwrap();if r==SinkStatus::Accepted{s.stats.status_accepted+=1;}else{s.stats.status_rejected+=1;}}
-     Event::Audio(mut m,d)=>{
+     Event::Audio(mut m,d,queued)=>{
+      if limits.max_age.is_some_and(|age|queued.elapsed()>age){
+       let mut s=shared.state.lock().unwrap();s.stats.stale_queue_audio+=1;s.stats.queue_dropped_audio+=1;gap_a=true;continue
+      }
       if gap_a{m.flags|=AUDIO_DISCONTINUITY;gap_a=false;}
       let result=sink.audio(&m,&d);let mut s=shared.state.lock().unwrap();
       if m.flags&AUDIO_DISCONTINUITY!=0{s.stats.audio_discontinuities+=1;}
@@ -257,7 +273,10 @@ impl Dispatcher{
       }
       s.stats.max_callback_us=s.stats.max_callback_us.max(t.elapsed().as_micros());
      }
-     Event::Video(mut m,d)=>{
+     Event::Video(mut m,d,queued)=>{
+      if limits.max_age.is_some_and(|age|queued.elapsed()>age){
+       let mut s=shared.state.lock().unwrap();s.stats.stale_queue_video+=1;s.stats.queue_dropped_video+=1;gap_v=true;continue
+      }
       if gap_v{
        if m.flags&VIDEO_KEYFRAME==0{let mut s=shared.state.lock().unwrap();s.stats.sink_rejected_video+=1;continue}
        m.flags|=VIDEO_DISCONTINUITY;gap_v=false;
@@ -343,6 +362,27 @@ mod tests{
   for i in 1..=16{assert_eq!(push(i),PushResult::Accepted);}
   assert_eq!(push(17),PushResult::Full);release.send(()).unwrap();
   let stats=d.stop(0);assert_eq!(stats.peak_audio,16);assert_eq!(stats.queue_dropped_audio,1);assert_eq!(stats.accepted_audio,17);assert_eq!(stats.sink_rejected_audio,0);
+ }
+ #[test]fn localhost_callback_queue_expiration_is_explicit(){
+  use std::sync::mpsc::{channel,Receiver,Sender};
+  struct Slow{entered:Sender<()>,release:Receiver<()>}
+  impl MediaSink for Slow{
+   fn begin(&mut self,_:&SessionMeta)->SinkStatus{SinkStatus::Accepted}
+   fn audio(&mut self,m:&AudioMeta,_:&[u8])->SinkStatus{
+    if m.sequence==0{let _=self.entered.send(());let _=self.release.recv_timeout(std::time::Duration::from_secs(2));}
+    SinkStatus::Accepted
+   }
+   fn video(&mut self,_:&VideoMeta,_:&[u8])->SinkStatus{SinkStatus::Accepted}
+   fn end(&mut self,_:&SessionMeta,_:u32)->SinkStatus{SinkStatus::Accepted}
+  }
+  let s=SessionMeta::new(1,9,48000,64,64,30,240,1);
+  let (entered,wait)=channel();let (release,gate)=channel();
+  let mut d=Dispatcher::new_with_limits(s,DispatchLimits::localhost_catchup(),move||Box::new(Slow{entered,release:gate})).unwrap();let h=d.handle();
+  assert_eq!(h.push_audio(AudioMeta::new(s,0,0,120,2500,Quality::Direct),vec![0;480]),PushResult::Accepted);
+  wait.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+  assert_eq!(h.push_audio(AudioMeta::new(s,1,120,120,5000,Quality::Direct),vec![0;480]),PushResult::Accepted);
+  std::thread::sleep(std::time::Duration::from_millis(70));release.send(()).unwrap();
+  let stats=d.stop(0);assert_eq!(stats.accepted_audio,1);assert_eq!(stats.stale_queue_audio,1);assert_eq!(stats.queue_dropped_audio,1);
  }
  #[test]fn c_abi_layout(){assert_eq!(trta_adapter_abi_version(),ABI_VERSION);assert_eq!(trta_session_meta_size(),96);assert_eq!(trta_status_meta_size(),40);assert_eq!(trta_callbacks_size(),56);assert_eq!(trta_audio_meta_size(),72);assert_eq!(trta_video_meta_size(),72);}
 }

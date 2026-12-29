@@ -18,18 +18,28 @@ struct Frame{packets:VecDeque<Packet>,started:bool}
 pub struct Queue{
  audio:VecDeque<Packet>,parity:VecDeque<Packet>,shadow:VecDeque<Packet>,video:VecDeque<Frame>,
  credit:f64,last_credit:u64,last_video:u64,video_bps:u64,guarded:bool,primary_enabled:bool,
+ audio_cap:usize,protect_cap:usize,allow_forced_replace:bool,localhost_deadlines:bool,
  pub stats:TxStats,
 }
 impl Queue{
  pub fn new(video_bps:u64,guarded:bool)->Self{Self{audio:VecDeque::new(),parity:VecDeque::new(),shadow:VecDeque::new(),video:VecDeque::new(),
-  credit:1000.0,last_credit:0,last_video:0,video_bps,guarded,primary_enabled:true,stats:TxStats::default()}}
+  credit:1000.0,last_credit:0,last_video:0,video_bps,guarded,primary_enabled:true,audio_cap:AUDIO_CAP,protect_cap:PROTECT_CAP,allow_forced_replace:true,localhost_deadlines:false,stats:TxStats::default()}}
+ // Independent localhost proof uses more of the SAME 150ms receiver
+ // playout deadline, since this path has no WAN transit budget. Require
+ // <120ms sender residence for audio/repair (30ms left for arrival), and
+ // <100ms for video. This handles independent-process OS descheduling, not
+ // a claim to fix a 120ms outage or a general WAN configuration. Existing
+ // comparator defaults (55/60/70ms expiry) are unchanged.
+ pub fn strict_loopback_catchup(mut self)->Self{
+  self.audio_cap=48;self.protect_cap=12;self.allow_forced_replace=false;self.localhost_deadlines=true;self
+ }
  pub fn set_video(&mut self,bps:u64){self.video_bps=bps.clamp(VIDEO_FLOOR,VIDEO_MAX);}
  pub fn set_primary(&mut self,enabled:bool){self.primary_enabled=enabled;if !enabled{self.stats.budget_skipped[0]+=self.audio.len() as u64;self.audio.clear();}}
  pub fn enqueue_audio(&mut self,p:Packet,allow:bool){
   let k=p.kind.index();assert!(p.kind!=Kind::Video);
   self.stats.generated[k]+=1;self.stats.body_bytes_generated[k]+=p.body().len() as u64;
   if !allow{self.stats.budget_skipped[k]+=1;return}
-  let (q,cap)=match p.kind{Kind::Pcm=>(&mut self.audio,AUDIO_CAP),Kind::Parity=>(&mut self.parity,PROTECT_CAP),Kind::Opus=>(&mut self.shadow,PROTECT_CAP),_=>unreachable!()};
+  let (q,cap)=match p.kind{Kind::Pcm=>(&mut self.audio,self.audio_cap),Kind::Parity=>(&mut self.parity,self.protect_cap),Kind::Opus=>(&mut self.shadow,self.protect_cap),_=>unreachable!()};
   if q.len()>=cap{q.pop_front();self.stats.evicted[k]+=1;}q.push_back(p);self.stats.peak_queues[k]=self.stats.peak_queues[k].max(q.len());
  }
  pub fn enqueue_video(&mut self,p:Vec<Packet>){
@@ -38,14 +48,14 @@ impl Queue{
   if self.video.len()>=VIDEO_CAP{let f=self.video.pop_front().unwrap();self.stats.evicted[3]+=f.packets.len() as u64;self.stats.video_frames_evicted+=1;if f.started{self.stats.partial_frames_discarded+=1;}}
   self.video.push_back(Frame{packets:p.into(),started:false});self.stats.peak_queues[3]=self.stats.peak_queues[3].max(self.video.len());
  }
- fn expire_queue(q:&mut VecDeque<Packet>,now:u64,count:&mut u64){
-  while q.front().is_some_and(|p|now>p.expires_us()){q.pop_front();*count+=1;}
+ fn expire_queue(q:&mut VecDeque<Packet>,now:u64,count:&mut u64,localhost:bool){
+  while q.front().is_some_and(|p|now>if localhost{p.capture_us+120000}else{p.expires_us()}){q.pop_front();*count+=1;}
  }
  fn expire(&mut self,now:u64){
-  Self::expire_queue(&mut self.audio,now,&mut self.stats.expired[0]);
-  Self::expire_queue(&mut self.parity,now,&mut self.stats.expired[1]);
-  Self::expire_queue(&mut self.shadow,now,&mut self.stats.expired[2]);
-  while self.video.front().and_then(|f|f.packets.front()).is_some_and(|p|now>p.expires_us()){
+  Self::expire_queue(&mut self.audio,now,&mut self.stats.expired[0],self.localhost_deadlines);
+  Self::expire_queue(&mut self.parity,now,&mut self.stats.expired[1],self.localhost_deadlines);
+  Self::expire_queue(&mut self.shadow,now,&mut self.stats.expired[2],self.localhost_deadlines);
+  while self.video.front().and_then(|f|f.packets.front()).is_some_and(|p|now>if self.localhost_deadlines{p.capture_us+100000}else{p.expires_us()}){
    let f=self.video.pop_front().unwrap();self.stats.expired[3]+=f.packets.len() as u64;self.stats.video_frames_expired+=1;if f.started{self.stats.partial_frames_discarded+=1;}
   }
  }
@@ -66,14 +76,14 @@ impl Queue{
   if self.guarded{
    if let Some(p)=self.shadow.front(){
     if p.data.len()<=space{return self.shadow.pop_front()}
-    if now.saturating_sub(p.capture_us)>=15_000{self.stats.forced_shadow_replace+=1;return self.shadow.pop_front()}
+    if self.allow_forced_replace&&now.saturating_sub(p.capture_us)>=15_000{self.stats.forced_shadow_replace+=1;return self.shadow.pop_front()}
    }
   }
   let video_ready=self.video.front().and_then(|f|f.packets.front()).is_some_and(|p|self.credit>=p.body().len() as f64&&space>=p.data.len()+reserve);
   if video_ready&&now.saturating_sub(self.last_video)>=45_000{return Some(self.take_video(now,true))}
   if let Some(p)=self.audio.front(){
    if p.data.len()<=space{return self.audio.pop_front()}
-   if now.saturating_sub(p.capture_us)>=15_000{self.stats.forced_pcm_replace+=1;return self.audio.pop_front()}
+   if self.allow_forced_replace&&now.saturating_sub(p.capture_us)>=15_000{self.stats.forced_pcm_replace+=1;return self.audio.pop_front()}
   }
   // Prefer inexpensive stateful shadow over parity only when primary PCM
   // has an opportunity and buffer reserve is intact; parity is single-erasure.

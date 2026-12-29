@@ -9,14 +9,15 @@ use crate::{signal::{self,Signal,PCM_FRAMES,PCM_BYTES,OPUS_FRAMES,OPUS_RATE,FEC_
  scheduler::Feedback,wire::{self,Packet,Kind,Session,PLAYOUT_US,VIDEO_RX_US},proxy::Blackout};
 use tailremote_hybrid_pcm_lab::adapter::{self,Handle,AudioMeta,VideoMeta,Quality};
 struct AdapterRx{
- handle:Handle,oracle:Arc<Vec<Bytes>>,video:BTreeMap<u32,Vec<Option<Arrival>>>,
+ handle:Handle,oracle:Option<Arc<Vec<Bytes>>>,video:BTreeMap<u32,Vec<Option<Arrival>>>,
  next_video:u32,gap:bool,missing:u64,assembled:u64,peak:usize,
 }
 #[derive(Clone,Debug,Default,Serialize)]
 pub struct AdapterRxStats{pub missing_video:u64,pub assembled_video:u64,pub peak_frames:usize}
 impl AdapterRx{
  fn exact_fragment(&self,p:&Packet)->bool{
-  let Some(au)=self.oracle.get(p.frame as usize)else{return false};
+  let Some(oracle)=self.oracle.as_ref()else{return true};
+  let Some(au)=oracle.get(p.frame as usize)else{return false};
   let offset=p.frag as usize*wire::MAX_BODY;let end=(offset+wire::MAX_BODY).min(au.len());
   p.frags as usize==au.len().div_ceil(wire::MAX_BODY)&&offset<end&&&au[offset..end]==p.body()
  }
@@ -79,7 +80,7 @@ pub struct RxStats{
  pub recovery:Vec<Recovery>,
 }
 pub struct Receiver{
- s:Session,signal:Arc<Signal>,ledger:Ledger,seen:wire::Seen,lookahead:u32,
+ s:Session,signal:Option<Arc<Signal>>,ledger:Option<Ledger>,seen:wire::Seen,lookahead:u32,
  pcm:BTreeMap<u32,Arrival>,parity:BTreeMap<u32,Arrival>,opus:BTreeMap<u32,Arrival>,
  frames:Vec<Frame>,next_pcm:u32,next_opus:u32,decoder:Option<opus::Decoder>,decoded:VecDeque<Decoded>,plc_run:u32,
  last_output:[i16;2],last_cat:Cat,fade_left:usize,fade_anchor:[i16;2],conceal_run:u64,
@@ -88,6 +89,10 @@ pub struct Receiver{
 }
 impl Receiver{
  pub fn new(s:Session,signal:Arc<Signal>,ledger:Ledger,lookahead:u32)->Result<Self>{
+  Self::construct(s,Some(signal),Some(ledger),lookahead)
+ }
+ pub fn new_network(s:Session,lookahead:u32)->Result<Self>{Self::construct(s,None,None,lookahead)}
+ fn construct(s:Session,signal:Option<Arc<Signal>>,ledger:Option<Ledger>,lookahead:u32)->Result<Self>{
   Ok(Self{s,signal,ledger,seen:wire::Seen::new(s),lookahead,pcm:BTreeMap::new(),parity:BTreeMap::new(),opus:BTreeMap::new(),
    frames:vec![Frame::default();(s.seconds*30) as usize],next_pcm:0,next_opus:0,
    decoder:if s.mode.bitrate()>0{Some(signal::decoder()?)}else{None},decoded:VecDeque::new(),plc_run:0,
@@ -96,7 +101,10 @@ impl Receiver{
    categories:Vec::new(),play_ages:Vec::new(),arrive_ages:Vec::new(),last_primary:None,opus_energy:0.0,opus_error:0.0,adapter:None})
  }
  pub fn attach_adapter(&mut self,handle:Handle,video:Arc<Vec<Bytes>>){
-  self.adapter=Some(AdapterRx{handle,oracle:video,video:BTreeMap::new(),next_video:0,gap:true,missing:0,assembled:0,peak:0});
+  self.adapter=Some(AdapterRx{handle,oracle:Some(video),video:BTreeMap::new(),next_video:0,gap:true,missing:0,assembled:0,peak:0});
+ }
+ pub fn attach_network_adapter(&mut self,handle:Handle){
+  self.adapter=Some(AdapterRx{handle,oracle:None,video:BTreeMap::new(),next_video:0,gap:true,missing:0,assembled:0,peak:0});
  }
  pub fn adapter_stats(&self)->Option<AdapterRxStats>{self.adapter.as_ref().map(|a|AdapterRxStats{missing_video:a.missing,assembled_video:a.assembled,peak_frames:a.peak})}
  fn deadline(&self,seq:u32)->u64{self.s.rate.pcm_end_us(seq)+PLAYOUT_US}
@@ -105,9 +113,9 @@ impl Receiver{
   // Test oracle only: exact received bytes checked against actual source
   // generation. Production security is QUIC + authorized profile/stream.
   let exact=match p.kind{
-   Kind::Pcm=>p.body()==self.signal.pcm(p.seq).as_slice(),
-   Kind::Parity=>p.body()==self.signal.parity(p.seq).as_slice(),
-   Kind::Opus=>self.ledger.lock().unwrap().get(p.seq as usize).and_then(|b|b.as_ref()).is_some_and(|b|b.as_ref()==p.body()),
+   Kind::Pcm=>self.signal.as_ref().is_none_or(|x|p.body()==x.pcm(p.seq).as_slice()),
+   Kind::Parity=>self.signal.as_ref().is_none_or(|x|p.body()==x.parity(p.seq).as_slice()),
+   Kind::Opus=>self.ledger.as_ref().is_none_or(|l|l.lock().unwrap().get(p.seq as usize).and_then(|b|b.as_ref()).is_some_and(|b|b.as_ref()==p.body())),
    Kind::Video=>self.adapter.as_ref().map_or_else(||p.body()==wire::video_bytes(p.seq,p.body().len()).as_slice(),|a|a.exact_fragment(&p)),
   };
   if !exact{self.stats.invalid+=1;return}
@@ -243,8 +251,8 @@ impl Receiver{
   else if let Some(p)=self.get_shadow(seq){p}
   else{self.fade()};
   self.declick_repair(&mut output,cat,seq,deadline);
-  let ref_pcm=self.signal.block(seq);
-  if cat.exact()&&output!=ref_pcm{bail!("purported bit-exact reconstruction differs")}
+  let ref_pcm=self.signal.as_ref().map(|x|x.block(seq));
+  if cat.exact()&&ref_pcm.as_ref().is_some_and(|x|output!=*x){bail!("purported bit-exact reconstruction differs")}
   let sec=((self.s.rate.pcm_end_us(seq)/1_000_000) as usize).min(self.s.seconds as usize-1);
   if cat.valid(){self.conceal_run=0;self.stats.playable_per_sec[sec]+=1;}
   else{self.conceal_run+=1;self.stats.concealed_per_sec[sec]+=1;self.stats.longest_conceal_blocks=self.stats.longest_conceal_blocks.max(self.conceal_run);}
@@ -255,10 +263,10 @@ impl Receiver{
   }
   self.stats.sample_values+=output.len() as u64;
   if cat.exact(){self.stats.exact_valid_sample_values+=output.len() as u64;}
-  for (a,b) in output.iter().zip(ref_pcm.iter()){
+  if let Some(ref_pcm)=ref_pcm{for (a,b) in output.iter().zip(ref_pcm.iter()){
    if a==b{self.stats.sample_values_matching_source+=1;}
    if cat==Cat::Opus{let v=f64::from(*b);self.opus_energy+=v*v;let e=f64::from(*a)-v;self.opus_error+=e*e;}
-  }
+  }}
   for ch in 0..2{
    let step=(i32::from(output[ch])-i32::from(self.last_output[ch])).abs();
    self.stats.all_boundary_max_step=self.stats.all_boundary_max_step.max(step);
@@ -292,7 +300,7 @@ impl Receiver{
    if f.ontime_mask==target{r.video_complete+=1;r.video_complete_per_sec[i/30]+=1;}
   }}
   r.playout_age=ages(std::mem::take(&mut self.play_ages));r.primary_arrival_age=ages(std::mem::take(&mut self.arrive_ages));
-  if r.opus_repair_blocks>0{r.opus_repair_snr_db=Some(signal::snr(self.opus_energy,self.opus_error));}
+  if r.opus_repair_blocks>0&&self.signal.is_some(){r.opus_repair_snr_db=Some(signal::snr(self.opus_energy,self.opus_error));}
   r.longest_conceal_ms=r.longest_conceal_blocks as f64*PCM_FRAMES as f64*1000.0/f64::from(self.s.rate.hz());
   for w in blackouts.into_iter().filter(|w|w.duration_ms>0){
    let end=(w.start_ms+w.duration_ms)*1000;
@@ -310,6 +318,7 @@ pub async fn play(rx:SharedRx,s:Session,origin:Instant)->Result<()>{
   let deadline=s.rate.pcm_end_us(i)+PLAYOUT_US;
   sleep_until(origin+Duration::from_micros(deadline)).await;
   rx.lock().unwrap().play_one(origin.elapsed().as_micros() as u64)?;
+  if i%4==3{tokio::task::yield_now().await;}
  }
  Ok(())
 }

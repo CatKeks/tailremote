@@ -2,7 +2,7 @@
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
 use crate::paint::{
-    capture_window_bmp, paint_floating_mixer_window, paint_invite_window, paint_main_window,
+    capture_window_bmp, capture_loopback_window_bmp, paint_floating_mixer_window, paint_invite_window, paint_main_window,
     paint_settings_window, HitKind, HitTarget,
 };
 use crate::viewer_ffi::{
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use studio_ui_core::layout::{compute_session_layout, Rect};
 use studio_ui_core::meters::{apply_gain_pcm_in_place, measure_pcm_stereo_dbfs, DBFS_FLOOR};
 use studio_ui_core::model::{
-    ActionEffect, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction,
+    ActionEffect, AudioCodecMode, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction,
 };
 use studio_ui_core::theme::scale_px;
 use studio_ui_core::transport_boundary::{
@@ -36,6 +36,8 @@ pub struct ShellConfig {
     pub width: i32,
     pub height: i32,
     pub ci_smoke: bool,
+    pub quic_loopback_smoke: bool,
+    pub capture_loopback_hybrid_bmp: Option<String>,
     pub force_warp: bool,
     pub use_null_audio_ci: bool,
     pub allow_missing_mf: bool,
@@ -55,6 +57,8 @@ impl Default for ShellConfig {
             width: 1280,
             height: 800,
             ci_smoke: false,
+            quic_loopback_smoke: false,
+            capture_loopback_hybrid_bmp: None,
             force_warp: false,
             use_null_audio_ci: false,
             allow_missing_mf: false,
@@ -337,6 +341,9 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
 
 impl ShellWindowState {
     fn apply_ui_action(&mut self, action: UiAction) {
+        // Explicit CI/localhost smoke has scripted owner policy and owns
+        // transport lifecycle. Ordinary offline UI remains unchanged.
+        if self.config.quic_loopback_smoke { return; }
         let effect = self.app.apply_action(action);
         self.sync_shared_gain();
         match effect {
@@ -1221,6 +1228,149 @@ fn escape_json(s: &str) -> String {
     out
 }
 
+
+fn start_quic_viewer(state:&mut ShellWindowState,p:&tailremote_hybrid_pcm_lab::loopback::Prepared,src:&mut crate::quic_bridge::QuicSource)->Result<(),String>{
+    let s=p.session;
+    if s.sample_format!=tailremote_hybrid_pcm_lab::adapter::PCM_S16LE||s.channels!=2||s.talkback_authorized!=0||s.music_authorized!=1||p.policy.sample_rate!=s.sample_rate{
+        return Err("unsupported authenticated localhost offer".into())
+    }
+    state.app.screen=ScreenMode::Session;
+    state.app.loopback_demo=true;
+    state.app.settings.sample_rate=s.sample_rate;
+    state.app.settings.bit_depth=16;
+    state.app.settings.codec_mode=if p.policy.hybrid{AudioCodecMode::Hybrid}else{AudioCodecMode::Pcm};
+    state.app.settings.buffer_ms=80; // local DLL ring; test only, not a latency claim
+    state.app.settings.use_null_audio_ci=true;
+    state.app.settings.force_sw_decode=true;
+    state.app.settings.demo_video_width=s.width;state.app.settings.demo_video_height=s.height;state.app.settings.demo_fps=s.fps_num;
+    state.app.loopback_status=format!("{} · validated offer · waiting for local viewer",state.app.settings.requested_format_short());
+    for row in &mut state.app.audio_sources{row.owner_name="Localhost synthetic host".into();if row.kind==SourceKind::MusicDaw{row.detail="Authenticated received PCM (no physical device)".into();}}
+    state.update_child_video_geometry();
+    let layout=compute_session_layout(state.viewport_w,state.viewport_h,state.dpi_scale,state.app.sidebar_open,state.app.fullscreen);
+    let stage=layout.video_stage;
+    unsafe{MoveWindow(state.video_child_hwnd,stage.x,stage.y,stage.w.max(16),stage.h.max(16),0);ShowWindow(state.video_child_hwnd,SW_SHOW);}
+    state.video_child_visible=true;state.last_child_rect=stage;
+    // Strict actual Microsoft H264 decoder + WARP + null-paced audio; no
+    // allow_missing_mf path and no hardware/physical audio claim.
+    state.viewer.start_embedded(state.video_child_hwnd,stage.w.max(320) as u32,stage.h.max(240) as u32,
+      s.width,s.height,s.fps_num,s.sample_rate,16,80,true,true,true,false)?;
+    let sink:Arc<dyn MediaSink>=Arc::new(state.viewer.submitter());
+    src.start(sink)?; // Only now does network worker echo policy + auto PLAY.
+    state.app.telemetry.running=true;state.app.telemetry.last_error.clear();state.invalidate_all();Ok(())
+}
+
+fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
+    use tailremote_hybrid_pcm_lab::loopback::OwnerPolicy;
+    use crate::quic_bridge::{QuicSource,MeterFn};
+    let host=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("tailremote-loopback-host.exe");
+    if !host.is_file(){return Err(format!("Missing colocated localhost host binary: {}",host.display()))}
+    let mut reports=Vec::new();let mut prior=None;
+    // Owner explicitly authorizes these two local synthetic profiles via the
+    // special --quic-loopback-smoke switch. There is no live invitation/UI
+    // permission path, no hidden physical device or network peer.
+    let policies=[OwnerPolicy{sample_rate:48000,hybrid:false,seconds:3,impair:false},
+                  OwnerPolicy{sample_rate:44100,hybrid:true,seconds:6,impair:true}];
+    state.app.screen=ScreenMode::Session;state.app.loopback_demo=true;
+    for (i,policy) in policies.into_iter().enumerate(){
+        let shared=state.shared_meters.clone();
+        let meter:MeterFn=Arc::new(move|pcm|{
+          let (pl,pr,rl,rr)=measure_pcm_stereo_dbfs(pcm,16,1.0);
+          shared.peak_l_bits.store(pl.to_bits(),Ordering::Relaxed);shared.peak_r_bits.store(pr.to_bits(),Ordering::Relaxed);
+          shared.rms_l_bits.store(rl.to_bits(),Ordering::Relaxed);shared.rms_r_bits.store(rr.to_bits(),Ordering::Relaxed);
+        });
+        state.app.loopback_status=format!("{} / 16-bit · authenticated localhost preflight",policy.sample_rate);state.invalidate_all();
+        let mut src=QuicSource::launch(host.clone(),policy,(i+1) as u64,prior,meter)?;
+        let wait=Instant::now();
+        let prepared=loop{
+            if !pump_win32_messages()||state.close_requested{return Err("localhost smoke cancelled".into())}
+            if let Some(event)=src.try_prepare(){break event?;}
+            if let Some(Err(e))=src.result(){return Err(e);}
+            if wait.elapsed()>Duration::from_secs(16){return Err("bounded localhost preflight timeout".into())}
+            thread::sleep(Duration::from_millis(5));
+        };
+        start_quic_viewer(state,&prepared,&mut src)?;
+        let started=Instant::now();let mut last_hud=Instant::now();let mut explicit_keyframe=false;
+        let mut dll_keyframe_notifications=0u64;
+        let shot=if i==0{state.config.capture_session_collapsed_bmp.clone()}else{state.config.capture_loopback_hybrid_bmp.clone()};
+        let mut captured=false;
+        let report=loop{
+            if !pump_win32_messages()||state.close_requested{return Err("localhost smoke cancelled".into())}
+            let _=state.viewer.pump();
+            let n=state.viewer.take_keyframe_requests();
+            if n>0{dll_keyframe_notifications+=n;src.request_keyframe("DLL requested fresh IDR");}
+            // Independently exercise the reliable generic request path once.
+            // Every AU is already independently decodable, so no codec change.
+            if !explicit_keyframe&&started.elapsed()>Duration::from_millis(400){
+                src.request_keyframe("localhost test request");explicit_keyframe=true;
+            }
+            if last_hud.elapsed()>Duration::from_millis(80){
+                state.app.loopback_status=src.mode_text();
+                state.refresh_telemetry_and_meters();state.invalidate_all();last_hud=Instant::now();
+            }
+            if !captured&&started.elapsed()>Duration::from_millis(if i==0{1000}else{3200})&&state.viewer.metrics().video_frames_rendered>=10{
+                if let Some(path)=shot.as_ref(){
+                    state.app.loopback_status=src.mode_text();state.refresh_telemetry_and_meters();state.invalidate_all();let _=pump_win32_messages();
+                    capture_loopback_window_bmp(state.hwnd,path)?;
+                }
+                captured=true;
+            }
+            if let Some(r)=src.result(){break r?;}
+            if started.elapsed()>Duration::from_secs(u64::from(policy.seconds)+12){return Err("bounded localhost media timeout".into())}
+            thread::sleep(Duration::from_millis(2));
+        };
+        src.stop(); // join transport/callbacks before viewer is ever stopped
+        let drain=Instant::now();while !state.viewer.is_drained()&&drain.elapsed()<Duration::from_secs(2){
+            if !pump_win32_messages()||state.close_requested{return Err("localhost drain cancelled".into())}
+            let _=state.viewer.pump();thread::sleep(Duration::from_millis(2));
+        }
+        let m=state.viewer.metrics();state.refresh_telemetry_and_meters();
+        state.app.loopback_status=src.mode_text();state.invalidate_all();let _=pump_win32_messages();
+        unsafe{UpdateWindow(state.hwnd);}
+        if !captured{if let Some(p)=shot.as_ref(){capture_loopback_window_bmp(state.hwnd,p)?;}}
+        let expected=prepared.session.total_audio_frames;
+        // An actual decode/render and paced PCM output are mandatory. No
+        // acceptance based merely on nonzero bytes or a black screenshot.
+        let renderer_ok=m.active_decode_path==crate::viewer_ffi::TRV_DECODE_PATH_SOFTWARE_CPU_FALLBACK
+          &&m.is_warp_adapter!=0&&m.active_audio_backend==crate::viewer_ffi::TRV_AUDIO_BACKEND_NULL_PACED_CI_ONLY
+          &&m.physical_hw_verified==0&&m.video_frames_decoded>=8&&m.video_frames_rendered>=5
+          &&m.video_decode_errors==0&&m.audio_frames_written>=expected*8/10&&m.audio_frames_rendered>=expected*8/10;
+        let transport_ok=report.prepared.host_pid!=report.prepared.viewer_pid&&report.child_exit_success&&report.host.max_fragments>=2
+          &&report.host.video_fragments>report.host.video_aus&&report.dispatch.accepted_video>=8&&report.host.feedback_messages>0
+          &&report.host.keyframe_requests>0&&report.closed_handle_rejected&&(i==0||report.stale_epoch_rejected)
+          &&report.dispatch.sink_rejected_audio==0&&report.dispatch.sink_rejected_video==0
+          &&if i==0{report.exact_digest_match}else{report.quality.quality_blocks[2]>0
+           &&report.quality.quality_blocks[4]+report.quality.quality_blocks[5]>0&&report.status_history.len()>1};
+        let row=serde_json::json!({
+          "pass":i+1,"profile":policy,"transport":report,"renderer_ok":renderer_ok,"transport_ok":transport_ok,
+          "viewer":{"decoder":cstr_buf(&m.decoder_name),"active_decode_path":decode_path_name(m.active_decode_path),
+           "gpu_adapter":cstr_buf(&m.gpu_adapter),"warp":m.is_warp_adapter!=0,"audio_backend":m.active_audio_backend,
+           "physical_hw_verified":m.physical_hw_verified!=0,"actual_audio_format":cstr_buf(&m.audio_requested_format),
+           "video_packets_submitted":m.video_packets_submitted,"video_decoded":m.video_frames_decoded,"video_rendered":m.video_frames_rendered,
+           "video_decode_errors":m.video_decode_errors,"video_queue_drop":m.video_packets_dropped_queue,
+           "audio_packets_submitted":m.audio_packets_submitted,"audio_frames_written":m.audio_frames_written,"audio_frames_rendered":m.audio_frames_rendered,
+           "audio_queue_drop":m.audio_packets_dropped_queue,"audio_ring_dropped":m.audio_frames_dropped_ring_overflow,
+           "audio_underruns_steady":m.audio_underrun_steady_state_events,"audio_underruns_total":m.audio_underrun_events,
+           "av_clock_delta_avg_us":m.av_clock_delta_us.avg_us,
+           "av_clock_delta_min_us":m.av_clock_delta_us.min_us,"av_clock_delta_max_us":m.av_clock_delta_us.max_us,
+           "decode_p50_us":m.decode_time_us.p50_us,"render_p50_us":m.render_time_us.p50_us,
+           "dll_keyframe_notifications":dll_keyframe_notifications,"explicit_test_keyframe":explicit_keyframe,
+           "drained":state.viewer.is_drained(),"screenshot":shot}
+        });
+        println!("{}",serde_json::to_string(&row).map_err(|e|e.to_string())?);
+        reports.push(row);
+        prior=Some((prepared.session.generation,prepared.session.epoch));
+        state.stop_demo(); // source already stopped; native UI owner thread
+        let overall=serde_json::json!({"mode":"encrypted_localhost_synthetic_quic_independent_processes", "external_hwnd_embedded":true,
+         "physical_hw_verified":false,"external_ports":false,"physical_capture":false,"passes":reports});
+        if let Some(path)=state.config.json_report_path.as_ref(){
+            let body=serde_json::to_vec_pretty(&overall).map_err(|e|e.to_string())?;
+            std::fs::write(path,body).map_err(|e|format!("localhost report: {e}"))?;
+        }
+        if !renderer_ok||!transport_ok{return Err(format!("localhost smoke gate failed (pass {} renderer_ok={renderer_ok}, transport_ok={transport_ok})",i+1))}
+    }
+    Ok(())
+}
+
 pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 as *mut c_void);
@@ -1295,7 +1445,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         redraw_count: 0,
     });
 
-    let title_w = to_wide_null("TailRemote Studio");
+    let title_w = to_wide_null(if config.quic_loopback_smoke { "TailRemote Studio — encrypted localhost synthetic test" } else { "TailRemote Studio" });
     let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: config.width, bottom: config.height };
     unsafe { AdjustWindowRectEx(&mut rc, style, 0, 0); }
@@ -1358,6 +1508,15 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         UpdateWindow(hwnd);
     }
 
+    if config.quic_loopback_smoke {
+        let result=run_quic_loopback_passes(&mut state);
+        state.stop_demo();
+        unsafe {
+            if !state.video_child_hwnd.is_null(){DestroyWindow(state.video_child_hwnd);state.video_child_hwnd=ptr::null_mut();}
+            if !state.hwnd.is_null(){DestroyWindow(state.hwnd);state.hwnd=ptr::null_mut();}
+        }
+        return result;
+    }
     let mut smoke_stage = 0u32;
     let smoke_start = Instant::now();
     let mut last_tick = Instant::now();

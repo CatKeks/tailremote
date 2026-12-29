@@ -10,6 +10,7 @@ use std::ffi::CStr;
 use std::mem::size_of;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use studio_ui_core::transport_boundary::{
     BackpressureOutcome, EncodedVideoFrame, MediaSink, PcmAudioChunk,
 };
@@ -358,7 +359,13 @@ pub fn synth_audio_pcm(
     Some(buf)
 }
 
+// DLL worker callback never reaches UI or transport directly. The owned
+// atomic has a stable address until after trv_viewer_destroy joins workers.
+unsafe extern "C" fn on_keyframe_request(user_data:*mut c_void,_reason:*const c_char){
+    if !user_data.is_null(){unsafe{(&*user_data.cast::<AtomicU64>()).fetch_add(1,Ordering::Relaxed);}}
+}
 pub struct EmbeddedViewer {
+    keyframe_requests: Box<AtomicU64>,
     handle: *mut TrvViewerHandle,
     started: bool,
 }
@@ -428,6 +435,7 @@ fn map_backpressure(status: i32) -> BackpressureOutcome {
 
 impl MediaSink for ViewerSubmitter {
     fn submit_video(&self, frame: EncodedVideoFrame<'_>) -> BackpressureOutcome {
+        if frame.dts_us != frame.pts_us { return BackpressureOutcome::InvalidPayload; }
         let st = ViewerSubmitter::submit_video(
             self,
             frame.annexb_data,
@@ -475,20 +483,23 @@ impl EmbeddedViewer {
             ));
         }
 
+        let mut keyframe_requests=Box::new(AtomicU64::new(0));
         let params = TrvCreateParams {
             struct_size: size_of::<TrvCreateParams>() as u32,
             abi_version: TRV_ABI_VERSION,
-            on_request_keyframe: None,
+            on_request_keyframe: Some(on_keyframe_request),
             on_diagnostic_log: None,
-            user_data: ptr::null_mut(),
+            user_data: (&mut *keyframe_requests as *mut AtomicU64).cast(),
         };
         let mut handle: *mut TrvViewerHandle = ptr::null_mut();
         let st = unsafe { trv_viewer_create(&params, &mut handle) };
         if st != TRV_STATUS_OK || handle.is_null() {
             return Err(format!("trv_viewer_create failed: {}", status_name(st)));
         }
-        Ok(Self { handle, started: false })
+        Ok(Self { handle, started: false, keyframe_requests })
     }
+
+    pub fn take_keyframe_requests(&self)->u64{self.keyframe_requests.swap(0,Ordering::Relaxed)}
 
     pub fn submitter(&self) -> ViewerSubmitter {
         ViewerSubmitter { handle: self.handle }
