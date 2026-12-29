@@ -70,3 +70,33 @@ Microsoft H264 Video Decoder MFT actually produced the pictures, Microsoft Basic
 All received frames were written and rendered; no transport/network/receiver/callback packet loss in clean baseline. The identical 16 *steady* underrun events in 3s and 6s runs suggest a lifecycle artifact. Inspection confirmed the prior viewer awaited late-packet observation through source end+350ms even though final media deadline was source end+150ms; then it stopped the media dispatcher, whose end callback notified the viewer EOS. The baseline C++ null audio ring classifies periods with insufficient frames **before** its EOS flag as steady underruns, even when media is already finished. Candidate refinement closes the media dispatcher/EOS immediately after final nominal media deadline, while separately observing late datagrams / host report / reliable ACK. It reports end-of-media and end-of-network-collection source-relative times, and startup/steady/drain underrun events **and frames**; existing strict real render/hash/independent-process/PNG gates retained, with an additional zero steady underrun gate. Don't infer hardware or WAN glitch-free audio from an EOS classification improvement.
 
 Local unchanged strict re-test after EOS refinement: clean 48k16 EOS at 3.151354s, late stats done at 3.350451s (**199.097ms separate**); 44.1k Hybrid EOS at 6.151120s, late stats done at 6.350511s (**199.391ms separate**), clean SHA match and all 1200/2205 callback blocks delivered, no callback drops. The first local attempt under cloud scheduler contention received all 1200 direct PCM blocks but dropped 15 at the explicit 40ms callback-age gate, so failed the clean hash, as intended. No gate/age/buffer relaxation was applied for the successful re-test. This is observable CPU scheduling pressure, not packet loss or an EOS explanation. Win32 type-check after refinement passed; remote Windows result below when available.
+
+## EOS refinement — verified remote before/after
+
+Tested code [9cfbc3192bab32a4f4c4707cdb0a30f0108e5450](https://github.com/CatKeks/tailremote/commit/9cfbc3192bab32a4f4c4707cdb0a30f0108e5450), [CI 52615589645](https://github.com/CatKeks/tailremote/actions/runs/52615589645): Linux 19+12 unit tests + independent-process proof + prior adapter smoke passed; Windows native C/C++/C11 baseline, Rust independent process, UI core, exact real embedded Microsoft H264 Video Decoder MFT CPU SW, D3D11 WARP and null PCM renderer, strict actual synthetic stage screenshot gates all passed. New Windows gates additionally require zero steady underrun **events AND frames**, without loosening prior exact digest, real decode/render, reconnect, or queue validity gates.
+
+| Windows null-paced metrics | PCM48/16 before → after | Hybrid44.1/16 before → after |
+|---|---:|---:|
+| Actual steady underrun events | **16 → 0** | **16 → 0** |
+| Actual steady underrun frames after EOS refinement | **0** | **0** |
+| Startup events / drain events after refinement | 23 / 24 | 23 / 25 |
+| Startup frames / drain frames after refinement | 11040 / 11520 | 10143 / 11025 |
+| Total underrun events | 48 → 47 | 48 → 48 |
+| Audio written/rendered after refinement | 144000 / 144000 | 264600 / 264600 |
+| Actual MF decoded/rendered after refinement | 90 / 90 | 180 / 180 |
+| Queue/ring drops, video decode errors, Quinn loss | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Media EOS timestamp from GO | 3.151062s | 6.150620s |
+| Late network observation done from GO | 3.350906s | 6.351293s |
+| Observations finish **after** media EOS by | 199.844ms | 200.673ms |
+| Transport playout age p95 | 152.314ms | 152.423ms |
+| Native A/V timestamp avg delta | 30.215ms | 29.605ms |
+
+This verifies the hypothesis: the former steady events were artificial tail periods before the delayed EOS signal in the **null lab renderer**. Now the same roughly 200ms telemetry wait occurs after media EOS; expected startup/drain zero-fills are still counted (total events roughly unchanged), and no steady underrun frames remain during playback. This is a lifecycle fix, not a network loss fix, not measured physical sound quality, and not a zero-total-underrun claim.
+
+Clean PCM retained all 1200/1200 exact blocks and original SHA256; hybrid retained 1344 direct + 750 actual decoded Opus + 22 PLC + 2 fade + 87 explicitly muted (2205 total); source intentional omissions remain. All 144000/264600 source-frame positions represented, all H264 AUs (90/180) decoded and visually rendered; max3 fragments/AU, 227/458 total fragments. Both independent host processes exited cleanly and old generation rejected on reconnect. Status: PCM policy → Opus congestion → PCM probe25/50/75/100 → PCM recovered. No actual DLL error-driven keyframe callbacks in this clean renderer test; one explicit reliable keyframe request per pass.
+
+[New Windows report & actual PNGs](https://github.com/CatKeks/tailremote/actions/runs/52615589645/artifacts/18183074990), [new verified Windows test ZIP](https://github.com/CatKeks/tailremote/actions/runs/52615589645/artifacts/18183369287), inner ZIP size 3,673,990 bytes; SHA256 `48398b1ab20278cc07aecbca29e770fa0ef18300f848990c392959f8d28717e6`, independently verified after download. It supersedes the earlier test package for this demonstration, but the prior source and artifacts are retained for A/B. No native physical audio or remote desktop outside localhost is implied.
+
+### Mac runner status
+
+Previous adapter (source e8e2ba…, run 52609742496) Mac ARM rerun executed and compiled; all 16 unit tests and clean 48k16 (800 exact blocks, 60 real H264) passed, but the 44.1k/+250ppm test failed: 0.990476 exact receiver fraction, one full callback queue drop, then 617 rejected sink callbacks from the strict old fixture sequence expectation after the explicit discontinuity. This is a failure, not a green Mac result; [failure report](https://github.com/CatKeks/tailremote/actions/runs/52609742496/artifacts/18184333511). The older Mac Intel rerun was canceled by runner capacity. A separate exact EOS source Mac-only branch `native-quic-loopback-mac-lab`, [41e0f2ec82f46f4a592684e933ee1be920551aff](https://github.com/CatKeks/tailremote/commit/41e0f2ec82f46f4a592684e933ee1be920551aff), [run 52615822888](https://github.com/CatKeks/tailremote/actions/runs/52615822888) checks native Intel/ARM independent-process path (including exact digest, multi-fragment H264, real Opus, fresh epoch, EOS, deployment minOS). In progress/queued as of this report; no Mac UI or actual Ventura hardware verified.
