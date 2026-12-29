@@ -29,6 +29,10 @@ LRESULT CALLBACK paintWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
         return TRUE;
     }
+    if (message == WM_NCDESTROY) {
+        RemovePropW(hwnd,L"TailRemoteNativeStudioSyntheticCaptureIdentity");
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+    }
     if (message == WM_ERASEBKGND) return 1;
     if (message == WM_PAINT) {
         const auto* pattern = reinterpret_cast<const Pattern*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -240,10 +244,12 @@ int main() {
     awaitPattern(capture, policy, *renewed, target.hwnd, first, afterRegrant);
     std::puts("[WGC test] Destroy exact target, decoy remains visible");std::fflush(stdout);
     CHECK(DestroyWindow(target.hwnd));
+    std::puts("[WGC test] DestroyWindow returned");std::fflush(stdout);
     target.hwnd = nullptr;
     pump();
+    std::puts("[WGC test] Own thread pump returned, check exact source loss");std::fflush(stdout);
     // Decoy remains visible and valid, but capture has no fallback to it or
-    // monitor. The exact lease is invalidated on Closed or HWND loss.
+    // monitor. The exact lease is invalidated on observed exact HWND loss.
     CHECK(IsWindow(other.hwnd));
     CHECK(capture.next(500ms) == wgc::Result::lost);
     CHECK(!policy.valid(*renewed));

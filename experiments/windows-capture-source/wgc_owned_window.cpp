@@ -24,7 +24,6 @@ using Microsoft::WRL::ComPtr;
 namespace wc = ABI::Windows::Graphics::Capture;
 namespace wf = ABI::Windows::Foundation;
 namespace wd = ABI::Windows::Graphics::DirectX;
-using ClosedEvent = wf::ITypedEventHandler<wc::GraphicsCaptureItem*, IInspectable*>;
 constexpr wchar_t identityProperty[] = L"TailRemoteNativeStudioSyntheticCaptureIdentity";
 constexpr uint32_t maxSide = 1024;
 constexpr auto maxWait = std::chrono::milliseconds(10000);
@@ -94,34 +93,6 @@ void closeObject(IUnknown* raw) {
     if (SUCCEEDED(raw->QueryInterface(IID_PPV_ARGS(&close)))) (void)close->Close();
 }
 
-class ClosedHandler final : public ClosedEvent, public IAgileObject {
-    std::atomic<ULONG> refs_{1};
-    std::shared_ptr<std::atomic_bool> closed_;
-public:
-    explicit ClosedHandler(std::shared_ptr<std::atomic_bool> closed) : closed_(std::move(closed)) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** value) override {
-        if (!value) return E_POINTER;
-        *value = nullptr;
-        if (id == __uuidof(IUnknown) || id == __uuidof(ClosedEvent))
-            *value = static_cast<ClosedEvent*>(this);
-        else if (id == __uuidof(IAgileObject))
-            *value = static_cast<IAgileObject*>(this);
-        else return E_NOINTERFACE;
-        AddRef();
-        return S_OK;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG remaining = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (!remaining) delete this;
-        return remaining;
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(wc::IGraphicsCaptureItem*, IInspectable*) override {
-        closed_->store(true, std::memory_order_release);
-        return S_OK;
-    }
-};
-
 void clearFrame(Frame& f) {
     if (!f.bgra.empty()) SecureZeroMemory(f.bgra.data(), f.bgra.size());
     f = {};
@@ -163,11 +134,8 @@ struct OwnedWindowCapture::Impl {
     uint64_t opaque = 0;
     capture::SourcePolicy* policy = nullptr;
     std::optional<capture::Lease> lease;
-    bool apartment = false, hasClosedToken = false;
+    bool apartment = false;
     ~Impl() { close(); if (apartment) RoUninitialize(); }
-    EventRegistrationToken closedToken{};
-    std::shared_ptr<std::atomic_bool> itemClosed;
-    ComPtr<ClosedEvent> closedHandler;
     ComPtr<wc::IGraphicsCaptureItem> item;
     ComPtr<wc::IDirect3D11CaptureFramePool> pool;
     ComPtr<wc::IGraphicsCaptureSession> session;
@@ -184,21 +152,22 @@ struct OwnedWindowCapture::Impl {
                policy->valid(*lease);
     }
     bool targetAlive() const {
-        return lease && exactTarget(target, opaque, lease->width, lease->height) &&
-               (!itemClosed || !itemClosed->load(std::memory_order_acquire));
+        // This isolated self-owned fixture polls the exact HWND lifetime
+        // token/identity; production must additionally handle item Closed
+        // for third-party windows which may be replaced by the OS.
+        return lease && exactTarget(target, opaque, lease->width, lease->height);
     }
     void close() {
         clearFrame(published);
-        if (item && hasClosedToken) (void)item->remove_Closed(closedToken);
-        hasClosedToken = false;
-        closedToken = {};
+        if(session) phase("Close WGC session");
         closeObject(session.Get());
         session.Reset();
+        if(pool) phase("Close WGC frame pool");
         closeObject(pool.Get());
         pool.Reset();
+        if(item) phase("Release WGC item");
         item.Reset();
-        closedHandler.Reset();
-        itemClosed.reset();
+        if(context) phase("Release capture D3D context");
         context.Reset();
         device.Reset();
         target = nullptr;
@@ -209,7 +178,10 @@ struct OwnedWindowCapture::Impl {
         lastTimestamp = 0;
     }
     Result terminate(Result result, std::string why, bool invalidate) {
-        if (invalidate && granted()) (void)policy->sourceLost(capture::Track::Screen, *lease);
+        if (invalidate && granted()) {
+            phase("Revoke exact lost source lease before cleanup");
+            (void)policy->sourceLost(capture::Track::Screen, *lease);
+        }
         close();
         reason = std::move(why);
         return result;
@@ -285,12 +257,7 @@ Result OwnedWindowCapture::start(HWND target, uint64_t localOpaqueToken,
     if (FAILED(hr)) return p.failed("WGC item size", hr);
     if (size.Width != static_cast<int32_t>(lease.width) || size.Height != static_cast<int32_t>(lease.height))
         return p.terminate(Result::error, "WGC item dimensions differ from explicit granted window", true);
-    phase("Exact WGC item size, register Closed handler");
-    p.itemClosed = std::make_shared<std::atomic_bool>(false);
-    p.closedHandler.Attach(static_cast<ClosedEvent*>(new ClosedHandler(p.itemClosed)));
-    hr = p.item->add_Closed(p.closedHandler.Get(), &p.closedToken);
-    if (FAILED(hr)) return p.failed("WGC item Closed registration", hr, true);
-    p.hasClosedToken = true;
+    phase("Exact WGC item size and granted local HWND identity");
 
     phase("Create D3D11 hardware device");
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
