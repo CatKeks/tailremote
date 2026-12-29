@@ -20,8 +20,10 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-long-wire"
           STUDIO_PCM_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-wire" STUDIO_PCM_LONG_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-long-wire" node --test tests/*.test.mjs
       - run: python3 tests/web_smoke.py
-      - run: python3 tests/studio_pcm_playout_browser.py
-      - run: |
+      - if: always()
+        run: python3 tests/studio_pcm_playout_browser.py
+      - if: always()
+        run: |
           cp -R web "$RUNNER_TEMP/studio-staged-web"
           python3 scripts/minify-web.py "$RUNNER_TEMP/studio-staged-web"
           test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-playout-worklet.js"
