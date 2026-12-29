@@ -1,0 +1,103 @@
+name: Native Windows Viewer Prototype (Antigravity)
+
+on:
+  push:
+    branches:
+      - native-windows-viewer-antigravity
+    paths:
+      - 'native-viewer/windows/**'
+      - '.github/workflows/native-windows-viewer-antigravity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke-windows-x64:
+    name: MSVC x64 Build, Synthetic Smoke & Portable Artifact
+    if: github.ref == 'refs/heads/native-windows-viewer-antigravity'
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Configure CMake (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -S native-viewer/windows -B build-native-viewer `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
+
+      - name: Build Release x64
+        shell: pwsh
+        run: |
+          cmake --build build-native-viewer --config Release --parallel
+
+      - name: Run CTest unit and synthetic pipeline tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build-native-viewer -C Release --output-on-failure
+
+      - name: Run headless CI synthetic smoke (48 kHz 24-bit & 44.1 kHz 16-bit)
+        shell: pwsh
+        run: |
+          $exe = "build-native-viewer\Release\tailremote-native-viewer.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "Built executable not found: $exe"
+          }
+          New-Item -ItemType Directory -Force -Path "ci-smoke-reports" | Out-Null
+
+          & $exe --ci-smoke --audio-rate 48000 --audio-bits 24 --json-report "ci-smoke-reports\ci-smoke-report-48k-24bit.json"
+          if ($LASTEXITCODE -ne 0) { throw "CI smoke 48k/24-bit failed with exit code $LASTEXITCODE" }
+
+          & $exe --ci-smoke --audio-rate 44100 --audio-bits 16 --json-report "ci-smoke-reports\ci-smoke-report-44k1-16bit.json"
+          if ($LASTEXITCODE -ne 0) { throw "CI smoke 44.1k/16-bit failed with exit code $LASTEXITCODE" }
+
+          foreach ($reportFile in @(
+            "ci-smoke-reports\ci-smoke-report-48k-24bit.json",
+            "ci-smoke-reports\ci-smoke-report-44k1-16bit.json"
+          )) {
+            $json = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
+            if ($json.physical_hw_verified -ne $false) {
+              throw "CI smoke report must not claim physical_hw_verified=true on headless runner ($reportFile)"
+            }
+            if ($json.video_packets_submitted -le 0 -or $json.audio_frames_rendered -le 0) {
+              throw "CI smoke report missing expected synthetic media activity ($reportFile)"
+            }
+            Write-Host "Verified CI smoke report ($reportFile): decode_path=$($json.active_decode_path), video_pkts=$($json.video_packets_submitted), audio_frames=$($json.audio_frames_rendered), physical_hw_verified=$($json.physical_hw_verified)"
+          }
+
+      - name: Package portable ZIP and SHA256
+        shell: pwsh
+        run: |
+          $stageDir = "dist-native-viewer\stage"
+          $zipPath = "dist-native-viewer\tailremote-native-viewer-windows-x64.zip"
+          $shaPath = "dist-native-viewer\tailremote-native-viewer-windows-x64.zip.sha256"
+
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "build-native-viewer\Release\tailremote-native-viewer.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote-viewer-tests.exe" $stageDir
+          Copy-Item "native-viewer\windows\README.md" $stageDir
+          Copy-Item "native-viewer\windows\run-local-benchmark.ps1" $stageDir
+          Copy-Item "LICENSE" $stageDir
+          Copy-Item "THIRD_PARTY_LICENSES.md" $stageDir
+          Copy-Item "ci-smoke-reports\*.json" $stageDir
+
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  tailremote-native-viewer-windows-x64.zip" | Out-File -FilePath $shaPath -Encoding ascii -NoNewline
+          Write-Host "Packaged $zipPath (SHA256: $hash)"
+
+      - name: Upload portable Windows x64 artifact
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tailremote-native-viewer-windows-x64
+          path: |
+            dist-native-viewer/tailremote-native-viewer-windows-x64.zip
+            dist-native-viewer/tailremote-native-viewer-windows-x64.zip.sha256
+          if-no-files-found: error
