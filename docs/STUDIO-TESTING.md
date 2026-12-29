@@ -23,7 +23,9 @@ Inspect `SOURCE-COMMIT.txt` and `SHA256SUMS.txt` within the outer downloaded art
 
 Do not install an artifact from an unsuccessful job or an unexpected commit. These artifacts expire in 14 days. GitHub Actions may need enabling for the fork; until a run succeeds, there is no verified installer.
 
-## Studio PCM audio settings (development branch; artifact pending CI)
+## Studio PCM audio settings (verified Windows development artifact)
+
+[Verified Windows artifact](https://github.com/CatKeks/tailremote/actions/runs/52549260504/artifacts/18155853064), [build run](https://github.com/CatKeks/tailremote/actions/runs/52549260504), source `4a01da6e51f49d3a3f9cd546f8bce55345800a2f`, 1,298,945 bytes, outer ZIP SHA-256 `fabfcfb6b38495330f93463a2433560d34ea05ad4dfddaae68cf6aaaa3b436b7`, expires 2027-01-12 15:15:43 UTC. The actual Windows job succeeded (24/24 MSVC CTest, 39/39 host HTTP contracts, real native panel UIA default off/on/off, exact 11-file ZIP/setup integrity, real package viewer and native host selector/revocation/mute regressions). The 92 JS unit tests passed; the Linux generic smoke had a stale assertion banning any `select` in Stream, misclassifying the intentionally added audio quality control as a video codec picker. Fix the test to continue forbidding every other picker and verify the exact five valid audio choices; production bytecode/source is unchanged. No physical WASAPI device was available in CI.
 
 The cumulative `studio-windows-pcm-ui` branch adds **audio controls without environment variables or query strings** to the verified recovery build:
 
