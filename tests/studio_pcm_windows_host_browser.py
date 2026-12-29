@@ -384,8 +384,10 @@ def main():
                     {"version":3,"rate":44100,"bits":16,"frames":"240"},
                     {"version":3,"rate":48000,"bits":24,"frames":240},
                 ]
-                for invalid in invalid_profiles:
-                    rc,result=post("/api/offer",{**valid_offer,"studioPCM":invalid})
+                for index,invalid in enumerate(invalid_profiles):
+                    # Separate synthetic client identity; never displace the
+                    # actual viewer being used to test endpoint retirement.
+                    rc,result=post("/api/offer",{**valid_offer,"clientId":"fixture-invalid-"+str(index),"studioPCM":invalid})
                     assert rc==200 and isinstance(result.get("sessionID"),str), "malformed PCM must preserve valid ordinary audio offer"
                     invalid_sid=result["sessionID"]
                     try:

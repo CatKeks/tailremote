@@ -506,7 +506,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         // checks its selection epoch so a stale callback cannot continue
         // capturing while this cleanup is in progress.
         for(auto& session:retired)session->retireAudioRenderSelection();
-        if(after.id!=wanted)return replyError(res,"Audio selection changed; refresh the list",409);
+        if(after.id!=wanted||!audioRenderSelectionCurrent(after))
+            return replyError(res,"Audio selection changed; refresh the list",409);
         auto doc=MutJsonDoc::object();auto root=doc.root();
         root.addObj("selected").set("id",i18n::toUtf8(after.id)).set("name",i18n::toUtf8(after.name))
             .set("explicit",after.explicitSelection());

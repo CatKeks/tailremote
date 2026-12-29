@@ -790,7 +790,8 @@ try {
         return $p.ContainsKey('AudioOutput') -and $p['AudioOutput'].Enabled
     }
     Wait-Until -Label 'audio output picker ready' -Condition $readyAudio | Out-Null
-    if ($uia.Snapshot($hwnd)['AudioOutput'].Name -ne 'PC audio: System default') {
+    $initialAudioSnap=$uia.Snapshot($hwnd)
+    if ($initialAudioSnap['AudioOutput'].Name -ne 'PC audio: System default') {
         throw 'Default source label missing'
     }
     $openAudio = {
