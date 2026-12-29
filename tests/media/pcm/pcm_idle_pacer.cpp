@@ -49,7 +49,7 @@ struct Fixture {
     }
     void empty(uint64_t advance) {
         now+=advance;
-        const auto due=pacer.empty(now,false);
+        const auto due=pacer.empty(now,0u);
         assert(due.fault==Fault::None);
         assert(due.frames<=format.rate/50u);
         if(due.frames)push(due.frames,0.0f,true);
@@ -104,36 +104,57 @@ static void failureAndRace() {
     StudioIdlePacer m(48000,0);
     // Actual nonzero samples in sibling Opus while PCM capture produces
     // nothing: no fake silence throughout the bounded mismatch interval.
-    for(unsigned i=0;i<=24;i++) {
-        const auto d=m.empty(i*10u*ms,true);
+    for(unsigned i=1;i<=25;i++) {
+        const auto d=m.empty(i*10u*ms,i*10u*ms);
         assert(d.frames==0&&d.fault==Fault::None);
     }
-    auto d=m.empty(250u*ms,true);
+    auto d=m.empty(260u*ms,260u*ms);
     assert(d.frames==0&&d.fault==Fault::SourceMismatch);
 
     StudioIdlePacer race(44100,0);
-    assert(race.empty(100u*ms,false).frames==0&&race.idle());
-    assert(race.empty(120u*ms,false).frames==882u);
+    assert(race.empty(100u*ms,0u).frames==0&&race.idle());
+    assert(race.empty(120u*ms,0u).frames==882u);
     // Sibling can see a genuine signal first. Immediately withhold idle
     // zeroes while waiting for the PCM device and allow a real buffer to
     // arrive before a mismatch is confirmed.
-    assert(race.empty(125u*ms,true).frames==0&&!race.idle());
+    assert(race.empty(125u*ms,125u*ms).frames==0&&!race.idle());
     assert(race.noteDevice(145u*ms,false)==Fault::None);
-    assert(race.empty(150u*ms,true).fault==Fault::None);
+    assert(race.empty(150u*ms,150u*ms).fault==Fault::None);
     assert(race.noteDevice(155u*ms,false)==Fault::None);
-    assert(race.empty(156u*ms,false).frames==0&&!race.idle());
-    assert(race.empty(155u*ms,false).fault==Fault::Clock);
+    assert(race.empty(156u*ms,0u).frames==0&&!race.idle());
+    assert(race.empty(155u*ms,0u).fault==Fault::Clock);
+
+    // The final Opus sample from already captured sound can arrive a
+    // few ms after the final PCM buffer. Normal silence must not look
+    // like a source mismatch while that stale sibling timestamp is recent.
+    StudioIdlePacer quiet(48000,0);
+    assert(quiet.noteDevice(100u*ms,false)==Fault::None);
+    uint64_t generated=0;
+    for(uint64_t wall=103u*ms;wall<1000u*ms;wall+=3u*ms){
+        auto q=quiet.empty(wall,110u*ms);
+        assert(q.fault==Fault::None);
+        generated+=q.frames;
+    }
+    assert(generated>0&&quiet.idle());
+    // Truly new Opus activity long after the last PCM buffer cannot
+    // be hidden as healthy idle. The grace interval tolerates a short race.
+    for(uint64_t wall=1000u*ms;wall<1250u*ms;wall+=10u*ms){
+        auto q=quiet.empty(wall,wall);
+        assert(q.fault==Fault::None&&q.frames==0);
+    }
+    auto missing=quiet.empty(1250u*ms,1250u*ms);
+    assert(missing.fault==Fault::SourceMismatch&&missing.frames==0);
 
     StudioIdlePacer stall(48000,0);
-    assert(stall.empty(100u*ms,false).frames==0);
-    assert(stall.empty(115u*ms,false).frames==720u);
-    assert(stall.empty(145u*ms,false).frames==960u); // cap to 20 ms after a short delayed poll
-    assert(stall.empty(150u*ms,false).frames==720u); // bounded backlog catches up
-    auto delayed=stall.empty(300u*ms,false);
+    assert(stall.empty(100u*ms,0u).frames==0);
+    assert(stall.empty(115u*ms,0u).frames==720u);
+    assert(stall.empty(145u*ms,0u).frames==960u); // cap to 20 ms after a short delayed poll
+    assert(stall.empty(150u*ms,0u).frames==720u); // bounded backlog catches up
+    auto delayed=stall.empty(300u*ms,0u);
     assert(delayed.frames==0&&delayed.fault==Fault::Clock); // do not flood 150ms backlog
     StudioIdlePacer later(48000,0);
     assert(later.noteDevice(10u*ms,true)==Fault::None);
-    assert(later.empty(110u*ms,false).frames==0&&later.idle());
+    assert(later.empty(110u*ms,0u).frames==0&&later.idle());
     assert(later.noteDevice(130u*ms,true)==Fault::Discontinuity);
 }
 

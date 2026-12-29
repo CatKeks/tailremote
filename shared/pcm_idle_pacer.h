@@ -17,6 +17,8 @@ public:
     static constexpr uint64_t kNs=1000000000ull;
     static constexpr uint64_t kIdleGraceNs=100000000ull; // ordinary short polling gaps are not idle
     static constexpr uint64_t kMismatchNs=250000000ull; // sibling genuinely rendered signal but no PCM buffers
+    static constexpr uint64_t kSiblingRecentNs=400000000ull;
+    static constexpr uint64_t kSiblingSkewNs=50000000ull;
     static constexpr uint64_t kMaxBurstNs=20000000ull;
     static constexpr uint64_t kMaxBacklogNs=100000000ull;
 
@@ -33,9 +35,16 @@ public:
         return Fault::None;
     }
 
-    Due empty(uint64_t now,bool siblingSignal) {
+    Due empty(uint64_t now,uint64_t siblingLastSignalNs) {
         if(now<lastSeen_)return {0,Fault::Clock};
         lastSeen_=now;
+        // An Opus block recorded just before/after the last real PCM
+        // buffer can be the very same sound (independent polling clocks).
+        // Require genuinely newer activity beyond the bounded skew, not
+        // merely a recent sample from the sound that finished normally.
+        const bool newer=siblingLastSignalNs>lastDevice_&&
+            (!seenDevice_||siblingLastSignalNs-lastDevice_>=std::max(kSiblingSkewNs,grace_/2u));
+        const bool siblingSignal=newer&&siblingLastSignalNs<=now&&now-siblingLastSignalNs<=kSiblingRecentNs;
         if(siblingSignal) {
             // Never manufacture silence while another capture of the same
             // render endpoint reports real nonzero samples. A short race

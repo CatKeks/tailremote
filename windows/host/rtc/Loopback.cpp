@@ -393,7 +393,7 @@ bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
                     if (FAILED(capture->GetNextPacketSize(&size))) { failSource("capture-device-error"); break; }
                     if (!size) {
                         const auto nowNs=mediaNowNs();
-                        const auto due=idlePacer.empty(nowNs,siblingSignal&&siblingSignal(nowNs));
+                        const auto due=idlePacer.empty(nowNs,siblingSignal?siblingSignal():0u);
                         sourceIdle_.store(idlePacer.idle(),std::memory_order_release);
                         if(due.fault!=StudioIdlePacer::Fault::None){
                             failSource(due.fault==StudioIdlePacer::Fault::SourceMismatch?"capture-source-mismatch":"idle-clock-stalled");break;

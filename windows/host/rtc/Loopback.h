@@ -28,9 +28,8 @@ public:
     void stop();
     bool running() const { return running_.load(std::memory_order_relaxed); }
     // Scalar activity observation only. The existing encoder still owns all samples.
-    bool recentSignal(uint64_t nowNs) const {
-        const auto last=lastSignalNs_.load(std::memory_order_acquire);
-        return running()&&last!=0u&&last<=nowNs&&nowNs-last<=400000000ull;
+    uint64_t latestSignalNs() const {
+        return running()?lastSignalNs_.load(std::memory_order_acquire):0u;
     }
 
 private:
@@ -51,7 +50,7 @@ public:
     using PacketCallback = std::function<bool(const uint8_t*, size_t)>;
     using KeepRunning = std::function<bool()>;
     using FailureCallback = std::function<void()>;
-    using SiblingSignal = std::function<bool(uint64_t nowNs)>;
+    using SiblingSignal = std::function<uint64_t()>;
     ~StudioLoopback() { stop(); }
     bool start(StudioPCMProfile profile, PacketCallback emit, KeepRunning keepRunning, FailureCallback failure,
                AudioRenderSelection selection=audioRenderSelection(),SiblingSignal siblingSignal={});

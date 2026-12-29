@@ -200,7 +200,7 @@ bool Session::startStudioPCM() {
             studioRevoked_.store(true,std::memory_order_release);
             tailrtc_studio_pcm_revoke_tx(transport_);
             if (!closed_.load(std::memory_order_acquire)) sendMessage("studio-pcm-failed");
-        },renderSelection_,[this](uint64_t nowNs){return loopback_.recentSignal(nowNs);});
+        },renderSelection_,[this]{return loopback_.latestSignalNs();});
     if (!started || closed_.load(std::memory_order_acquire) || !studioPCMHostAuthorized(studioProfile_->authorization) ||
         !audioRenderSelectionCurrent(renderSelection_) || renderEndpointFailed_.load(std::memory_order_acquire)) {
         studioRevoked_.store(true,std::memory_order_release);
