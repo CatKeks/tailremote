@@ -494,7 +494,19 @@ impl LocalMic {
 
     /// Explicit local enable consumes current exact room permit and creates
     /// a fresh mono voice encoder. No device or capture operation here.
-    pub fn enable(&mut self, room: &Room, origin: Origin, permit: MicPermit) -> bool {
+    pub fn enable(&mut self, room: &mut Room, origin: Origin, permit: MicPermit) -> bool {
+        self.enable_with(room, origin, permit, create_voice_encoder)
+    }
+
+    // Private constructor seam for deterministic codec failures in this
+    // module's tests. The public path can only use the real Opus encoder.
+    fn enable_with(
+        &mut self,
+        room: &mut Room,
+        origin: Origin,
+        permit: MicPermit,
+        create: impl FnOnce() -> Option<Encoder>,
+    ) -> bool {
         if origin != Origin::Local
             || permit.lease.member != self.member
             || self.selected_source != Some(permit.source_id)
@@ -509,15 +521,10 @@ impl LocalMic {
         }
         self.clear();
         self.last_enabled_epoch = Some(permit.lease.epoch);
-        let encoder = (|| {
-            let mut encoder = Encoder::new(SAMPLE_RATE, Channels::Mono, Application::Voip).ok()?;
-            encoder.set_bitrate(Bitrate::Bits(VOICE_BITRATE)).ok()?;
-            encoder.set_vbr(false).ok()?;
-            encoder.set_dtx(false).ok()?;
-            encoder.set_signal(Signal::Voice).ok()?;
-            Some(encoder)
-        })();
-        let Some(encoder) = encoder else {
+        let Some(encoder) = create() else {
+            // Authenticated, exact *fresh* grant was already verified.
+            // Failure must take the room's decoder and pending voice down too.
+            self.fail_closed(room, permit.lease);
             return false;
         };
         self.encoder = Some(encoder);
@@ -530,9 +537,22 @@ impl LocalMic {
     /// engine needs equivalent local disable plus authenticated epoch revoke.
     pub fn encode(
         &mut self,
-        room: &Room,
+        room: &mut Room,
         tick: u64,
         samples: &[i16; FRAME_SAMPLES],
+    ) -> Option<TalkPacket> {
+        self.encode_with(room, tick, samples, |encoder, input, output| {
+            encoder.encode(input, output).ok()
+        })
+    }
+
+    // Private test seam, not a public alternate encoder or injection API.
+    fn encode_with(
+        &mut self,
+        room: &mut Room,
+        tick: u64,
+        samples: &[i16; FRAME_SAMPLES],
+        encode: impl FnOnce(&mut Encoder, &[i16; FRAME_SAMPLES], &mut [u8; MAX_PACKET_BYTES]) -> Option<usize>,
     ) -> Option<TalkPacket> {
         let permit = self.permit?;
         if !room.permit_valid(permit) {
@@ -544,16 +564,16 @@ impl LocalMic {
         }
         let sequence = tick.checked_sub(permit.lease.start_tick)?;
         let mut payload = [0u8; MAX_PACKET_BYTES];
-        let result = self.encoder.as_mut()?.encode(samples, &mut payload);
+        let result = self.encoder.as_mut().and_then(|encoder| encode(encoder, samples, &mut payload));
         let count = match result {
-            Ok(count) if (MIN_PACKET_BYTES..=MAX_PACKET_BYTES).contains(&count) => count,
+            Some(count) if (MIN_PACKET_BYTES..=MAX_PACKET_BYTES).contains(&count) => count,
             _ => {
-                self.clear();
+                self.fail_closed(room, permit.lease);
                 return None;
             }
         };
         if !valid_opus(&payload[..count]) {
-            self.clear();
+            self.fail_closed(room, permit.lease);
             return None;
         }
         self.last_tick = Some(tick);
@@ -577,9 +597,129 @@ impl LocalMic {
         self.stop(room)
     }
 
+    /// Keep the exact verified lease in hand until revocation is complete.
+    /// A later hard_mute is not needed to purge the old room queue.
+    fn fail_closed(&mut self, room: &mut Room, lease: MicLease) {
+        self.clear();
+        let _ = room.revoke_mic(Origin::Local, lease);
+    }
+
     fn clear(&mut self) {
         self.encoder = None;
         self.permit = None;
         self.last_tick = None;
+    }
+}
+
+
+fn create_voice_encoder() -> Option<Encoder> {
+    let mut encoder = Encoder::new(SAMPLE_RATE, Channels::Mono, Application::Voip).ok()?;
+    encoder.set_bitrate(Bitrate::Bits(VOICE_BITRATE)).ok()?;
+    encoder.set_vbr(false).ok()?;
+    encoder.set_dtx(false).ok()?;
+    encoder.set_signal(Signal::Voice).ok()?;
+    Some(encoder)
+}
+
+#[cfg(test)]
+mod fail_closed_codec_tests {
+    use super::*;
+
+    fn setup() -> (Room, LocalMic, MemberLease, MemberLease, MicPermit) {
+        let mut room = Room::new();
+        let speaker = room.join(11).expect("speaker");
+        let listener = room.join(22).expect("listener");
+        let mut local = LocalMic::new(speaker);
+        assert!(local.select_source(&mut room, Origin::Local, 333));
+        let permit = room.enable_mic(Origin::Local, speaker).expect("local permit");
+        (room, local, speaker, listener, permit)
+    }
+
+    fn fixture() -> [i16; FRAME_SAMPLES] {
+        std::array::from_fn(|i| ((i as i32 % 71) * 400 - 14_000) as i16)
+    }
+
+    fn assert_purged(room: &mut Room, local: &mut LocalMic, permit: MicPermit) {
+        assert!(!room.mic_valid(permit.lease));
+        assert_eq!(room.queued(permit.lease), 0);
+        assert!(local.permit.is_none());
+        assert!(local.encoder.is_none());
+        assert!(!local.hard_mute(room)); // already revoked; not a deferred purge
+        assert!(!local.enable(room, Origin::Local, permit)); // no re-enable on old epoch
+        for _ in 0..QUEUE_SLOTS {
+            for mix in room.mix_tick() {
+                assert_eq!(mix.contributors, 0);
+                assert!(mix.samples.iter().all(|sample| *sample == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn actual_queued_voice_is_revoked_if_local_encode_fails() {
+        let (mut room, mut local, speaker, listener, permit) = setup();
+        assert!(local.enable(&mut room, Origin::Local, permit));
+        let signal = fixture();
+        for tick in 0..3 {
+            let talk = local.encode(&mut room, tick, &signal).expect("real Opus");
+            assert!(room.ingress(speaker, &talk));
+        }
+        let mixed = room.mix_tick();
+        let pending_output = mixed.iter().find(|mix| mix.listener == listener).expect("listener mix");
+        assert_eq!(pending_output.contributors, 1);
+        assert!(room.mix_valid(pending_output));
+        assert_eq!(room.queued(permit.lease), 2);
+        // Current room tick=1, next future tick=3, real queued ticks 1+2.
+        assert!(local.encode_with(&mut room, 3, &signal, |_, _, _| None).is_none());
+        assert!(!room.mix_valid(pending_output)); // pre-failure output generation invalid
+        assert_purged(&mut room, &mut local, permit);
+    }
+
+    #[test]
+    fn malformed_generated_packet_revokes_real_pending_voice() {
+        let (mut room, mut local, speaker, _, permit) = setup();
+        assert!(local.enable(&mut room, Origin::Local, permit));
+        let signal = fixture();
+        let talk = local.encode(&mut room, 0, &signal).expect("real Opus");
+        assert!(room.ingress(speaker, &talk));
+        assert_eq!(room.queued(permit.lease), 1);
+        // Structurally invalid for this mono profile, despite allowed length.
+        assert!(local.encode_with(&mut room, 1, &signal, |_, _, out| {
+            out[0] = 0x04; // stereo TOC, not a mono talkback packet
+            Some(MAX_PACKET_BYTES)
+        }).is_none());
+        assert_purged(&mut room, &mut local, permit);
+    }
+
+    #[test]
+    fn fresh_authorized_initialization_failure_purges_room_without_touching_wrong_epoch() {
+        let (mut room, mut local, speaker, listener, permit) = setup();
+        // Another membership cannot use this mic's fresh grant, and a
+        // rejected remote/stale permit must not revoke the legitimate grant.
+        let mut wrong_local = LocalMic::new(listener);
+        assert!(!wrong_local.enable_with(&mut room, Origin::Local, permit, || panic!("wrong permit used")));
+        assert!(!local.enable_with(&mut room, Origin::Remote, permit, || panic!("remote permit used")));
+        assert!(room.mic_valid(permit.lease));
+
+        // Feed valid real Opus for the already-authorized fresh epoch via the
+        // private fixture before simulating local encoder initialization failure.
+        // This verifies that any accepted pending packet is also purged.
+        let mut encoder = create_voice_encoder().expect("real test Opus encoder");
+        let mut bytes = [0u8; MAX_PACKET_BYTES];
+        let count = encoder.encode(&fixture(), &mut bytes).expect("real Opus");
+        let talk = TalkPacket {
+            lease: permit.lease,
+            sequence: 0,
+            tick: permit.lease.start_tick,
+            payload: bytes[..count].to_vec(),
+        };
+        assert!(room.ingress(speaker, &talk));
+        assert_eq!(room.queued(permit.lease), 1);
+        assert!(!local.enable_with(&mut room, Origin::Local, permit, || None));
+        assert_purged(&mut room, &mut local, permit);
+
+        let fresh = room.enable_mic(Origin::Local, speaker).expect("fresh room permit");
+        assert!(!local.enable_with(&mut room, Origin::Local, permit, || panic!("old epoch used")));
+        assert!(room.mic_valid(fresh.lease));
+        assert!(local.enable(&mut room, Origin::Local, fresh));
     }
 }
