@@ -234,11 +234,12 @@ void tailrtc_sctp_destroy(tailrtc_sctp_t *sctp)
     }
 #ifdef TAILRTC_WAN_BENCH_DIAG
     if(sctp->cfg.studio_pcm_tx_enabled) {
-        fprintf(stderr,"wan_diag unsent=%u window=%u inflight=%u cwnd=%u peer=%u control=%u dtls=%u gap_sacks=%u gap_no_new=%u reneged=%u reneged_studio=%u fast_events=%u fast_abandoned=%u t3_events=%u t3_abandoned=%u min_cwnd=%u max_cwnd=%u max_flight=%u max_inflight=%u min_peer=%u min_limit=%u\n",
+        fprintf(stderr,"wan_diag unsent=%u window=%u inflight=%u cwnd=%u peer=%u control=%u dtls=%u gap_sacks=%u gap_no_new=%u reneged=%u reneged_studio=%u fast_events=%u fast_abandoned=%u t3_events=%u t3_abandoned=%u fast_reductions=%u fast_suppressed=%u min_cwnd=%u max_cwnd=%u max_flight=%u max_inflight=%u min_peer=%u min_limit=%u\n",
             sctp->wan_diag.reject_unsent,sctp->wan_diag.reject_window,sctp->wan_diag.reject_inflight,
             sctp->wan_diag.reject_cwnd,sctp->wan_diag.reject_peer,sctp->wan_diag.reject_control,sctp->wan_diag.reject_dtls,
             sctp->wan_diag.gap_sacks,sctp->wan_diag.gap_no_new,sctp->wan_diag.reneged_slots,sctp->wan_diag.reneged_studio,
             sctp->wan_diag.fast_events,sctp->wan_diag.fast_abandoned,sctp->wan_diag.t3_events,sctp->wan_diag.t3_abandoned,
+            sctp->wan_diag.fast_reductions,sctp->wan_diag.fast_suppressed,
             sctp->wan_diag.min_cwnd,sctp->wan_diag.max_cwnd,sctp->wan_diag.max_flight,sctp->wan_diag.max_inflight,
             sctp->wan_diag.min_peer,sctp->wan_diag.min_limit);
     }
@@ -558,6 +559,9 @@ void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)
         } else {
 #ifdef TAILRTC_WAN_BENCH_DIAG
             sctp->wan_diag.t3_events++;
+#endif
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+            sctp->bench_recovery_active=0;
 #endif
             sctp->ssthresh = sctp->cwnd / 2u;
             if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) {

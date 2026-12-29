@@ -161,6 +161,10 @@ static sctp_tx_chunk_t *sctp_alloc_tx_chunk(tailrtc_sctp_t *sctp,
     c->miss_indications = 0u;
     c->pr_studio = 0u;
     c->abandoned = 0u;
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+    c->bench_ever_acked=0u;
+    c->bench_reneged_now=0u;
+#endif
     c->send_ms = 0u;
     sctp->tx_head++;
     return c;
@@ -798,11 +802,23 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     /* Advance cumulative ack tail */
     uint32_t newly_acked_bytes = 0u;
     int cum_advanced = 0;
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+    int bench_new_ack=0;
+    uint32_t bench_high_new=cum_tsn;
+    const int bench_was_recovering=sctp->bench_recovery_active;
+#endif
     while (sctp->tx_tail != sctp->tx_next_send) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[sctp->tx_tail & SCTP_TX_MASK];
         if (!sctp_tsn_le(c->tsn, cum_tsn)) {
             break;
         }
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+        if(c->sent&&!c->abandoned&&!c->bench_ever_acked) {
+            c->bench_ever_acked=1;
+            if(!bench_new_ack||sctp_tsn_lt(bench_high_new,c->tsn))bench_high_new=c->tsn;
+            bench_new_ack=1;
+        }
+#endif
         if (c->sent && !c->sacked && !c->abandoned) {
             if (sctp->flight_bytes >= c->len) {
                 sctp->flight_bytes -= c->len;
@@ -816,10 +832,18 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         cum_advanced = 1;
     }
 
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+    if(sctp->bench_recovery_active&&sctp_tsn_le(sctp->bench_recovery_exit,cum_tsn))
+        sctp->bench_recovery_active=0;
+#endif
+
     /* RFC 9260 §6.2: mark previously gap-acked slots as pending re-confirmation (2)
      * so any TSN withdrawn (reneged) by the peer is cleared back to sacked = 0. */
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+        c->bench_reneged_now=0u;
+#endif
         if (c->sacked == 1u) {
             c->sacked = 2u;
         }
@@ -841,6 +865,13 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
             if (!c->abandoned && sctp_tsn_le(lo, c->tsn) && sctp_tsn_le(c->tsn, hi)) {
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+                if(!c->bench_ever_acked) {
+                    c->bench_ever_acked=1;
+                    if(!bench_new_ack||sctp_tsn_lt(bench_high_new,c->tsn))bench_high_new=c->tsn;
+                    bench_new_ack=1;
+                }
+#endif
                 if (c->sacked == 0u) {
                     if (sctp->flight_bytes >= c->len) {
                         sctp->flight_bytes -= c->len;
@@ -859,6 +890,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
         if (c->sacked == 2u) {
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+            c->bench_reneged_now=1u;
+#endif
 #ifdef TAILRTC_WAN_BENCH_DIAG
             sctp->wan_diag.reneged_slots++;
             if(c->pr_studio)sctp->wan_diag.reneged_studio++;
@@ -883,6 +917,13 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send && fast_rtx_budget > 0; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
             if (!c->abandoned && !c->sacked && sctp_tsn_lt(c->tsn, highest_gap_tsn)) {
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+                // HTNA evidence for Studio only; reliable retransmission
+                // policy remains untouched in this isolated experiment.
+                if(c->pr_studio && !c->bench_reneged_now &&
+                   !(bench_new_ack&&sctp_tsn_lt(c->tsn,bench_high_new)) &&
+                   !(bench_was_recovering&&cum_advanced)) continue;
+#endif
                 c->miss_indications++;
                 if (c->miss_indications == 3u) {
                     if (c->pr_studio) {
@@ -902,7 +943,11 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     }
 
     /* Grow cwnd on acked bytes */
-    if (newly_acked_bytes > 0) {
+    if (newly_acked_bytes > 0
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+        && !sctp->bench_recovery_active
+#endif
+    ) {
         if (sctp->cwnd < sctp->ssthresh) {
             sctp->cwnd += newly_acked_bytes;
         } else {
@@ -917,9 +962,29 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 #ifdef TAILRTC_WAN_BENCH_DIAG
         sctp->wan_diag.fast_events++;
 #endif
-        sctp->ssthresh = sctp->cwnd / 2u;
-        if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
-        sctp->cwnd = sctp->ssthresh;
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+        // Benchmark-only single congestion reduction per recovery point.
+        // T3 and actual losses still reduce or abandon, never retransmit PCM.
+        if(!sctp->bench_recovery_active) {
+            sctp->bench_recovery_active=1u;
+            sctp->bench_recovery_exit=sctp->tx_chunks[(sctp->tx_next_send-1u)&SCTP_TX_MASK].tsn;
+#else
+        {
+#endif
+#ifdef TAILRTC_WAN_BENCH_DIAG
+            sctp->wan_diag.fast_reductions++;
+#endif
+            sctp->ssthresh = sctp->cwnd / 2u;
+            if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
+            sctp->cwnd = sctp->ssthresh;
+        }
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+        else {
+#ifdef TAILRTC_WAN_BENCH_DIAG
+            sctp->wan_diag.fast_suppressed++;
+#endif
+        }
+#endif
     }
 
     if (sctp->tx_tail == sctp->tx_next_send) {

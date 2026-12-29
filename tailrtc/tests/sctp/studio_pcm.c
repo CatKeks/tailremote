@@ -278,22 +278,26 @@ static void tx_handshake(sctp_ep_t *ep, int pr, uint32_t initial_tsn, uint64_t n
     ep->wire->tail = ep->wire->head;
 }
 
-static void tx_sack(sctp_ep_t *ep, uint32_t vtag, uint32_t cum, uint32_t rwnd,
-                    uint16_t gap, uint64_t now)
+static void tx_sack_ranges(sctp_ep_t *ep, uint32_t vtag, uint32_t cum, uint32_t rwnd,
+                    uint16_t lo1,uint16_t hi1,uint16_t lo2,uint16_t hi2,uint64_t now)
 {
-    uint8_t chunk[20] = {3u};
-    size_t size = gap ? 20u : 16u;
+    uint8_t chunk[24] = {3u};
+    CHECK(!lo2||lo1);
+    size_t size = 16u+(lo1?4u:0u)+(lo2?4u:0u);
     put_be16(chunk + 2u, (uint16_t)size);
     put_be32(chunk + 4u, cum);
     put_be32(chunk + 8u, rwnd);
-    if (gap) {
-        put_be16(chunk + 12u, 1u);
-        put_be16(chunk + 16u, gap);
-        put_be16(chunk + 18u, gap);
-    }
+    put_be16(chunk + 12u,(lo1?1u:0u)+(lo2?1u:0u));
+    if(lo1){put_be16(chunk+16u,lo1);put_be16(chunk+18u,hi1);}
+    if(lo2){put_be16(chunk+20u,lo2);put_be16(chunk+22u,hi2);}
     uint8_t pkt[256];
     size_t plen = build_raw_sctp_pkt(pkt, sizeof(pkt), vtag, chunk, size);
     CHECK(tailrtc_sctp_feed_packet(ep->sctp, pkt, plen, now) == 0);
+}
+static void tx_sack(sctp_ep_t *ep, uint32_t vtag, uint32_t cum, uint32_t rwnd,
+                    uint16_t gap, uint64_t now)
+{
+    tx_sack_ranges(ep,vtag,cum,rwnd,gap,gap,0,0,now);
 }
 
 static uint32_t assert_tx_data(sctp_ep_t *ep, uint16_t sid, uint8_t flags,
@@ -328,6 +332,52 @@ static void assert_loss_wire(sctp_ep_t *ep, uint32_t control, uint32_t forward,
     }
     CHECK((ctrls != 0u) == expect_control && (forwards != 0u) == expect_forward);
 }
+
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+static void assert_studio_single_reduction(const uint8_t *pcm,size_t pcm_len)
+{
+    sctp_ep_t ep;
+    make_studio_tx_peer(&ep,1);
+    uint8_t open[80];
+    uint32_t vtag=0,sender_tsn=0,peer_tsn=9000u;
+    uint64_t now=40000u;
+    tx_handshake(&ep,1,peer_tsn,now,&vtag,&sender_tsn);
+    size_t n=make_open(open,"studio-pcm-v2",0x81u,0u);
+    feed_studio_data(&ep,vtag,peer_tsn++,4u,0u,50u,3u,open,n,now);
+    n=make_open(open,"input",0u,0u);
+    feed_studio_data(&ep,vtag,peer_tsn++,0u,0u,50u,3u,open,n,now);
+    CHECK(ep.sctp->studio_pcm_stream_id==4u);
+    ep.wire->tail=ep.wire->head;
+    tx_sack(&ep,vtag,sender_tsn+1u,262144u,0u,++now);
+    const uint32_t first=ep.sctp->next_tsn;
+    for(unsigned i=0;i<7u;i++){
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp,pcm,pcm_len,now)==0);
+        CHECK(assert_tx_data(&ep,4u,7u,pcm,pcm_len)==first+i);
+    }
+    // Two holes at ordinal 1 and 4, with staggered genuine new gap ACKs:
+    // first hole fast event at ACK of 5; second at ACK of 7. Both are
+    // inside one unrecovered window. No stale media retransmission.
+    tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,2u,0u,0u,++now);
+    tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,0u,0u,++now);
+    tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,5u,5u,++now);
+    CHECK(ep.sctp->bench_recovery_active&&ep.sctp->bench_recovery_exit==first+6u);
+    CHECK(ep.sctp->wan_diag.fast_reductions==1u);
+    const uint32_t cut_cwnd=ep.sctp->cwnd;
+    assert_loss_wire(&ep,0u,first,0,1);
+    tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,5u,6u,++now);
+    tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,5u,7u,++now);
+    CHECK(ep.sctp->wan_diag.fast_events==2u&&ep.sctp->wan_diag.fast_reductions==1u&&
+          ep.sctp->wan_diag.fast_suppressed==1u&&ep.sctp->cwnd==cut_cwnd);
+    assert_loss_wire(&ep,0u,first,0,0);
+    // Cumulative ACK crosses first loss, then the second can be skipped.
+    tx_sack(&ep,vtag,first+2u,262144u,0u,++now);
+    assert_loss_wire(&ep,0u,first+3u,0,1);
+    tx_sack(&ep,vtag,first+6u,262144u,0u,++now);
+    CHECK(!ep.sctp->bench_recovery_active&&!ep.sctp->studio_inflight&&!ep.sctp->flight_bytes);
+    sctp_ep_destroy(&ep);
+    puts("Studio one reduction per recovery point, both losses abandoned and no retransmit: PASS");
+}
+#endif
 
 void test_studio_pcm_transmit_policy(void)
 {
@@ -403,9 +453,28 @@ void test_studio_pcm_transmit_policy(void)
         CHECK(tailrtc_sctp_enqueue_text(ep.sctp, "fast", 4u) == 0);
         tailrtc_sctp_tick(ep.sctp, now);
         ctrl = assert_tx_data(&ep, 0u, 3u, (const uint8_t *)"fast", 4u);
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY>=2
+        // New-ACK evidence, not three identical/stale gap SACKs, triggers
+        // PR abandonment. Retain the genuine loss/forward/no-retry checks.
+        CHECK(tailrtc_sctp_enqueue_text(ep.sctp,"new1",4u)==0);
+        tailrtc_sctp_tick(ep.sctp,now);
+        uint32_t ctrl2=assert_tx_data(&ep,0u,3u,(const uint8_t *)"new1",4u);
+        CHECK(tailrtc_sctp_enqueue_text(ep.sctp,"new2",4u)==0);
+        tailrtc_sctp_tick(ep.sctp,now);
+        uint32_t ctrl3=assert_tx_data(&ep,0u,3u,(const uint8_t *)"new2",4u);
+        CHECK(ctrl2==ctrl+1u&&ctrl3==ctrl2+1u);
+        for(int i=0;i<3;i++)tx_sack(&ep,vtag,first-1u,262144u,2u,++now);
+        assert_loss_wire(&ep,ctrl,first,0,0);
+        tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,0,0,++now);
+        assert_loss_wire(&ep,ctrl,first,0,0);
+        tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,4u,0,0,++now);
+        assert_loss_wire(&ep,ctrl,first,0,1);
+        ctrl=ctrl3;
+#else
         for (int i = 0; i < 3; i++)
             tx_sack(&ep, vtag, first-1u, 262144u, 2u, ++now);
         assert_loss_wire(&ep, ctrl, first, 0, 1);
+#endif
         tx_sack(&ep, vtag, ctrl, 262144u, 0u, ++now);
         CHECK(ep.sctp->studio_inflight == 0u && ep.sctp->flight_bytes == 0u);
 
@@ -430,6 +499,9 @@ void test_studio_pcm_transmit_policy(void)
         CHECK(ep.wire->head - ep.wire->tail == count);
         sctp_ep_destroy(&ep);
     }
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+    assert_studio_single_reduction(pcm,pcm_len);
+#endif
     printf("Studio TX policy: PR negotiation, no PCM retransmits, safe FORWARD-TSN, control and backpressure, wrap: PASS\n");
 }
 

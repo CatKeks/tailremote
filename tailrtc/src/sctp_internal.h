@@ -77,6 +77,10 @@ typedef struct sctp_tx_chunk_s {
     uint8_t miss_indications;
     uint8_t pr_studio;
     uint8_t abandoned;
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
+    uint8_t bench_ever_acked;
+    uint8_t bench_reneged_now;
+#endif
     uint64_t send_ms;
     uint8_t data[SCTP_MAX_CHUNK_PAYLOAD];
 } sctp_tx_chunk_t;
@@ -118,12 +122,17 @@ struct tailrtc_sctp_s {
     uint8_t forward_pending;
     uint32_t forward_tsn;
     uint64_t forward_due_ms;
+#ifdef TAILRTC_WAN_BENCH_RECOVERY
+    uint8_t bench_recovery_active;
+    uint32_t bench_recovery_exit;
+#endif
 #ifdef TAILRTC_WAN_BENCH_DIAG
     /* Disposable benchmark-only instrumentation. I/O-thread counters read
      * only at destruction; no production ABI or policy change. */
     struct {
         uint32_t reject_unsent,reject_window,reject_inflight,reject_cwnd,reject_peer,reject_control,reject_dtls;
         uint32_t gap_sacks,gap_no_new,reneged_slots,reneged_studio,fast_events,fast_abandoned,t3_events,t3_abandoned;
+        uint32_t fast_reductions,fast_suppressed;
         uint32_t min_cwnd,max_cwnd,max_flight,max_inflight,min_peer,min_limit;
     } wan_diag;
 #endif

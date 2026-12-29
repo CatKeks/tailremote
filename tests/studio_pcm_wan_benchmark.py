@@ -244,6 +244,7 @@ def main():
       dict(rate=44100,bits=16,low=0,high=0,loss=0,ordered=False),
       dict(rate=48000,bits=24,low=25,high=25,loss=0,ordered=False),
       dict(rate=44100,bits=16,low=70,high=70,loss=0,ordered=False),
+      dict(rate=44100,bits=16,low=35,high=45,loss=0,ordered=False),
       dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=True),
       dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=False),
       dict(rate=48000,bits=24,low=25,high=70,loss=.005,ordered=False)]
@@ -279,6 +280,6 @@ def main():
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
     finally:
         server.abort();server.shutdown();server.server_close();t.join(3)
-    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (six controlled scenarios; classified native admission)')
+    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (seven controlled scenarios; classified native admission)')
 
 if __name__=='__main__':main()
