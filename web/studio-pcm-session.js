@@ -207,6 +207,62 @@ export async function confirmStudioRetirement({id,request,timeoutMs=2500}={}) {
   finally{clearTimeout(timer);}
 }
 
+// Keep every retired, potentially capturing association until its exact
+// authenticated DELETE is acknowledged (or scoped 404). A late stop callback
+// from an obsolete generation cannot erase/forget this proof requirement.
+export function createStudioRetirementGuard(request) {
+  const entries=new Map();
+  const attempt=entry=>{
+    if(entry.pending)return entry.pending;
+    entry.pending=confirmStudioRetirement({id:entry.id,request}).catch(()=>false).then(ok=>{
+      if(entries.get(entry.id)===entry){
+        if(ok)entries.delete(entry.id);
+        else entry.pending=null;
+      }
+      return ok;
+    });
+    return entry.pending;
+  };
+  return {
+    get blocked(){return entries.size>0;},
+    track(id,deleteNow=true){
+      if(typeof id!=='string'||!id)return null;
+      let entry=entries.get(id);
+      if(!entry){entry={id,pending:null};entries.set(id,entry);}
+      return deleteNow?attempt(entry):null;
+    },
+    async confirmAll(){
+      await Promise.all([...entries.values()].map(attempt));
+      return entries.size===0;
+    },
+  };
+}
+
+// Chrome's local unordered channel can report open before the remote native
+// DCEP handler is ready. For hosts advertising this private session capability,
+// wait for exact profile + native TX readiness before the *one* start request.
+export async function waitStudioHostReady({id,profile,request,allowed=()=>true,
+  clock=()=>performance.now(),timeoutMs=2500,pollMs=75}={}) {
+  if(typeof id!=='string'||!id||!isPCMFormat(profile)||typeof request!=='function')return false;
+  const deadline=clock()+timeoutMs;
+  const limit=Math.ceil(timeoutMs/Math.max(1,pollMs))+1;
+  for(let i=0;i<limit&&allowed()&&clock()<deadline;i++){
+    const controller=new AbortController();
+    try{
+      const data=await timeout(request('/api/sessions/'+encodeURIComponent(id)+'/stats','GET',undefined,{signal:controller.signal}),
+        Math.max(1,Math.min(800,deadline-clock())));
+      if(!allowed())return false;
+      const lane=data?.studioPCM;
+      if(lane&&(lane.revoked===true||!samePCMFormat(profile,lane)))return false;
+      if(lane?.txReady===true&&lane.revoked===false)return true;
+    }catch(error){
+      if([401,403,404].includes(error?.status))return false;
+    }finally{controller.abort();}
+    if(allowed()&&clock()<deadline)await sleep(pollMs);
+  }
+  return false;
+}
+
 export function studioReasonText(reason) {
   if(typeof reason!=='string')return '';
   const fixed={
@@ -242,6 +298,7 @@ export function studioReasonText(reason) {
     'worklet-setup':'Browser PCM playback processor could not be prepared.',
     'channel-setup':'PCM channel could not be prepared.',
     'channel-open-timeout':'PCM data channel did not open in time.',
+    'host-channel-not-ready':'The native PCM channel was not ready; using Opus.',
     'invalid-profile':'Requested PCM profile is invalid.',
   };
   if(/^host-start-rejected-[45][0-9][0-9]$/.test(reason))return fixed['host-start-rejected'];
@@ -261,7 +318,8 @@ export function studioActualAudio({wanted,pcmActive,opusEnabled,videoMuted,ready
 
 export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
                                          bufferMode='balanced', clock=()=>performance.now(), AudioContextClass=globalThis.AudioContext,
-                                         WorkletNodeClass=globalThis.AudioWorkletNode, startIntent=null, gestureCheck=studioUserGesture} = {}) {
+                                         WorkletNodeClass=globalThis.AudioWorkletNode, startIntent=null, gestureCheck=studioUserGesture,
+                                         isCaptureAuthorized=()=>true,verifyHostReady=false} = {}) {
   const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode,profile);
   const diagnostic={requested:isPCMFormat(profile)?pcmFormat(profile):null,
     bufferMode:mode,
@@ -318,7 +376,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     clearPermit(reason);
     if(confirmed)transition('waiting-gesture',reason);
   }
-  const canStart=id=>!closed&&confirmed&&!starting&&Boolean(id)&&pc.connectionState==='connected'&&audioWanted();
+  const canStart=id=>!closed&&confirmed&&!starting&&Boolean(id)&&pc.connectionState==='connected'&&audioWanted()&&isCaptureAuthorized()===true;
   async function dispose(notifyHost=true, fallback=false, reportStopFailure=true, reason='stopped') {
     if(closed)return cleanupPromise;
     let finishCleanup;
@@ -431,7 +489,17 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         while(adapter.channel.readyState!=='open' && clock()<deadline && !closed) await sleep(20);
         if(closed || !audioWanted() || ctx.state!=='running' || pc.connectionState!=='connected' ||
            adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
+        if(verifyHostReady){
+          startFailure='host-channel-not-ready';transition('starting',startFailure);
+          const ready=await waitStudioHostReady({id,profile,request:api,clock,
+            allowed:()=>!closed&&audioWanted()&&isCaptureAuthorized()===true&&ctx.state==='running'&&
+              pc.connectionState==='connected'&&clock()<authorizedDeadline});
+          if(!ready)throw new Error('Native Studio channel not ready');
+        }
+        if(!isCaptureAuthorized()){startFailure='stop-unconfirmed';throw new Error('Old Studio session not retired');}
         if(clock()>=authorizedDeadline){startFailure='start-gesture-expired';throw new Error('Studio gesture expired');}
+        if(closed||!audioWanted()||ctx.state!=='running'||pc.connectionState!=='connected'||
+           adapter.channel.readyState!=='open')throw new Error('Studio start cancelled');
         startFailure='host-start-rejected'; transition('starting',startFailure);
         captureAttempted=true;
         lastPacket=clock();
@@ -504,6 +572,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       return beginStart(id,false);
     },
     get hasPendingStart(){return Boolean(startPermit)&&!closed&&!starting;},
+    get mayHaveCapture(){return captureAttempted;},
     whenStopped(){return cleanupPromise;},
     startAuthorized(id) {
       if(!startPermit||!canStart(id))return Promise.resolve(false);

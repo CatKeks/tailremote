@@ -31,7 +31,7 @@ PROF = {"version": 2, "rate": 48000, "bits": 24}
 LONG = {"version": 3, "rate": 44100, "bits": 16, "frames": 240}
 PROBE = r"""
 (() => {
-  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[],resumes:[],contexts:[]};
+  const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[],resumes:[],contexts:[],readyProbes:[],deletes:[]};
   const realFetch=window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
@@ -48,6 +48,11 @@ PROBE = r"""
       const response=await result.clone().json();
       x.starts.push({start:body.start,status:result.status,active:response.active??null,
                      sid:decodeURIComponent(path.split('/')[3])});
+    } else if (method==='GET' && path.endsWith('/stats') && result.ok) {
+      const row=(await result.clone().json()).studioPCM;
+      if(row)x.readyProbes.push({sid:decodeURIComponent(path.split('/')[3]),txReady:row.txReady===true,revoked:row.revoked===true});
+    } else if (method==='DELETE' && path.startsWith('/api/sessions/')) {
+      x.deletes.push({sid:decodeURIComponent(path.split('/')[3]),status:result.status});
     } else if (method==='POST' && path.endsWith('/audio')) {
       x.audioRenegotiations++;
     }
@@ -225,6 +230,7 @@ def main():
                 assert rc==200 and body.get("enabled") is True
                 assert get("/api/status").get("studioPCMVersion")==2
                 assert get("/api/status").get("studioPCMLongVersion")==3
+                assert get("/api/status").get("studioPCMReadyStatus") is True
                 def stream_panel():
                     ev("if(!document.getElementById('panel').open)document.getElementById('qualityButton').click()")
                     wait_for(lambda:ev("!!document.getElementById('studioAudioProfile')"),"actual Stream audio quality selector")
@@ -315,6 +321,7 @@ def main():
                 assert second["sid"]!=old_id and second["requested"]==PROF and second["selected"]==PROF and second["audio"] is True
                 start=wait_for(lambda:ev("window.__studioHostTest.starts.find(s=>s.start===true)"),"one-click retry authenticated Studio start",20)
                 assert start["sid"]==second["sid"],"retry attempted capture on retired session"
+                assert ev("window.__studioHostTest.readyProbes.some(p=>p.sid==="+json.dumps(second["sid"])+"&&p.txReady&&!p.revoked)")
                 assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==1
                 assert ev("window.__studioHostTest.resumes.length")==resumes_before+1, "retry needed another AudioContext resume"
                 assert ev("window.__studioHostTest.resumes.at(-1).activation===true"), "retry resume ran outside user activation"
@@ -386,6 +393,7 @@ def main():
                 # Retry from a real capture refusal or revocation; owner gate
                 # still has to approve precisely this new session. Denied
                 # retry keeps ordinary Opus and the requested v3 preference.
+                old_v3_id=second["sid"]
                 rc,_=post("/api/studio/pcm",{"enabled":False});assert rc==200
                 stream_panel()
                 wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Retry PCM'&&!document.getElementById('studioAudioAction').disabled"),"v3 retry after capture denied/revoked")
@@ -394,6 +402,7 @@ def main():
                 ev("document.getElementById('studioAudioAction').click()",True)
                 denied=wait_for(lambda:ev("window.__studioHostTest.offers["+str(offers_before)+"]"),"owner denied fresh v3 retry")
                 assert denied["audio"] is True and denied["requested"] is None and denied["selected"] is None and denied["audioLine"] is True
+                assert ev("window.__studioHostTest.deletes.some(p=>p.sid==="+json.dumps(old_v3_id)+"&&[200,204,404].includes(p.status))"), "old possible capture was not confirmed retired"
                 wait_for(lambda:ev("document.getElementById('sound')?.disabled===false"),"denied retry falls back to ordinary audio")
                 time.sleep(0.3)
                 assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_retry
@@ -410,6 +419,7 @@ def main():
                 valid_offer=ev("window.__studioHostTest.lastFixtureOffer")
                 retry=wait_for(lambda:ev("window.__studioHostTest.starts.filter(s=>s.start===true)["+str(starts_retry)+"]"),"one-click v3 native capture attempt",20)
                 assert retry["sid"]==second["sid"] and retry["status"] in (200,409)
+                assert ev("window.__studioHostTest.readyProbes.some(p=>p.sid==="+json.dumps(second["sid"])+"&&p.txReady&&!p.revoked)")
                 assert ev("window.__studioHostTest.resumes.length")==resumes_before+1
                 assert ev("window.__studioHostTest.resumes.at(-1).activation===true")
                 assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_retry+1

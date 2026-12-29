@@ -57,7 +57,11 @@ jobs:
           test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-playout-worklet.js"
           test -f "$RUNNER_TEMP/studio-staged-web/studio-pcm-mic-worklet.js"
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
-          python3 tests/studio_hud_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
+      - name: Same HUD DOM entrypoint with minified standalone modules
+        run: |
+          cp -R web "$RUNNER_TEMP/studio-hud-web"
+          python3 scripts/minify-web.py --no-esbuild "$RUNNER_TEMP/studio-hud-web"
+          python3 tests/studio_hud_browser.py --web-dir "$RUNNER_TEMP/studio-hud-web"
 
   native-capture-core:
     if: github.ref == 'refs/heads/studio-pcm-session-ux'

@@ -449,6 +449,7 @@ class HTTPContract(unittest.TestCase):
         caps = json.loads(status[2])
         self.assertNotIn('studioPCMVersion', caps)
         self.assertNotIn('studioPCMLongVersion', caps)
+        self.assertNotIn('studioPCMReadyStatus',caps)
         self.assertNotIn('studioMicVersion', caps)
         for endpoint in ['studio', 'studio-mic']:
             path = f'/api/sessions/nonexistent/{endpoint}'
@@ -462,6 +463,7 @@ class HTTPContract(unittest.TestCase):
         self.assertIs(caps['studioPCMAllowed'], False)
         self.assertNotIn('studioPCMVersion', caps)
         self.assertNotIn('studioPCMLongVersion', caps)
+        self.assertNotIn('studioPCMReadyStatus',caps)
         self.assertEqual(self.post(path, b'{"enabled":true}', include_local_key=False)[0], 403)
         self.assertEqual(self.post(path, b'{"enabled":true}', headers={'Origin':'http://wrong.test'})[0], 403)
         for payload in [b'{}', b'{"enabled":"true"}', b'{"enabled":1}', b'{']:
@@ -473,6 +475,7 @@ class HTTPContract(unittest.TestCase):
         self.assertNotIn('studioPCMAllowed',caps)
         self.assertNotIn('studioPCMVersion',caps)
         self.assertNotIn('studioPCMLongVersion',caps)
+        self.assertNotIn('studioPCMReadyStatus',caps)
         for enabled in (True, False, True, False):
             result = self.post(path,json.dumps({'enabled':enabled}).encode())
             self.assertEqual(result[0],200)
@@ -481,11 +484,13 @@ class HTTPContract(unittest.TestCase):
             self.assertIs(caps['studioPCMAllowed'],enabled)
             self.assertEqual(caps.get('studioPCMVersion'),2 if enabled else None)
             self.assertEqual(caps.get('studioPCMLongVersion'),3 if enabled else None)
+            self.assertEqual(caps.get('studioPCMReadyStatus'),True if enabled else None)
             self.assertNotIn('studioMicVersion',caps)
             remote = json.loads(self.request('/api/status',headers=direct,port=p)[2])
             self.assertNotIn('studioPCMAllowed',remote)
             self.assertEqual(remote.get('studioPCMVersion'),2 if enabled else None)
             self.assertEqual(remote.get('studioPCMLongVersion'),3 if enabled else None)
+            self.assertEqual(remote.get('studioPCMReadyStatus'),True if enabled else None)
             self.assertNotIn('studioMicVersion',remote)
         self.assertEqual(self.post(path,b'{"enabled":true}',headers=direct,port=p)[0],403)
 
@@ -577,6 +582,7 @@ class HTTPContract(unittest.TestCase):
         caps = json.loads(status[2])
         self.assertNotIn('studioPCMVersion', caps)
         self.assertNotIn('studioPCMLongVersion', caps)
+        self.assertNotIn('studioPCMReadyStatus',caps)
         self.assertNotIn('studioMicVersion', caps)
         self.assertNotIn('renderEndpoints', caps)
 

@@ -313,12 +313,14 @@ never infers a relay from audio gaps or an RTT alone.
   than Retry followed by another Start click. It synchronously resumes an
   output-only AudioContext within that click and reserves a one-use
   profile-bound permit for the fresh authenticated session. It waits for the
-  exact host offer acknowledgement and connected peer/data channel before
-  requesting native capture. The old data channel/session is retired; if old
-  capture stop was unconfirmed, it first requires authenticated DELETE or
-  already-retired 404 for that exact old session. A denied cleanup stays Opus.
-- Permit expiry, Sound OFF, stale/replaced session, disconnect or denied host
-  gate cannot start a second capture. Owner gate off means ordinary Opus and
+  exact host offer acknowledgement, connected peer/data channel and the
+  advertised native TX-ready session status before the single native start
+  request. The old data channel is closed. Every retired session that may have
+  attempted capture is tracked by exact ID until authenticated DELETE or
+  already-retired 404 is confirmed, even if an unrelated video reconnect
+  replaced the old UI. A denied cleanup stays Opus.
+- Permit expiry, Sound OFF, unrelated session generation/reconnect, stale
+  events, disconnect or denied host gate cannot start a second capture. Owner gate off means ordinary Opus and
   requested preference retained; after owner enables it, Retry once. If
   browser genuinely cannot resume in the gesture or connection takes too
   long, the visible status explains the need for another deliberate Start.

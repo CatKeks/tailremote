@@ -411,11 +411,12 @@ function startViewer() {
     const current=getCurrent(),detail=current?.studio?.diagnostics?.()||current?.studioPCMStatus;
     if(current?.studio?.active||current?.studio?.hasPendingStart||['starting','awaiting-packets'].includes(detail?.stage))
       return Promise.resolve(false);
-    if(detail?.stage==='waiting-gesture'&&current?.studio&&current?.id&&current.pc?.connectionState==='connected')
+    if(detail?.stage==='waiting-gesture'&&current?.studio&&current?.id&&current.pc?.connectionState==='connected'&&
+       !session.studioRetirementPending)
       return current.studio.start(current.id,event);
     const permit=createStudioPCMStartIntent(profile,event);
     if(!permit)return Promise.resolve(false);
-    return reconnectAudioSettings({startIntent:permit});
+    return reconnectAudioSettings({startIntent:permit,expectedGeneration:session.generation});
   }
   async function selectStudioBuffer(value) {
     if(typeof value!=='string'||!Object.hasOwn(STUDIO_BUFFER_MODES,value)||!prefs||!display)return false;
@@ -427,11 +428,11 @@ function startViewer() {
     if(effectiveAudioProfile({search:location.search,audioProfile:prefs.audioProfile})==='opus')return true;
     return reconnectAudioSettings();
   }
-  async function reconnectAudioSettings({startIntent=null}={}) {
+  async function reconnectAudioSettings({startIntent=null,expectedGeneration=session.generation}={}) {
     const intent=++audioProfileIntent,currentPrefs=prefs,currentDisplay=display;
     pendingAudioStartIntent?.cancel();pendingAudioStartIntent=startIntent;
     const stillCurrent=()=>intent===audioProfileIntent&&prefs===currentPrefs&&display===currentDisplay&&
-      (!startIntent||prefs?.audio===true);
+      (!startIntent||(prefs?.audio===true&&session.generation===expectedGeneration));
     try {
       // A quality/buffer change revokes old PCM immediately. Manual retry
       // starts from failed/stopped PCM; keep working Opus until the prior
@@ -449,7 +450,15 @@ function startViewer() {
         if(startIntent)return false;
       }
       if(!stillCurrent())return false;
-      if(startIntent)session.stopSession();
+      if(startIntent){
+        session.stopSession();expectedGeneration=session.generation;
+        // The retiring current lane may have had a capture/pending start.
+        // Confirm exact old DELETE before a fresh PCM association. A failed
+        // deletion gets ordinary Opus back, never another hidden capture.
+        const retired=await session.confirmStudioRetryRetired();
+        if(!stillCurrent())return false;
+        if(!retired){await session.connect();return false;}
+      }
       await session.connect(false,{studioStartIntent:startIntent});
       return true;
     }finally{

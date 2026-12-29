@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard,createStudioPCMStartIntent,confirmStudioRetirement,createStudioRetirementGuard,waitStudioHostReady,studioActualAudio,studioReasonText} from '../web/studio-pcm-session.js';
 import {encodePCM, PCM_SAMPLES,pcmFrames} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
@@ -470,4 +470,71 @@ test('retry can await one settled old capture stop, including concurrent retirem
   assert.deepEqual(await cleanup,{stopFailed:false});
   await disposal;await duplicate;assert(settled);
   assert.equal(env.calls.filter(c=>c.body.start===false).length,1);
+});
+
+
+test('retirement ledger blocks new capture across stale generations until exact old id DELETE is proven',async()=>{
+  let finish,attempts=0;
+  const calls=[];
+  const gate=createStudioRetirementGuard(async(path,method)=>{
+    calls.push({path,method});attempts++;
+    if(attempts===1)return new Promise((resolve,reject)=>finish=()=>reject(Object.assign(new Error('denied'),{status:403})));
+    if(attempts===2)throw Object.assign(new Error('already retired'),{status:404});
+    return {};
+  });
+  const first=gate.track('old/session',true);
+  assert(gate.blocked);
+  assert.equal(gate.track('old/session',true),first);
+  const concurrent=gate.confirmAll();finish();
+  assert.equal(await first,false);assert.equal(await concurrent,false);assert(gate.blocked);assert.equal(attempts,1);
+  // A new generic association must still be treated as suppressed even
+  // though the previous UI generation is gone.
+  assert(!chooseStudioPCM({host:longHost,audio:true,audioProfile:'44100-16-long',secureContext:true,suppressed:gate.blocked}));
+  assert(await gate.confirmAll());assert(!gate.blocked);
+  assert(calls.every(c=>c.path==='/api/sessions/old%2Fsession'&&c.method==='DELETE'));
+  gate.track('older',false);gate.track('another',false);
+  assert(gate.blocked);assert(await gate.confirmAll());assert(!gate.blocked);
+  assert.deepEqual(calls.slice(-2).map(c=>c.path),['/api/sessions/older','/api/sessions/another']);
+});
+
+test('native ready status precedes the single Start POST even when browser channel reports open optimistically',async()=>{
+  const env=fakeEnvironment({wireProfile:longProfile}),permit=reserve(env);
+  let probes=0;
+  const api=async(path,method,body)=>{
+    env.calls.push({path,method,body});
+    if(method==='GET')return {studioPCM:{...longProfile,txReady:++probes>=2,revoked:false}};
+    assert(probes>=2,'capture attempted before native DCEP was ready');
+    return {active:body.start};
+  };
+  const s=await prepareStudioPCM({...env.opts,startIntent:permit,api,verifyHostReady:true});
+  s.confirm({studioPCM:s.offer});assert(await s.startAuthorized('fresh'));
+  assert.equal(env.resumeCalls(),1);
+  assert.deepEqual(env.calls.map(c=>c.method),['GET','GET','POST']);
+  assert.deepEqual(env.calls.at(-1).body,{start:true});
+  assert.equal(await s.startAuthorized('fresh'),false);
+  await s.stop();
+});
+
+test('readiness rejects revoked, mismatched and denied native lanes without a capture attempt',async()=>{
+  for(const lane of [{...longProfile,txReady:true,revoked:true},
+    {...longProfile,frames:120,txReady:true,revoked:false}]){
+    const env=fakeEnvironment({wireProfile:longProfile}),permit=reserve(env);
+    const api=async(path,method,body)=>{env.calls.push({path,method,body});return {studioPCM:lane};};
+    const s=await prepareStudioPCM({...env.opts,startIntent:permit,api,verifyHostReady:true});
+    s.confirm({studioPCM:s.offer});assert.equal(await s.startAuthorized('fresh'),false);
+    assert.deepEqual(env.calls.map(c=>c.method),['GET']);assert.equal(s.diagnostics().reason,'host-channel-not-ready');
+  }
+  assert.equal(await waitStudioHostReady({id:'stale',profile:longProfile,request:async()=>{throw Object.assign(new Error('denied'),{status:403});}}),false);
+  let probes=0;
+  assert.equal(await waitStudioHostReady({id:'lost',profile:longProfile,request:async()=>{probes++;return {studioPCM:{...longProfile,txReady:false,revoked:false}};},
+    allowed:()=>probes===0,pollMs:1}),false);
+  assert.equal(probes,1);
+});
+
+test('unresolved old capture blocks even a locally authorized connected new lane',async()=>{
+  let clear=false;
+  const env=fakeEnvironment({wireProfile:longProfile});
+  const s=await prepareStudioPCM({...env.opts,isCaptureAuthorized:()=>clear});
+  s.confirm({studioPCM:s.offer});assert.equal(await s.start('fresh'),false);assert.equal(env.calls.length,0);
+  clear=true;assert(await s.start('fresh'));assert.equal(env.calls.filter(c=>c.body.start===true).length,1);await s.stop();
 });

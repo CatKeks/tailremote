@@ -12,7 +12,7 @@ import {
 } from './overlay.js';
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
-import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, effectiveAudioProfile, confirmStudioRetirement } from './studio-pcm-session.js';
+import { inspectStudioPCM, prepareStudioPCM, applyAudioLanePolicy, effectiveAudioProfile, createStudioRetirementGuard } from './studio-pcm-session.js';
 import { samePCMFormat } from './pcm-audio-wire.js';
 import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
@@ -45,19 +45,14 @@ export function initSession({
   const stage = $('stage');
   const panel = $('panel');
   let current = null;
-  let studioSuppressed = false;
-  let studioStopUnconfirmedId = null, pendingStudioIntent = null, lastStudioInterruption = null;
-  // Manual retry may follow an ambiguous stop. Wait for that exact old
-  // lane's cleanup, then confirm authenticated retirement before allowing
-  // another capture. A failed cleanup leaves ordinary Opus available.
+  let pendingStudioIntent = null, lastStudioInterruption = null;
+  const studioRetirements=createStudioRetirementGuard(api);
+  // A retired session can have a pending native start or an ambiguous stop,
+  // even when generic video reconnect has already replaced its UI. Hold
+  // every exact old ID until authenticated retirement is confirmed.
   async function confirmStudioRetryRetired() {
     await current?.studio?.whenStopped?.();
-    if(!studioSuppressed)return true;
-    const id=studioStopUnconfirmedId;
-    if(!id)return false;
-    if(!await confirmStudioRetirement({id,request:api})||studioStopUnconfirmedId!==id)return false;
-    studioStopUnconfirmedId=null;studioSuppressed=false;
-    return true;
+    return studioRetirements.confirmAll();
   }
   function cancelPendingStudioIntent() {
     pendingStudioIntent?.cancel();pendingStudioIntent=null;
@@ -172,6 +167,11 @@ export function initSession({
   function retire(session, { pageExit = false, deleteRemote = true } = {}) {
     if (!session) return;
     const id = session.id;
+    const hadStudioCapture=Boolean(id&&session.studio?.mayHaveCapture);
+    // Record before nulling ID/closing connection, independent of any late
+    // stop callback. For page exit retain keepalive behavior; no new local
+    // capture can be authorized in this departing document.
+    if(hadStudioCapture&&!pageExit)studioRetirements.track(id,deleteRemote);
     session.retiring=true;
     session.syncAudioPolicy?.();
     session.studio?.retire();
@@ -195,7 +195,7 @@ export function initSession({
       getTransfer?.()?.resetSession?.();
     }
     session.pc.close();
-    if (deleteRemote && id) {
+    if (deleteRemote && id && (!hadStudioCapture||pageExit)) {
       const path = '/api/sessions/' + encodeURIComponent(id);
       fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
     }
@@ -418,7 +418,7 @@ export function initSession({
       };
       session.studioPCMStatus = inspectStudioPCM({
         host, audio:prefs.audio, search:location.search, audioProfile:prefs.audioProfile, secureContext:globalThis.isSecureContext,
-        suppressed:studioSuppressed,
+        suppressed:studioRetirements.blocked,
       });
       const requestedStudio=session.studioPCMStatus.requested;
       if(!prefs.audio||!samePCMFormat(lastStudioInterruption?.profile,requestedStudio))lastStudioInterruption=null;
@@ -427,6 +427,7 @@ export function initSession({
       if (studioProfile) {
         const prepared = await prepareStudioPCM({pc, profile:studioProfile, api,
           bufferMode:prefs.studioBufferMode,isAudioWanted:wantsAudio,startIntent:studioStartIntent,
+          isCaptureAuthorized:()=>!studioRetirements.blocked,verifyHostReady:host.studioPCMReadyStatus===true,
           onDiagnostic:status=>{
             session.studioPCMStatus=status;
             if(current!==session||session.retiring)return;
@@ -450,7 +451,7 @@ export function initSession({
             if (stopFailed) {
               // Cannot confirm capture stop: retire this session and reconnect
               // without Studio rather than leaving the optional source running.
-              studioSuppressed = true;studioStopUnconfirmedId=session.id;
+              if(session.id)studioRetirements.track(session.id,false);
               connect();
             }
           },
@@ -920,6 +921,8 @@ export function initSession({
 
   return {
     get current() { return current; },
+    get generation() {return version;},
+    get studioRetirementPending(){return studioRetirements.blocked;},
     getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
     getRtcStats: () => lastRtcStats,
     snapshotRtcStats,
