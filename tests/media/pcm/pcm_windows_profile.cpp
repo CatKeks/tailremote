@@ -4,6 +4,11 @@
 #include <cstdio>
 
 int main() {
+    assert(!tv::selectStudioMic(false,false,2,48000,16));
+    assert(!tv::selectStudioMic(true,true,2,48000,16));
+    assert(!tv::selectStudioMic(true,false,2,44100,16));
+    assert(!tv::selectStudioMic(true,false,2,48000,24));
+    assert(tv::selectStudioMic(true,false,2,48000,16));
     assert(!tv::selectStudioPCM(false,true,2,48000,24));
     assert(!tv::selectStudioPCM(true,false,2,48000,24));
     assert(!tv::selectStudioPCM(true,true,1,48000,24));

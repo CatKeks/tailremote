@@ -18,7 +18,7 @@ from e2e.smoke.cdp import CDPClient
 from e2e.smoke.web_harness import find_chrome, launch_chrome
 
 ROOT = Path(__file__).resolve().parent.parent
-MODULES = {"/pcm-audio-wire.js", "/studio-pcm-playout-worklet.js"}
+MODULES = {"/pcm-audio-wire.js", "/studio-pcm-playout-worklet.js", "/studio-pcm-mic-worklet.js"}
 WEB_DIR = ROOT / "web"
 
 
@@ -83,6 +83,25 @@ JS = r"""
 })
 """
 
+MIC_JS = r"""
+(async () => {
+  const ctx=new OfflineAudioContext(2,480,48000);
+  await ctx.audioWorklet.addModule('/studio-pcm-mic-worklet.js');
+  const node=new AudioWorkletNode(ctx,'studio-pcm-mic',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});
+  const src=ctx.createBufferSource(), buffer=ctx.createBuffer(1,480,48000);
+  buffer.getChannelData(0).fill(0.25);
+  src.buffer=buffer;src.connect(node);node.connect(ctx.destination);
+  const packets=[];
+  node.port.onmessage=({data})=>{if(data?.type==='packet')packets.push(data.packet);};
+  src.start();
+  const output=await ctx.startRendering();
+  await new Promise(r=>setTimeout(r,50));
+  for(let ch=0;ch<2;ch++)if(output.getChannelData(ch).some(x=>x!==0))throw new Error('Mic monitoring leaked');
+  if(packets.length)throw new Error('Mic emitted without explicit start');
+  return {frames:output.length,unauthorizedPackets:packets.length,monitoring:'silent'};
+})()
+"""
+
 
 def main() -> int:
     parser=argparse.ArgumentParser()
@@ -121,6 +140,9 @@ def main() -> int:
                     cfg=json.dumps({"rate":rate,"bits":bits,"enabled":enabled})
                     result=cdp.evaluate(f"({JS})({cfg})",sid,timeout=30.0)
                     print("Offline AudioWorklet:",result)
+                if (WEB_DIR / "studio-pcm-mic-worklet.js").is_file():
+                    mic = cdp.evaluate(MIC_JS,sid,timeout=30.0)
+                    print("Offline Mic Worklet default-deny/silent monitor:",mic)
             finally:
                 if cdp:
                     try:

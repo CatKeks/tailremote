@@ -5,6 +5,8 @@
 #include <audioclient.h>
 #include <avrt.h>
 #include <mmdeviceapi.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <propvarutil.h>
 #include "TailOpus.h"
 #include "pcm_capture.h"
 #include "tailrtc.h"
@@ -350,6 +352,160 @@ void StudioLoopback::stop() {
         thread_.request_stop();
         thread_.join();
     }
+    running_.store(false,std::memory_order_release);
+}
+
+namespace {
+std::wstring micEnvironment(const wchar_t* name) {
+    DWORD n=GetEnvironmentVariableW(name,nullptr,0);
+    if(n==0||n>4096u)return {};
+    std::wstring value(n,L'\0');
+    DWORD got=GetEnvironmentVariableW(name,value.data(),n);
+    if(!got||got>=n)return {};
+    value.resize(got);
+    return value;
+}
+std::wstring endpointId(IMMDevice* endpoint) {
+    LPWSTR id=nullptr;
+    if(!endpoint||FAILED(endpoint->GetId(&id))||!id)return {};
+    std::wstring out(id);CoTaskMemFree(id);return out;
+}
+std::wstring endpointName(IMMDevice* endpoint) {
+    ComPtr<IPropertyStore> store;
+    if(!endpoint||FAILED(endpoint->OpenPropertyStore(STGM_READ,&store)))return {};
+    PROPVARIANT value;PropVariantInit(&value);
+    std::wstring out;
+    if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&value))&&value.vt==VT_LPWSTR&&value.pwszVal)
+        out=value.pwszVal;
+    PropVariantClear(&value);
+    return out;
+}
+std::wstring defaultRenderId(IMMDeviceEnumerator* e) {
+    ComPtr<IMMDevice> d;
+    if(!e||FAILED(e->GetDefaultAudioEndpoint(eRender,eConsole,&d)))return {};
+    return endpointId(d.Get());
+}
+}
+
+std::optional<StudioMicSelection> studioMicHostSelection() {
+    if(micEnvironment(L"TAILREMOTE_STUDIO_MIC_IN")!=L"1")return std::nullopt;
+    StudioMicSelection selection{micEnvironment(L"TAILREMOTE_STUDIO_MIC_RENDER_ID"),
+                                 micEnvironment(L"TAILREMOTE_STUDIO_MIC_RENDER_NAME")};
+    if(selection.id.empty()||selection.name.empty())return std::nullopt;
+    return selection;
+}
+
+std::vector<StudioRenderEndpoint> studioMicRenderEndpoints() {
+    std::vector<StudioRenderEndpoint> result;
+    HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    if(FAILED(co)&&co!=RPC_E_CHANGED_MODE)return result;
+    {
+        ComPtr<IMMDeviceEnumerator> e;
+        ComPtr<IMMDeviceCollection> collection;
+        if(SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&e)))&&
+           SUCCEEDED(e->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&collection))) {
+            const auto current=defaultRenderId(e.Get());
+            UINT count=0;
+            if(SUCCEEDED(collection->GetCount(&count)))for(UINT i=0;i<count;++i) {
+                ComPtr<IMMDevice> device;
+                if(FAILED(collection->Item(i,&device)))continue;
+                auto id=endpointId(device.Get()),name=endpointName(device.Get());
+                if(!id.empty()&&!name.empty()) result.push_back({id,name,id==current});
+            }
+        }
+    }
+    if(SUCCEEDED(co))CoUninitialize();
+    return result;
+}
+
+void StudioMicRenderer::submit(uint32_t seq,uint64_t frame,const int32_t* samples,size_t count) {
+    if(running_.load(std::memory_order_acquire))
+        (void)buffer_.push(seq,frame,samples,count,mediaNowNs()/1000u);
+}
+
+bool StudioMicRenderer::start(StudioMicSelection selection,KeepRunning keepRunning,FailureCallback failure) {
+    if(running_.load(std::memory_order_acquire))return true;
+    if(selection.id.empty()||selection.name.empty()||!keepRunning)return false;
+    HANDLE readyEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if(!readyEvent)return false;
+    struct EventGuard {HANDLE h;~EventGuard(){if(h)CloseHandle(h);}} guard{readyEvent};
+    bool readyOk=false;
+    thread_=std::jthread([this,selection=std::move(selection),keepRunning=std::move(keepRunning),
+                          failure=std::move(failure),readyEvent,&readyOk](std::stop_token stop) mutable {
+        MmcssGuard mmcss;
+        HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        bool opened=false,unexpected=false;
+        auto allowed=[&]{return !stop.stop_requested()&&keepRunning();};
+        auto signal=[&](bool ok){readyOk=ok;SetEvent(readyEvent);};
+        if(SUCCEEDED(co)&&allowed()) {
+            {
+                ComPtr<IMMDeviceEnumerator> e;
+                ComPtr<IMMDevice> device;
+                ComPtr<IAudioClient> audio;
+                ComPtr<IAudioRenderClient> render;
+                ComPtr<DefaultRenderWatcher> watcher;
+                bool registered=false;
+                auto unregister=[&]{if(registered&&e&&watcher)e->UnregisterEndpointNotificationCallback(watcher.Get());};
+                struct MonitorGuard {decltype(unregister)& fn;~MonitorGuard(){fn();}} monitor{unregister};
+                WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT,2,48000,384000,8,32,0};
+                if(SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&e)))&&
+                   SUCCEEDED(e->GetDevice(selection.id.c_str(),&device))&&
+                   endpointName(device.Get())==selection.name) {
+                    watcher.Attach(new (std::nothrow) DefaultRenderWatcher());
+                    registered=watcher&&SUCCEEDED(e->RegisterEndpointNotificationCallback(watcher.Get()));
+                    auto current=defaultRenderId(e.Get());
+                    // Reject default/unknown destination and require default-change notifications.
+                    if(registered&&!current.empty()&&current!=selection.id&&
+                       SUCCEEDED(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)audio.GetAddressOf()))&&
+                       SUCCEEDED(audio->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                                  AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,200000,0,&fmt,nullptr))&&
+                       SUCCEEDED(audio->GetService(IID_PPV_ARGS(&render)))) {
+                        UINT32 maxFrames=0;
+                        if(SUCCEEDED(audio->GetBufferSize(&maxFrames))&&maxFrames>0u) {
+                            UINT32 target=std::min<UINT32>(maxFrames,480u); BYTE* data=nullptr;
+                            if(SUCCEEDED(render->GetBuffer(target,&data))&&
+                               SUCCEEDED(render->ReleaseBuffer(target,AUDCLNT_BUFFERFLAGS_SILENT))&&
+                               allowed()&&SUCCEEDED(audio->Start())) {
+                                opened=true;running_.store(true,std::memory_order_release);signal(true);
+                                ULONGLONG lastDefaultCheck=0;
+                                while(allowed()) {
+                                    // A default endpoint switch invalidates the exclusive
+                                    // virtual route; stop rather than risk monitor feedback.
+                                    if(watcher->changed()){unexpected=true;break;}
+                                    auto now=GetTickCount64();
+                                    if(now-lastDefaultCheck>=500u) {
+                                        auto currentDefault=defaultRenderId(e.Get());
+                                        if(currentDefault.empty()||currentDefault==selection.id){unexpected=true;break;}
+                                        lastDefaultCheck=now;
+                                    }
+                                    UINT32 padding=0;
+                                    if(FAILED(audio->GetCurrentPadding(&padding))){unexpected=true;break;}
+                                    if(padding<target) {
+                                        UINT32 n=target-padding; BYTE* dst=nullptr;
+                                        if(FAILED(render->GetBuffer(n,&dst))){unexpected=true;break;}
+                                        if(dst) buffer_.render(reinterpret_cast<float*>(dst),n,mediaNowNs()/1000u);
+                                        if(FAILED(render->ReleaseBuffer(n,dst?0:AUDCLNT_BUFFERFLAGS_SILENT))){unexpected=true;break;}
+                                    }
+                                    Sleep(2);
+                                }
+                                audio->Stop();
+                            }
+                        }
+                    }
+                }
+            }
+            CoUninitialize();
+        } else if(SUCCEEDED(co)) CoUninitialize();
+        if(!opened)signal(false);
+        running_.store(false,std::memory_order_release);
+        if(opened&&unexpected&&allowed()&&failure)failure();
+    });
+    WaitForSingleObject(readyEvent,INFINITE);
+    return readyOk;
+}
+
+void StudioMicRenderer::stop() {
+    if(thread_.joinable()){thread_.request_stop();thread_.join();}
     running_.store(false,std::memory_order_release);
 }
 } // namespace tv

@@ -86,6 +86,7 @@ void printHelp() {
         "  tailremote start [--headless]      Launch host in background and wait until ready\n"
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
+        "  tailremote studio-mic-endpoints    List local active audio render endpoint IDs/names\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
         "  tailremote update                  Check for updates and install if available\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
@@ -435,7 +436,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
            cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
-           cmd == "help" || cmd == "--help" || cmd == "-h";
+           cmd == "studio-mic-endpoints" || cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
 int runCli(const std::vector<std::string>& args, bool attachConsole) {
@@ -454,6 +455,11 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "stop") return cli::runStop();
     if (cmd == "url") return runUrl();
     if (cmd == "status") return cli::runStatus();
+    if (cmd == "studio-mic-endpoints") {
+        auto res=localApi(L"GET",L"/api/studio/mic-endpoints");
+        if(res.status!=200)return cli::fail("Local host endpoint list unavailable. Start the test host first.");
+        std::fprintf(stdout,"%s\n",res.body.c_str());std::fflush(stdout);return 0;
+    }
     if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);

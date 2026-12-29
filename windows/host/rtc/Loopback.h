@@ -5,6 +5,9 @@
 #include <functional>
 #include <thread>
 #include "StudioPCMOptions.h"
+#include "StudioMicBuffer.h"
+#include <string>
+#include <vector>
 
 namespace tv {
 class Loopback {
@@ -33,5 +36,26 @@ public:
 private:
     std::jthread thread_;
     std::atomic_bool running_{false};
+};
+
+struct StudioMicSelection { std::wstring id,name; };
+struct StudioRenderEndpoint { std::wstring id,name; bool isDefault=false; };
+std::optional<StudioMicSelection> studioMicHostSelection();
+std::vector<StudioRenderEndpoint> studioMicRenderEndpoints();
+
+// Optional already-installed virtual cable render endpoint. No driver changes.
+class StudioMicRenderer {
+public:
+    using KeepRunning = std::function<bool()>;
+    using FailureCallback = std::function<void()>;
+    ~StudioMicRenderer() { stop(); }
+    bool start(StudioMicSelection selection,KeepRunning keepRunning,FailureCallback failure);
+    void stop();
+    bool running() const { return running_.load(std::memory_order_acquire); }
+    void submit(uint32_t seq,uint64_t frame,const int32_t* samples,size_t count);
+private:
+    std::jthread thread_;
+    std::atomic_bool running_{false};
+    StudioMicBuffer buffer_;
 };
 } // namespace tv

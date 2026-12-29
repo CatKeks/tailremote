@@ -1,4 +1,5 @@
 #include "HostInternal.h"
+#include "I18n.h"
 #include "rtc/StudioPCMOptions.h"
 #include "DisplayModes.h"
 #include "input/Stylus.h"
@@ -221,6 +222,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         if (studioPCMHostEnabled()) payload.set("studioPCMVersion",2);
+        if (studioMicHostSelection()) payload.set("studioMicVersion",2);
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();
         const auto vddState = vdd::queryDriverState();
@@ -406,6 +408,14 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
         auto doc = buildStatusDoc(r);
         reply(res, doc);
+    });
+    // Device identifiers/names are local-only: never advertise them to remote peers.
+    srv.Get("/api/studio/mic-endpoints", [&, isDirect](const Req& r, Res& res){
+        if(isDirect||!local(r))return replyError(res,"Host-local endpoint list only",403);
+        auto doc=MutJsonDoc::object();auto rows=doc.root().addArr("renderEndpoints");
+        for(const auto& e:studioMicRenderEndpoints())
+            rows.pushObj().set("id",i18n::toUtf8(e.id)).set("name",i18n::toUtf8(e.name)).set("isDefault",e.isDefault);
+        reply(res,doc);
     });
     srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
         if (isDirect) return replyError(res, "Tailnet access required.", 403);

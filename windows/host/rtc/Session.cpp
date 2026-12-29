@@ -44,9 +44,10 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx, std::optional<StudioPCMProfile> studioPCM)
+                 Input::InputSink inputSink, void* inputSinkCtx, std::optional<StudioPCMProfile> studioPCM,
+                 std::optional<StudioMicSelection> studioMic)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
-      studioProfile_(studioPCM), fps_(fps), maxBitrate_(maxBitrate),
+      studioProfile_(studioPCM), studioMicSelection_(std::move(studioMic)), fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
       lastTargetBitrate_(std::min(kDefaultBweStartBps, std::max(kMinBitrateBps, maxBitrate))),
       displayId_(display_.id) {
@@ -78,6 +79,11 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
         cfg.studio_pcm_tx_rate = studioProfile_->rate;
         cfg.studio_pcm_tx_bits = studioProfile_->bits;
     }
+    if (studioMicSelection_) {
+        cfg.studio_pcm_rx_rate=48000u;
+        cfg.studio_pcm_rx_bits=16u;
+        cfg.on_studio_pcm_packet=&Session::onStudioMicPacketCb;
+    }
 
     transport_ = tailrtc_create(&cfg);
     if (!transport_) {
@@ -97,6 +103,7 @@ Session::~Session() {
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
     studioLoopback_.stop();
+    studioMicRenderer_.stop();
     std::unique_ptr<VideoPipeline> videoToStop;
     {
         std::lock_guard lock(videoMutex_);
@@ -120,6 +127,10 @@ void Session::closeSession() {
     if (studioProfile_ && transport_) {
         studioRevoked_.store(true,std::memory_order_release);
         tailrtc_studio_pcm_revoke_tx(transport_);
+    }
+    if(studioMicSelection_&&transport_) {
+        studioMicRevoked_.store(true,std::memory_order_release);
+        tailrtc_studio_pcm_revoke_rx(transport_);
     }
     input_.close();
 }
@@ -159,6 +170,40 @@ void Session::stopStudioPCM() {
     studioRevoked_.store(true,std::memory_order_release);
     if (transport_) tailrtc_studio_pcm_revoke_tx(transport_);
     studioLoopback_.stop();
+}
+
+bool Session::startStudioMic() {
+    std::lock_guard lock(negotiation_);
+    auto current=studioMicHostSelection();
+    if(!studioMicSelection_||!current||current->id!=studioMicSelection_->id||
+       current->name!=studioMicSelection_->name||!transport_||
+       studioMicRevoked_.load(std::memory_order_acquire)||closed_.load(std::memory_order_acquire)||
+       !tailrtc_studio_pcm_rx_ready(transport_))return false;
+    if(studioMicRenderer_.running())return true;
+    bool started=studioMicRenderer_.start(*studioMicSelection_,
+        [this]{return !closed_.load(std::memory_order_acquire)&&!studioMicRevoked_.load(std::memory_order_acquire)&&
+                       tailrtc_studio_pcm_rx_ready(transport_);},
+        [this]{studioMicRevoked_.store(true,std::memory_order_release);tailrtc_studio_pcm_revoke_rx(transport_);
+               if(!closed_.load(std::memory_order_acquire))sendMessage("studio-mic-failed");});
+    // Renderer validation and initialization completed BEFORE any PCM callback is authorized.
+    if(!started||closed_.load(std::memory_order_acquire)||!tailrtc_studio_pcm_activate_rx(transport_)){
+        studioMicRevoked_.store(true,std::memory_order_release);
+        tailrtc_studio_pcm_revoke_rx(transport_);
+        studioMicRenderer_.stop();
+        return false;
+    }
+    return true;
+}
+void Session::stopStudioMic() {
+    std::lock_guard lock(negotiation_);
+    studioMicRevoked_.store(true,std::memory_order_release);
+    if(transport_)tailrtc_studio_pcm_revoke_rx(transport_);
+    studioMicRenderer_.stop();
+}
+void Session::onStudioMicPacketCb(void* ud,uint32_t seq,uint64_t frame,const int32_t* samples,size_t count) {
+    auto* self=static_cast<Session*>(ud);
+    if(!self||self->closed_.load(std::memory_order_acquire)||self->studioMicRevoked_.load(std::memory_order_acquire))return;
+    self->studioMicRenderer_.submit(seq,frame,samples,count);
 }
 
 void Session::onConnectedCb(void* ud) {

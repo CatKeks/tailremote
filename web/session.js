@@ -13,6 +13,7 @@ import {
 import { createPresentationWatchdog } from './presentation-watchdog.js';
 import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
 import { chooseStudioPCM, prepareStudioPCM } from './studio-pcm-session.js';
+import { chooseStudioMic, prepareStudioMic } from './studio-pcm-mic-session.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
@@ -44,6 +45,7 @@ export function initSession({
   const panel = $('panel');
   let current = null;
   let studioSuppressed = false;
+  let studioMicSuppressed = false;
   let lastIceState = 'none';
   let lastConnState = 'none';
   let lastRtcStats = null;
@@ -154,6 +156,11 @@ export function initSession({
     if (!session) return;
     const id = session.id;
     session.studio?.retire();
+    session.studioMic?.retire();
+    if (session === current) {
+      $('studioMic').hidden = $('studioMicInput').hidden = true;
+      $('studioMic').onclick = null;
+    }
     session.id = null;
     session.stopInputRecovery?.();
     session.stopJb?.();
@@ -348,6 +355,10 @@ export function initSession({
           await getTransfer().handleRemoteMessage(msg);
           return;
         }
+        if (data === 'studio-mic-failed') {
+          session.studioMic?.fallback();
+          return;
+        }
         if (data === 'studio-pcm-failed') {
           session.studio?.fallback();
           return;
@@ -382,6 +393,25 @@ export function initSession({
         });
         if (generation !== version) { prepared?.retire(); return; }
         session.studio = prepared;
+      }
+      const micProfile = studioMicSuppressed ? null : chooseStudioMic({
+        host,search:location.search,secureContext:globalThis.isSecureContext,
+      });
+      if (micProfile) {
+        session.studioMic = prepareStudioMic({pc,api,
+          onState:state=>{
+            if(current!==session)return;
+            const mic=$('studioMic');
+            mic.setAttribute('aria-pressed',String(state==='active'));
+            mic.textContent=state==='active'?'Mic on':state==='requesting'?'Cancel mic':'Mic stopped';
+            mic.disabled=state==='stopped';
+            $('studioMicInput').disabled=state!=='idle';
+          },
+          onFallback:({stopFailed})=>{
+            if(current!==session)return;
+            if(stopFailed){studioMicSuppressed=true;connect();}
+          },
+        });
       }
       let firstFrameReady = false;
       const isStreamReady = () => video.srcObject === stream && video.videoWidth > 0 && video.readyState >= 2;
@@ -563,7 +593,10 @@ export function initSession({
         if (current !== session) return;
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
-        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') ov()?.resetHud();
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          ov()?.resetHud();
+          if(session.studioMic?.active||session.studioMic?.starting)session.studioMic.stop();
+        }
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
@@ -630,6 +663,7 @@ export function initSession({
         clientId: getClientId(),
       };
       if (session.studio) request.studioPCM = session.studio.offer;
+      if (session.studioMic) request.studioMic = session.studioMic.offer;
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (offerMeta.hdr && !prefs.dataSaver) {
@@ -653,6 +687,21 @@ export function initSession({
         return;
       }
       session.studio?.confirm(answer);
+      if (session.studioMic?.confirm(answer)) {
+        const mic=$('studioMic'), select=$('studioMicInput');
+        mic.hidden=select.hidden=false;mic.disabled=false;mic.textContent='Mic';
+        mic.setAttribute('aria-pressed','false'); select.disabled=false;
+        select.replaceChildren(new Option('Browser default input',''));
+        session.studioMic.devices().then(devices=>{
+          if(current!==session||session.studioMic.closed)return;
+          for(const d of devices)if(d.id)select.add(new Option(d.label||'Audio input '+select.length,d.id));
+        });
+        mic.onclick=()=>{
+          if(current!==session)return;
+          if(session.studioMic.active||session.studioMic.starting)void session.studioMic.stop();
+          else void session.studioMic.start(session.id,select.value);
+        };
+      }
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
       onSessionReady?.();

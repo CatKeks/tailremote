@@ -208,8 +208,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             studio = selectStudioPCM(studioPCMHostEnabled(), offer.boolean("audio",false),
                 requestedStudio["version"].i64(), requestedStudio["rate"].i64(), requestedStudio["bits"].i64());
         }
+        std::optional<StudioMicSelection> mic;
+        auto micSelected=studioMicHostSelection();
+        const auto requestedMic=offer["studioMic"];
+        if(requestedMic.isObject()&&requestedMic["version"].isInt()&&requestedMic["rate"].isInt()&&
+           requestedMic["bits"].isInt()&&selectStudioMic(micSelected.has_value(),
+                !requestedStudio.isNull(),requestedMic["version"].i64(),requestedMic["rate"].i64(),
+                requestedMic["bits"].i64())) mic=std::move(micSelected);
         std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor,
-                                                                      nullptr, nullptr, studio);
+                                                                      nullptr, nullptr, studio, mic);
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
@@ -308,6 +315,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("sdp", sdp);
         if (studio) doc.root().addObj("studioPCM").set("version",2)
                          .set("rate",static_cast<int>(studio->rate)).set("bits",static_cast<int>(studio->bits));
+        if (mic) doc.root().addObj("studioMic").set("version",2).set("rate",48000).set("bits",16);
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -335,6 +343,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (r.method == "DELETE") return replyEmpty(res);
+        if(r.method=="POST"&&r.path.ends_with("/studio-mic")){
+            auto body=parseBody(r.body);
+            if(!body||!body.root().isObject()||!body.root()["start"].isBool())
+                return replyError(res,"Expected a Studio mic start boolean",400);
+            bool start=body.root().boolean("start",false);
+            if(start&&!session->startStudioMic())return replyError(res,"Selected virtual mic route unavailable",409);
+            if(!start)session->stopStudioMic();
+            auto doc=MutJsonDoc::object();doc.root().set("active",start);return reply(res,doc);
+        }
         if (r.method == "POST" && r.path.ends_with("/studio")) {
             auto body = parseBody(r.body);
             if (!body || !body.root().isObject() || !body.root()["start"].isBool())
@@ -598,6 +615,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Get("/api/sessions/{session}/stats", sessionRoute);
     srv.Post("/api/sessions/{session}/audio", sessionRoute);
     srv.Post("/api/sessions/{session}/studio", sessionRoute);
+    srv.Post("/api/sessions/{session}/studio-mic", sessionRoute);
     srv.Post("/api/sessions/{session}/stream", sessionRoute);
     srv.Post("/api/sessions/{session}/display", sessionRoute);
     srv.Delete("/api/sessions/{session}", sessionRoute);
