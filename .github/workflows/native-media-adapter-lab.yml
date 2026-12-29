@@ -1,0 +1,68 @@
+name: Native QUIC media adapter laboratory
+
+on:
+  push:
+    branches: [native-guard-media-adapter-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-guard-media-adapter-lab
+  cancel-in-progress: true
+
+jobs:
+  hybrid-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    defaults:
+      run:
+        working-directory: native-hybrid-lab
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Resolve pinned libopus and optional real OpenH264 fixture
+        run: |
+          set -euxo pipefail
+          rustc -Vv
+          cargo --version
+          cmake --version
+          cargo fetch
+          cargo tree --locked --features h264-fixture
+          sha256sum Cargo.lock
+          echo BEGIN_RESOLVED_CARGO_LOCK
+          cat Cargo.lock
+          echo END_RESOLVED_CARGO_LOCK
+      - name: Adapter metadata and bounded callback tests
+        run: cargo test --locked --release --features h264-fixture -- --nocapture
+      - name: Authenticated QUIC real PCM/H264, clock drift, reconnect and fallback
+        run: |
+          set -euxo pipefail
+          cargo run --locked --release --features h264-fixture -- --adapter-smoke | tee adapter-report.jsonl
+          cargo build --locked --release --lib
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            file target/release/tailremote_hybrid_pcm_lab.dll
+          else
+            cc -std=c11 -Iinclude tests/adapter_header.c -Ltarget/release -ltailremote_hybrid_pcm_lab -Wl,-rpath,"$PWD/target/release" -o target/adapter_header
+            target/adapter_header
+            file target/adapter_header
+          fi
+      - name: Preserve reports and exact dependency graph only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-media-adapter-${{ matrix.os }}
+          path: |
+            native-hybrid-lab/adapter-report.jsonl
+            native-hybrid-lab/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7
