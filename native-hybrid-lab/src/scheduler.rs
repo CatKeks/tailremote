@@ -233,7 +233,7 @@ mod tests{
  #[test]fn hybrid_parity_opportunistic(){
   let mut c=Controller::new(Rate::R48000,Mode::Hybrid192);assert!(!c.parity_enabled);
   c.update(250000,PathFeedback{cwnd:200000,rtt_us:100000,lost:0},Feedback::default(),&TxStats::default(),AdmissionFeedback::default());assert!(c.parity_enabled);
-  c.update(500000,PathFeedback{cwnd:20000,rtt_us:100000,lost:5},Feedback::default(),&TxStats::default());assert!(!c.parity_enabled);assert_eq!(c.video_bps,VIDEO_FLOOR);
+  c.update(500000,PathFeedback{cwnd:20000,rtt_us:100000,lost:5},Feedback::default(),&TxStats::default(),AdmissionFeedback::default());assert!(!c.parity_enabled);assert_eq!(c.video_bps,VIDEO_FLOOR);
  }
  #[test]fn guarded_hysteretic_probe_not_vetoed_by_cwnd(){
   let mut c=Controller::new(Rate::R48000,Mode::Guard128);let q=TxStats::default();
