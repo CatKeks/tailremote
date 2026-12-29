@@ -95,6 +95,7 @@ export class StudioPCMPlayout {
     // Do not resurrect a synthetic edge selected under a prior mode.
     this.gapFromL=this.gapFromR=this.gapToL=this.gapToR=this.underFromL=this.underFromR=0;
     this.underrunRampOffset=this.rampFrames;
+    if(this.currentGap||this.underrunFrames>0)this.lastL=this.lastR=0;
     return true;
   }
 

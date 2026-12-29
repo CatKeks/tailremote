@@ -106,3 +106,14 @@ test('switching modes mid-gap cannot revive a previous synthetic tail; valid PCM
  p.stop();assert.equal(p.setConcealment('comfort'),false);
  assert.ok(render(p,n).every(c=>c.every(v=>v===0)));
 });
+
+test('comfort is silent before startup prebuffer and does not synthesize first valid packet',()=>{
+ const format=profiles[1],n=pcmFrames(format);
+ const p=new StudioPCMPlayout({format,renderRate:format.rate,authorized:true,target:2,capacity:8,concealment:'comfort'});
+ assert.ok(render(p,512).every(c=>c.every(v=>v===0)));
+ p.push(packet(format,0));assert.ok(render(p,512).every(c=>c.every(v=>v===0)));
+ p.push(packet(format,1));const got=render(p,n);
+ const original=packet(format,0).samples,scale=8388608;
+ for(let i=0;i<n;i++)for(let ch=0;ch<2;ch++)assert.equal(got[ch][i],original[i*2+ch]/scale);
+ assert.equal(p.snapshotStats().concealedUnderrunFrames,0);
+});
