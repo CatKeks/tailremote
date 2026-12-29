@@ -10,9 +10,11 @@ use tokio::{net::UdpSocket,task::JoinHandle,time::{Instant,sleep_until}};
 #[derive(Clone,Copy,Debug,Default,Serialize)]
 pub struct Blackout{pub start_ms:u64,pub duration_ms:u64}
 #[derive(Clone,Copy,Debug,Serialize)]
+pub struct Transient{pub start_ms:u64,pub duration_ms:u64,pub capacity_bps:u64,pub loss_permille:u32}
+#[derive(Clone,Copy,Debug,Serialize)]
 pub struct Path{
  pub min_ms:u64,pub max_ms:u64,pub keep_order:bool,
- pub loss_permille:u32,pub capacity_bps:u64,pub blackouts:[Blackout;2],
+ pub loss_permille:u32,pub capacity_bps:u64,pub blackouts:[Blackout;2],pub transient:Option<Transient>,
 }
 #[derive(Default)]
 struct AtomicStats{
@@ -42,7 +44,7 @@ pub struct Proxy{front:SocketAddr,loss:Arc<AtomicBool>,origin:Arc<Mutex<Option<I
 impl Proxy{
  pub async fn new(client:SocketAddr,server:SocketAddr,path:Path)->Result<Self>{
   if !client.ip().is_loopback()||!server.ip().is_loopback()||path.max_ms<path.min_ms||path.max_ms>150||
-    path.loss_permille>30||path.blackouts.iter().any(|w|w.duration_ms>1000||w.start_ms>20000)||path.capacity_bps<1_000_000||path.capacity_bps>100_000_000{bail!("unsafe loopback path")}
+    path.loss_permille>30||path.transient.is_some_and(|t|t.loss_permille>30||t.capacity_bps<1_000_000||t.capacity_bps>100_000_000||t.start_ms>20000||t.duration_ms>20000)||path.blackouts.iter().any(|w|w.duration_ms>1000||w.start_ms>20000)||path.capacity_bps<1_000_000||path.capacity_bps>100_000_000{bail!("unsafe loopback path")}
   let f=Arc::new(UdpSocket::bind("127.0.0.1:0").await?);let b=Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
   let front=f.local_addr()?;let loss=Arc::new(AtomicBool::new(false));let origin=Arc::new(Mutex::new(None));
   let a=Arc::new(AtomicStats::default());let z=Arc::new(AtomicStats::default());
@@ -86,13 +88,17 @@ async fn direction(input:Arc<UdpSocket>,output:Arc<UdpSocket>,expected:SocketAdd
     s.received_bytes.fetch_add(n as u64,AOrdering::Relaxed);
     if n>2048{s.oversize.fetch_add(1,AOrdering::Relaxed);continue}
     let now=Instant::now();let depart=next_depart.max(now);
+    let elapsed=(*origin.lock().unwrap()).map(|o|now.saturating_duration_since(o).as_millis() as u64);
+    let transient=p.transient.filter(|t|elapsed.is_some_and(|e|e>=t.start_ms&&e<t.start_ms+t.duration_ms));
+    let capacity=transient.map_or(p.capacity_bps,|t|t.capacity_bps);
+    let loss_permille=transient.map_or(p.loss_permille,|t|t.loss_permille);
     let queue_us=depart.saturating_duration_since(now).as_micros() as u64;
     if queue_us>40_000{s.bottleneck_drop.fetch_add(1,AOrdering::Relaxed);continue}
     s.peak_queue_us.fetch_max(queue_us,AOrdering::Relaxed);
     // 28 bytes IPv4+UDP estimated overhead, in addition to the actual encrypted QUIC UDP payload.
-    let transmit_ns=((n as u64+28)*8*1_000_000_000+p.capacity_bps-1)/p.capacity_bps;
+    let transmit_ns=((n as u64+28)*8*1_000_000_000+capacity-1)/capacity;
     next_depart=depart+Duration::from_nanos(transmit_ns);
-    if active.load(AOrdering::Relaxed)&&p.loss_permille>0&&rng.gen_range(0..1000)<p.loss_permille{
+    if active.load(AOrdering::Relaxed)&&loss_permille>0&&rng.gen_range(0..1000)<loss_permille{
      s.random_drop.fetch_add(1,AOrdering::Relaxed);continue
     }
     let mut at=next_depart+Duration::from_millis(rng.gen_range(p.min_ms..=p.max_ms));
