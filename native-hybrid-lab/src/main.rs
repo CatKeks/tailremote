@@ -23,7 +23,7 @@ const fn c(name:&'static str,rate:Rate,mode:Mode,path:Path)->Case{Case{name,rate
 const R:Rate=Rate::R48000;const L:Rate=Rate::R44100;
 const P6:Path=p(25,75,5,6_000_000,[NONE;2]);const P26:Path=p(25,75,5,2_600_000,[NONE;2]);
 const P3:Path=p(25,75,30,2_600_000,[NONE;2]);const P63:Path=p(25,75,30,6_000_000,[NONE;2]);
-const CASES:[Case;21]=[
+const CASES:[Case;28]=[
  c("clean-hybrid192",R,Mode::Hybrid192,p(0,0,0,6_000_000,[NONE;2])),
  c("6m-reorder-raw0",R,Mode::Raw,p(25,75,0,6_000_000,[NONE;2])),
  c("6m-loss05-raw",R,Mode::Raw,P6),c("6m-loss05-fec",R,Mode::Fec,P6),
@@ -38,13 +38,20 @@ const CASES:[Case;21]=[
  c("6m-gap656-hybrid192",R,Mode::Hybrid192,p(25,75,0,6_000_000,GAP)),
  c("44-2m6-loss05-hybrid128",L,Mode::Hybrid128,P26),
  Case{name:"44-6m-long-drift-hybrid128",rate:L,mode:Mode::Hybrid128,path:P6,drift_ppm:100,long_seconds:20},
+ c("guard-clean192",R,Mode::Guard192,p(0,0,0,6_000_000,[NONE;2])),
+ c("guard-6m-loss05-192",R,Mode::Guard192,P6),
+ c("guard-2m6-loss05-128",R,Mode::Guard128,P26),
+ c("guard-2m6-loss3-128",R,Mode::Guard128,P3),
+ c("guard-6m-loss3-192",R,Mode::Guard192,P63),
+ c("guard-6m-gap656-192",R,Mode::Guard192,p(25,75,0,6_000_000,GAP)),
+ c("guard-44-2m6-loss05-128",L,Mode::Guard128,P26),
 ];
 #[derive(Serialize)]
 struct Report{
  case:Case,seconds:u32,libopus:String,lookahead_48k_samples:u32,lookahead_ms:f64,max_encode_us:u128,max_opus_packet_bytes:usize,
  source_clock_delta_ms:f64,pcm_blocks:u32,playout_budget_ms:f64,sender:scheduler::TxStats,receiver:receiver::RxStats,
  control:control::ControlStats,proxy:[proxy::Stats;2],rate_samples:Vec<scheduler::RateSample>,overload_intervals:u64,
- final_video_bps:u64,video_frames_generated:u32,body_generated_bps:[u64;4],body_submitted_bps:[u64;4],
+ final_video_bps:u64,guard_switches:u64,fallback_intervals:u64,video_frames_generated:u32,body_generated_bps:[u64;4],body_submitted_bps:[u64;4],
  quinn_cwnd:u64,quinn_lost_packets:u64,quinn_rtt_ms:f64,max_tick_late_us:u64,
  exact_fraction:f64,opus_repair_fraction:f64,conceal_fraction:f64,
 }
@@ -68,7 +75,7 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
  let origin=Instant::now();path.activate_loss(origin);
  let recv=tokio::spawn(receiver::receive(client.clone(),rx.clone(),origin,origin+Duration::from_secs(u64::from(seconds))+Duration::from_millis(850)));
  let play=tokio::spawn(receiver::play(rx.clone(),s,origin));let ctrl=tokio::spawn(control::probes(streams,origin,s,rx.clone(),feedback.clone()));
- let mut ctl=Controller::new(s.rate,s.mode);let mut queue=Queue::new(ctl.video_bps);
+ let mut ctl=Controller::new(s.rate,s.mode);let mut queue=Queue::new(ctl.video_bps,s.mode.guarded());
  let mut pcm_seq=0u32;let mut parity_seq=0u32;let mut opus_seq=0u32;let mut video_seq=0u32;let mut frame_seq=0u32;
  let mut max_encode_us=0u128;let mut max_packet=0usize;let mut max_tick_late=0u64;let mut next_rate=250000u64;let mut next_tick=origin;
  let send_end=u64::from(seconds)*1_000_000;
@@ -78,10 +85,10 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
   let now=origin.elapsed().as_micros() as u64;
   if now>=next_rate&&now<=send_end{
    let st=server.stats().path;ctl.update(now,PathFeedback{cwnd:st.cwnd,rtt_us:st.rtt.as_micros() as u64,lost:st.lost_packets},*feedback.lock().unwrap(),&queue.stats);
-   queue.set_video(ctl.video_bps);next_rate=now+250000;
+   queue.set_video(ctl.video_bps);queue.set_primary(ctl.primary_enabled);next_rate=now+250000;
   }
   while pcm_seq<s.count(Kind::Pcm)&&s.stamp(Kind::Pcm,pcm_seq,pcm_seq)<=now{
-   let body=stimulus.pcm(pcm_seq);queue.enqueue_audio(wire::make(s,Kind::Pcm,pcm_seq,pcm_seq,0,1,&body),true);pcm_seq+=1;
+   let body=stimulus.pcm(pcm_seq);queue.enqueue_audio(wire::make(s,Kind::Pcm,pcm_seq,pcm_seq,0,1,&body),ctl.primary_enabled);pcm_seq+=1;
   }
   if s.mode.fec(){while parity_seq<s.count(Kind::Parity)&&s.stamp(Kind::Parity,parity_seq,parity_seq)<=now{
    // Equal-size single-erasure parity, computed only when all four source
@@ -127,7 +134,7 @@ async fn run_case(case:Case,seconds:u32)->Result<Report>{
  Ok(Report{case,seconds,libopus:opus::version().into(),lookahead_48k_samples:lookahead,lookahead_ms:f64::from(lookahead)/48.0,
   max_encode_us,max_opus_packet_bytes:max_packet,source_clock_delta_ms:(signal::capture_wall_us(s.rate.pcm_end_us(count-1),s.drift_ppm) as f64-s.rate.pcm_end_us(count-1) as f64)/1000.0,
   pcm_blocks:count,playout_budget_ms:wire::PLAYOUT_US as f64/1000.0,sender:queue.stats,receiver:r,control,proxy,
-  rate_samples:ctl.samples,overload_intervals:ctl.overloads,final_video_bps:ctl.video_bps,video_frames_generated:frame_seq,
+  rate_samples:ctl.samples,overload_intervals:ctl.overloads,final_video_bps:ctl.video_bps,guard_switches:ctl.guard_switches,fallback_intervals:ctl.fallback_intervals,video_frames_generated:frame_seq,
   body_generated_bps,body_submitted_bps,quinn_cwnd:st.cwnd,quinn_lost_packets:st.lost_packets,quinn_rtt_ms:st.rtt.as_secs_f64()*1000.0,
   max_tick_late_us:max_tick_late,exact_fraction,opus_repair_fraction,conceal_fraction})
 }
@@ -141,7 +148,7 @@ fn assert_report(r:&Report)->Result<()>{
   r.proxy.iter().any(|p|p.queue_overflow!=0||p.oversize!=0||p.unexpected!=0||p.send_error!=0){bail!("wire/playout/control/bounds invariant")}
  if r.case.mode.fec()&&r.sender.generated[1]!=expected/u64::from(FEC_GROUP){bail!("parity count")}
  if r.case.mode.bitrate()>0&&(r.sender.generated[2]!=u64::from(r.seconds)*100+1||r.lookahead_48k_samples==0){bail!("real Opus shadow count")}
- if r.case.name=="clean-hybrid192"&&(r.exact_fraction<0.99||r.receiver.video_complete*100<u64::from(r.video_frames_generated)*90||r.control.received!=r.control.planned){
+ if matches!(r.case.name,"clean-hybrid192"|"guard-clean192")&&(r.exact_fraction<0.99||r.receiver.video_complete*100<u64::from(r.video_frames_generated)*90||r.control.received!=r.control.planned){
   bail!("clean baseline below exact/video/control quality gate")
  }
  Ok(())
@@ -149,14 +156,14 @@ fn assert_report(r:&Report)->Result<()>{
 #[tokio::main(flavor="multi_thread",worker_threads=4)]
 async fn main()->Result<()>{
  #[cfg(windows)]let _timer=LabTimer::request()?;
- let mut seconds=5u32;let mut quick=false;let mut selected=None;let mut codec_only=false;
+ let mut seconds=5u32;let mut quick=false;let mut selected=None;let mut codec_only=false;let mut guarded_only=false;
  let mut args=std::env::args().skip(1);while let Some(a)=args.next(){match a.as_str(){
   "--seconds"=>seconds=args.next().ok_or_else(||anyhow!("missing seconds"))?.parse()?,
   "--quick"=>quick=true,"--case"=>selected=Some(args.next().ok_or_else(||anyhow!("missing case"))?),
-  "--codec-only"=>codec_only=true,_=>bail!("unknown option"),
+  "--codec-only"=>codec_only=true,"--guarded-only"=>guarded_only=true,_=>bail!("unknown option"),
  }}
  if seconds<1||seconds>MAX_SECONDS{bail!("bounded duration")}
- if selected.is_none(){
+ if selected.is_none()&&!guarded_only{
   for rate in [R,L]{for b in [128000,192000,256000]{
    println!("{}",serde_json::json!({"codec_probe":signal::codec_probe(rate,b)?}));
   }}
@@ -164,7 +171,9 @@ async fn main()->Result<()>{
  if codec_only{return Ok(())}
  let mut runs=0;
  for case in CASES{
-  if let Some(ref n)=selected{if n!=case.name{continue}}else if quick&&!matches!(case.name,"clean-hybrid192"|"6m-loss05-hybrid192"|"2m6-loss05-hybrid128"|"44-2m6-loss05-hybrid128"){continue}
+  if let Some(ref n)=selected{if n!=case.name{continue}}else if guarded_only{
+   if !case.mode.guarded(){continue}if quick&&!matches!(case.name,"guard-clean192"|"guard-2m6-loss05-128"|"guard-2m6-loss3-128"|"guard-44-2m6-loss05-128"){continue}
+  }else if case.mode.guarded()||quick&&!matches!(case.name,"clean-hybrid192"|"6m-loss05-hybrid192"|"2m6-loss05-hybrid128"|"44-2m6-loss05-hybrid128"){continue}
   runs+=1;let dur=if case.long_seconds>0{case.long_seconds}else{seconds};
   let r=timeout(Duration::from_secs(u64::from(dur)+20),run_case(case,dur)).await??;
   println!("{}",serde_json::json!({"hybrid_case":r}));assert_report(&r)?;
