@@ -49,7 +49,10 @@ bool exactTarget(HWND target, uint64_t token, uint32_t width, uint32_t height) {
     if (!width || !height || width > maxSide || height > maxSide) return false;
     // The test creates a borderless WS_POPUP (not a borderless capture).
     // Only the full exact window size is admitted; no unknown crop or monitor.
-    if (!(GetWindowLongPtrW(target, GWL_STYLE) & WS_POPUP)) return false;
+    if (!(GetWindowLongPtrW(target, GWL_STYLE) & WS_POPUP) ||
+        (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) ||
+        GetAncestor(target, GA_ROOT) != target || GetWindow(target, GW_OWNER) ||
+        !IsWindowVisible(target) || IsIconic(target)) return false;
     RECT client{}, window{};
     return GetClientRect(target, &client) && GetWindowRect(target, &window) &&
         client.right - client.left == static_cast<LONG>(width) &&

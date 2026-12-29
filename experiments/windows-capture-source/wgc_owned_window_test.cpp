@@ -79,12 +79,15 @@ void paint(HWND hwnd, const Pattern* pattern) {
 }
 
 HWND createSynthetic(int x, int y, const Pattern* pattern) {
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+    // Ordinary visible root-level application HWND, not a tool/owned
+    // popup (which WGC can reject). Borderless *window style* gives known
+    // dimensions; the OS WGC capture-indicator setting is untouched.
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW,
         wgc::syntheticWindowClass, L"Native studio synthetic capture fixture",
-        WS_POPUP, x, y, static_cast<int>(width), static_cast<int>(height),
+        WS_POPUP | WS_VISIBLE, x, y, static_cast<int>(width), static_cast<int>(height),
         nullptr, nullptr, GetModuleHandleW(nullptr), const_cast<Pattern*>(pattern));
     if (hwnd) {
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
         paint(hwnd, pattern);
     }
