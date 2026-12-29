@@ -6,7 +6,8 @@ use quinn::{ClientConfig,ServerConfig,TransportConfig,VarInt,Connection,Endpoint
 use quinn::crypto::rustls::{QuicClientConfig,QuicServerConfig,HandshakeData};
 use rcgen::{BasicConstraints,CertificateParams,ExtendedKeyUsagePurpose,IsCa,KeyPair,KeyUsagePurpose,DnType};
 use rustls::{RootCertStore,pki_types::{CertificateDer,PrivatePkcs8KeyDer,PrivateKeyDer},server::WebPkiClientVerifier};
-use std::{sync::Arc,time::Duration};
+use std::sync::Arc;
+#[cfg(test)] use std::time::Duration;
 use crate::scheduler::QUINN_BUFFER;
 pub const NAME:&str="studio-quinn-lab.invalid";
 const ALPN:&[u8]=b"tailremote-native-quinn-lab/1";
@@ -33,30 +34,35 @@ impl Material{
   Ok(Self{ca:ca.der().clone(),server:issue(true)?,client:issue(false)?})
  }
  fn roots(&self)->Result<RootCertStore>{let mut r=RootCertStore::empty();r.add(self.ca.clone())?;Ok(r)}
- pub fn server_config(&self)->Result<ServerConfig>{
+ pub fn server_config(&self,reorder_tolerant:bool)->Result<ServerConfig>{
   let verifier=WebPkiClientVerifier::builder(Arc::new(self.roots()?)).build()?;
   let mut tls=rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
    .with_client_cert_verifier(verifier).with_single_cert(vec![self.server.cert.clone()],self.server.key())?;
   tls.alpn_protocols=vec![ALPN.to_vec()];tls.max_early_data_size=0;tls.send_tls13_tickets=0;
   let mut c=ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-  c.transport_config(Arc::new(transport()));Ok(c)
+  c.transport_config(Arc::new(transport(reorder_tolerant)));Ok(c)
  }
- pub fn client_config(&self,identity:Option<&Self>)->Result<ClientConfig>{
+ pub fn client_config(&self,identity:Option<&Self>,reorder_tolerant:bool)->Result<ClientConfig>{
   let b=rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
    .with_root_certificates(self.roots()?);
   let mut tls=if let Some(m)=identity{b.with_client_auth_cert(vec![m.client.cert.clone()],m.client.key())?}else{b.with_no_client_auth()};
   tls.alpn_protocols=vec![ALPN.to_vec()];tls.enable_early_data=false;tls.resumption=rustls::client::Resumption::disabled();
   let mut c=ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-  c.transport_config(Arc::new(transport()));Ok(c)
+  c.transport_config(Arc::new(transport(reorder_tolerant)));Ok(c)
  }
 }
-fn transport()->TransportConfig{
+fn transport(reorder_tolerant:bool)->TransportConfig{
  let mut t=TransportConfig::default();
  t.max_concurrent_bidi_streams(VarInt::from_u32(1)).max_concurrent_uni_streams(VarInt::from_u32(0))
   .stream_receive_window(VarInt::from_u32(32*1024)).receive_window(VarInt::from_u32(64*1024)).send_window(64*1024)
   .datagram_send_buffer_size(QUINN_BUFFER).datagram_receive_buffer_size(Some(128*1024))
   .initial_mtu(1200).mtu_discovery_config(None).enable_segmentation_offload(false)
   .max_idle_timeout(Some(VarInt::from_u32(5000).into()));
+ // In the explicitly labelled experimental comparator, allow a deeper
+ // packet reorder window and a later time-loss threshold. This does not
+ // disable either RFC loss detection or congestion control. Delayed real
+ // loss recovery is a tradeoff we measure in the reliable probes.
+ if reorder_tolerant{t.packet_threshold(64).time_threshold(2.0);}
  t
 }
 pub fn verify(c:&Connection)->Result<()>{
@@ -67,18 +73,18 @@ pub fn verify(c:&Connection)->Result<()>{
  if c.max_datagram_size().unwrap_or(0)<1040{bail!("required datagram size unavailable")}
  Ok(())
 }
-pub fn loop_endpoints(m:&Material)->Result<(Endpoint,Endpoint)>{
- let s=Endpoint::server(m.server_config()?,"127.0.0.1:0".parse()?)?;
+pub fn loop_endpoints(m:&Material,reorder_tolerant:bool)->Result<(Endpoint,Endpoint)>{
+ let s=Endpoint::server(m.server_config(reorder_tolerant)?,"127.0.0.1:0".parse()?)?;
  let mut c=Endpoint::client("127.0.0.1:0".parse()?)?;
- c.set_default_client_config(m.client_config(Some(m))?);Ok((s,c))
+ c.set_default_client_config(m.client_config(Some(m),reorder_tolerant)?);Ok((s,c))
 }
 #[cfg(test)]
 mod tests{
  use super::*;
  async fn assert_rejected(server:&Material,trust:&Material,id:Option<&Material>){
-  let s=Endpoint::server(server.server_config().unwrap(),"127.0.0.1:0".parse().unwrap()).unwrap();
+  let s=Endpoint::server(server.server_config(false).unwrap(),"127.0.0.1:0".parse().unwrap()).unwrap();
   let mut c=Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-  c.set_default_client_config(trust.client_config(id).unwrap());
+  c.set_default_client_config(trust.client_config(id,false).unwrap());
   let addr=s.local_addr().unwrap();
   let both=tokio::time::timeout(Duration::from_secs(5),async{
    tokio::join!(async{s.accept().await.unwrap().await},async{c.connect(addr,NAME).unwrap().await})
