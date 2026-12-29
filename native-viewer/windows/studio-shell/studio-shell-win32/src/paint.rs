@@ -7,9 +7,8 @@ use std::io::Write;
 use studio_ui_core::layout::{
     compute_home_layout, compute_preflight_layout, compute_session_layout, Rect,
 };
-use studio_ui_core::meters::db_to_norm;
 use studio_ui_core::model::{
-    AudioCodecMode, ScreenMode, SettingsTab, SidebarTab, StudioAppState, UiAction,
+    AudioCodecMode, HomeFocusTarget, ScreenMode, SettingsTab, SidebarTab, StudioAppState, UiAction,
 };
 use studio_ui_core::theme::{palette, scale_px, Rgb, TypographyMetrics};
 
@@ -135,6 +134,27 @@ fn draw_text(hdc: HDC, r: Rect, text: &str, font: HFONT, color: Rgb, align: u32)
             (wide.len() as i32) - 1,
             &mut wr,
             align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(hdc, old_f);
+    }
+}
+
+fn draw_text_wrapped(hdc: HDC, r: Rect, text: &str, font: HFONT, color: Rgb, align: u32) {
+    if !r.is_valid() || text.is_empty() {
+        return;
+    }
+    let wide = to_wide_null(text);
+    unsafe {
+        let old_f = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, color.to_colorref());
+        let mut wr = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            (wide.len() as i32) - 1,
+            &mut wr,
+            align | DT_WORDBREAK | DT_NOPREFIX,
         );
         SelectObject(hdc, old_f);
     }
@@ -352,7 +372,7 @@ fn paint_home(
         "Host / Create Session",
         fonts.body_bold,
         palette::ACCENT_TEAL_BG,
-        palette::ACCENT_CYAN,
+        if app.home_focus == HomeFocusTarget::HostButton { palette::FOCUS_RING } else { palette::ACCENT_CYAN },
         palette::TEXT_PRIMARY,
         UiAction::AttemptHostOffline,
     );
@@ -437,18 +457,19 @@ fn paint_home(
         draw_border(hdc, l.local_demo_box, palette::DEMO_BORDER);
         let di = l.local_demo_box.inset(s(14));
 
-        let pill_r = Rect::new(di.x, di.y, s(138), s(20));
+        let pill_r = Rect::new(di.x, di.y, s(146), s(20));
         draw_pill(hdc, pill_r, "LOCAL DEMO · OFFLINE", fonts.caption, palette::DEMO_BG, palette::DEMO_BORDER, palette::DEMO_FG);
-        draw_text(
+        let desc_w = (di.w - s(262)).max(s(140));
+        draw_text_wrapped(
             hdc,
-            Rect::new(di.x, di.y + s(26), (di.w - s(260)).max(s(140)), s(20)),
-            "Test native H.264 D3D11 + WASAPI playback via C ABI DLL (synthetic only, no device capture).",
+            Rect::new(di.x, di.y + s(24), desc_w, s(34)),
+            "Synthetic H.264 D3D11 + WASAPI playback via C ABI DLL. No network or capture.",
             fonts.caption,
             palette::TEXT_SECONDARY,
             DT_LEFT,
         );
 
-        let quick_r = Rect::new(di.right() - s(124), di.y + s(10), s(124), s(32));
+        let quick_r = Rect::new(di.right() - s(124), di.y + s(12), s(124), s(32));
         draw_button(
             hdc,
             hits,
@@ -456,11 +477,11 @@ fn paint_home(
             "Start Local Demo",
             fonts.body_bold,
             palette::ACCENT_TEAL_BG,
-            palette::ACCENT_CYAN,
+            if app.home_focus == HomeFocusTarget::StartDemoButton { palette::FOCUS_RING } else { palette::ACCENT_CYAN },
             palette::TEXT_PRIMARY,
             UiAction::StartLocalDemo,
         );
-        let pre_r = Rect::new(quick_r.x - s(122), di.y + s(10), s(114), s(32));
+        let pre_r = Rect::new(quick_r.x - s(122), di.y + s(12), s(114), s(32));
         draw_button(
             hdc,
             hits,
@@ -468,7 +489,7 @@ fn paint_home(
             "Preflight Setup",
             fonts.body,
             palette::BG_CONTROL,
-            palette::BORDER_STRONG,
+            if app.home_focus == HomeFocusTarget::PreflightButton { palette::FOCUS_RING } else { palette::BORDER_STRONG },
             palette::TEXT_PRIMARY,
             UiAction::OpenPreflight,
         );
@@ -540,8 +561,8 @@ fn paint_preflight(
     let daw_r = Rect::new(val_x, y, val_w, row_h);
     fill_rect(hdc, daw_r, palette::BG_ELEVATED);
     draw_border(hdc, daw_r, palette::ACCENT_TEAL_BORDER);
-    draw_text(hdc, daw_r.inset(s(8)), "Local Synthetic PCM Generator (FFI Demo — no audio device capture)", fonts.body, palette::TEXT_PRIMARY, DT_LEFT);
-    y += row_h + s(16);
+    draw_text(hdc, daw_r.inset(s(8)), "Local Synthetic PCM (FFI Demo — no capture)", fonts.body, palette::TEXT_PRIMARY, DT_LEFT);
+    y += row_h + s(14);
 
     // Advanced section
     draw_hline(hdc, bi.x, bi.right(), y, palette::BORDER_SUBTLE);
@@ -644,10 +665,10 @@ fn paint_preflight(
         palette::TEXT_PRIMARY,
         UiAction::GoHome,
     );
-    draw_text(
+    draw_text_wrapped(
         hdc,
-        Rect::new(l.footer_area.x + s(16), fy, (cancel_r.x - l.footer_area.x - s(24)).max(s(60)), s(32)),
-        "Local synthetic session only — zero ports or devices captured.",
+        Rect::new(l.footer_area.x + s(16), l.footer_area.y + s(10), (cancel_r.x - l.footer_area.x - s(24)).max(s(80)), s(34)),
+        "Local synthetic demo only — no network ports or devices captured.",
         fonts.caption,
         palette::TEXT_MUTED,
         DT_LEFT,
@@ -684,7 +705,7 @@ fn paint_session(
         if app.telemetry.running { palette::ACCENT_CYAN } else { palette::DEMO_FG },
     );
 
-    // Right-side sidebar toggles (Participants / Audio / Chat) + Fullscreen
+    // Right-side sidebar toggles (Stats / Participants / Audio / Chat) + Fullscreen
     let mut rx = vw - s(8);
     let fs_r = Rect::new(rx - s(46), pill_y, s(46), pill_h);
     draw_button(
@@ -721,30 +742,48 @@ fn paint_session(
         rx = br.x - s(4);
     }
 
-    // Center FFI HUD metrics
+    let stats_r = Rect::new(rx - s(52), pill_y, s(52), pill_h);
+    draw_button(
+        hdc,
+        hits,
+        stats_r,
+        "Stats",
+        fonts.caption,
+        if app.diagnostics_visible { palette::ACCENT_TEAL_BG } else { palette::BG_CONTROL },
+        if app.diagnostics_visible { palette::ACCENT_CYAN } else { palette::BORDER_SUBTLE },
+        palette::TEXT_PRIMARY,
+        UiAction::ToggleDiagnosticsHud,
+    );
+    rx = stats_r.x - s(8);
+
+    // Center HUD: clean minimal format by default; detailed FFI diagnostics only when Stats/Ctrl+D is toggled ON
     let hud_x = badge_r.right() + s(10);
     let hud_w = (rx - hud_x - s(6)).max(0);
     if hud_w > s(120) {
         let out_tag = if app.settings.use_null_audio_ci { "Null CI" } else { "WASAPI" };
-        let hud_txt = if app.telemetry.running {
+        let hud_txt = if !app.telemetry.running {
+            format!("Offline · {} ({})", app.settings.requested_format_short(), out_tag)
+        } else if app.diagnostics_visible {
             format!(
                 "{:.1} FPS · {} · dec {:.2}ms ren {:.2}ms · {} ({}) · UR {} · CPU {:.0}% · {:.0}MB",
                 app.telemetry.achieved_fps,
                 app.telemetry.active_decode_path,
                 app.telemetry.decode_p50_ms,
                 app.telemetry.render_p50_ms,
-                if app.telemetry.actual_audio_format.is_empty() {
-                    app.settings.requested_format_short()
-                } else {
-                    app.telemetry.actual_audio_format.clone()
-                },
+                app.settings.requested_format_short(),
                 out_tag,
                 app.telemetry.steady_underruns,
                 app.telemetry.cpu_percent,
                 app.telemetry.working_set_mb
             )
         } else {
-            format!("Offline local shell · {} ({})", app.settings.requested_format_short(), out_tag)
+            format!(
+                "{:.0} FPS · {} · {} ({})",
+                app.telemetry.achieved_fps,
+                app.telemetry.active_decode_path,
+                app.settings.requested_format_short(),
+                out_tag
+            )
         };
         draw_text(hdc, Rect::new(hud_x, 0, hud_w, l.status_hud.h), &hud_txt, fonts.mono, palette::TEXT_SECONDARY, DT_LEFT);
     }
@@ -1045,20 +1084,20 @@ pub fn paint_invite_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, app: &Stud
         let s = |v: i32| scale_px(v, dpi);
         let pad = s(16);
 
-        draw_text(hdc, Rect::new(pad, pad, w - s(160), s(24)), "Invite Collaborators", fonts.subheading, palette::TEXT_PRIMARY, DT_LEFT);
-        draw_pill(hdc, Rect::new(w - pad - s(128), pad + s(2), s(128), s(20)), "DEMO PREVIEW ONLY", fonts.caption, palette::DEMO_BG, palette::DEMO_BORDER, palette::DEMO_FG);
+        draw_text(hdc, Rect::new(pad, pad, w - s(168), s(24)), "Invite Collaborators", fonts.subheading, palette::TEXT_PRIMARY, DT_LEFT);
+        draw_pill(hdc, Rect::new(w - pad - s(142), pad + s(2), s(142), s(20)), "OFFLINE DEMO PREVIEW", fonts.caption, palette::DEMO_BG, palette::DEMO_BORDER, palette::DEMO_FG);
 
-        draw_text(
+        draw_text_wrapped(
             hdc,
-            Rect::new(pad, pad + s(32), w - pad * 2, s(18)),
-            "Network transport is offline. Link below is a non-functional demo placeholder.",
+            Rect::new(pad, pad + s(32), w - pad * 2, s(32)),
+            "Network transport is offline. The preview string below is not a live session invite link.",
             fonts.caption,
             palette::TEXT_SECONDARY,
             DT_LEFT,
         );
 
-        let link_y = pad + s(60);
-        let copy_w = s(112);
+        let link_y = pad + s(70);
+        let copy_w = s(138);
         let link_r = Rect::new(pad, link_y, (w - pad * 2 - copy_w - s(8)).max(s(120)), s(32));
         fill_rect(hdc, link_r, palette::BG_INPUT);
         draw_border(hdc, link_r, palette::BORDER_STRONG);
@@ -1069,8 +1108,8 @@ pub fn paint_invite_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, app: &Stud
             hdc,
             hits,
             copy_r,
-            if app.invite_copied_feedback { "Copied Demo" } else { "Copy Link" },
-            fonts.body_bold,
+            if app.invite_copied_feedback { "Copied Preview" } else { "Copy Demo Preview" },
+            fonts.caption,
             palette::ACCENT_TEAL_BG,
             palette::ACCENT_CYAN,
             palette::TEXT_PRIMARY,
@@ -1133,17 +1172,22 @@ pub fn paint_settings_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, app: &St
                 draw_text(hdc, Rect::new(content.x, y, content.w, s(22)), "Audio Settings", fonts.subheading, palette::TEXT_PRIMARY, DT_LEFT);
                 y += s(30);
 
-                // Output device (honest WASAPI vs Null CI)
+                // Output device + separate non-truncated Actual FFI & Mix lines
                 let out_lbl = format!("Output: {}", app.settings.honest_output_label(&app.telemetry.audio_device_name));
-                draw_text(hdc, Rect::new(content.x, y, content.w, s(20)), &out_lbl, fonts.body, palette::TEXT_PRIMARY, DT_LEFT);
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(22)), &out_lbl, fonts.body, palette::TEXT_PRIMARY, DT_LEFT);
                 y += s(24);
                 let act_lbl = format!(
-                    "Actual FFI: {} (mix: {})",
-                    if app.telemetry.actual_audio_format.is_empty() { "Idle" } else { &app.telemetry.actual_audio_format },
+                    "Actual FFI: {}",
+                    if app.telemetry.actual_audio_format.is_empty() { "Idle" } else { &app.telemetry.actual_audio_format }
+                );
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(20)), &act_lbl, fonts.mono, palette::TEXT_SECONDARY, DT_LEFT);
+                y += s(20);
+                let mix_lbl = format!(
+                    "Mix Format: {}",
                     if app.telemetry.audio_mix_format.is_empty() { "n/a" } else { &app.telemetry.audio_mix_format }
                 );
-                draw_text(hdc, Rect::new(content.x, y, content.w, s(18)), &act_lbl, fonts.mono, palette::TEXT_SECONDARY, DT_LEFT);
-                y += s(28);
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(20)), &mix_lbl, fonts.mono, palette::TEXT_MUTED, DT_LEFT);
+                y += s(26);
 
                 // Sample rate 44.1 / 48 kHz
                 draw_text(hdc, Rect::new(content.x, y, s(100), bh), "Sample Rate", fonts.body, palette::TEXT_SECONDARY, DT_LEFT);
@@ -1229,11 +1273,11 @@ pub fn paint_settings_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, app: &St
             SettingsTab::Network => {
                 draw_text(hdc, Rect::new(content.x, y, content.w, s(22)), "Network Transport", fonts.subheading, palette::TEXT_PRIMARY, DT_LEFT);
                 y += s(32);
-                draw_text(hdc, Rect::new(content.x, y, content.w, s(20)), "Status: Offline — transport layer is not integrated in this UI shell.", fonts.body, palette::DEMO_FG, DT_LEFT);
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(36)), "Status: Offline — transport layer is not integrated in this UI shell.", fonts.body, palette::DEMO_FG, DT_LEFT);
+                y += s(38);
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(22)), "Open sockets / listening ports: None (0).", fonts.mono, palette::TEXT_SECONDARY, DT_LEFT);
                 y += s(26);
-                draw_text(hdc, Rect::new(content.x, y, content.w, s(20)), "Open sockets / listening ports: None (0).", fonts.mono, palette::TEXT_SECONDARY, DT_LEFT);
-                y += s(24);
-                draw_text(hdc, Rect::new(content.x, y, content.w, s(20)), "QUIC / Hybrid PCM+FEC+Opus transport is developed independently.", fonts.caption, palette::TEXT_MUTED, DT_LEFT);
+                draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(34)), "QUIC / Hybrid PCM+FEC+Opus transport is developed independently via the MediaSink / SessionSource boundary.", fonts.caption, palette::TEXT_MUTED, DT_LEFT);
             }
             SettingsTab::Permissions => {
                 draw_text(hdc, Rect::new(content.x, y, content.w, s(22)), "Local Device Permissions & Privacy", fonts.subheading, palette::TEXT_PRIMARY, DT_LEFT);
@@ -1245,8 +1289,8 @@ pub fn paint_settings_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, app: &St
                     "Remote input injection: Disabled (not implemented)",
                     "Network ports / discovery: Disabled (offline prototype)",
                 ] {
-                    draw_text(hdc, Rect::new(content.x, y, content.w, s(22)), line, fonts.body, palette::TEXT_SECONDARY, DT_LEFT);
-                    y += s(26);
+                    draw_text_wrapped(hdc, Rect::new(content.x, y, content.w, s(24)), line, fonts.body, palette::TEXT_SECONDARY, DT_LEFT);
+                    y += s(28);
                 }
             }
         }
@@ -1306,14 +1350,49 @@ pub fn paint_floating_mixer_window(target_hdc: HDC, w: i32, h: i32, dpi: f32, ap
     })
 }
 
-/// Captures the exact CLIENT area of any Win32 window without non-client titlebar/border clipping.
-/// Allocates full outer window bitmap for `PrintWindow(..., PW_RENDERFULLCONTENT)`, then crops
-/// cleanly to the exact client rectangle via `ClientToScreen` -> `BitBlt`.
-pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<(u32, u32), String> {
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureSummary {
+    pub width: u32,
+    pub height: u32,
+    pub non_black_ratio: f64,
+    pub distinct_luma_buckets: u32,
+}
+
+fn analyze_bgr24(pixels: &[u8], w: usize, h: usize, row_stride: usize) -> (f64, u32) {
+    let mut non_black = 0u64;
+    let mut total = 0u64;
+    let mut buckets = [false; 32];
+    for y in (0..h).step_by(2) {
+        let row = &pixels[y * row_stride..];
+        for x in (0..w).step_by(2) {
+            let b = row[x * 3] as u32;
+            let g = row[x * 3 + 1] as u32;
+            let r = row[x * 3 + 2] as u32;
+            let luma = (r * 77 + g * 150 + b * 29) >> 8;
+            if r > 4 || g > 4 || b > 4 {
+                non_black += 1;
+            }
+            buckets[(luma >> 3).min(31) as usize] = true;
+            total += 1;
+        }
+    }
+    let ratio = if total > 0 { non_black as f64 / total as f64 } else { 0.0 };
+    let distinct = buckets.iter().filter(|&&v| v).count() as u32;
+    (ratio, distinct)
+}
+
+/// Captures the exact CLIENT area of any Win32 window without non-client clipping,
+/// retries via `PW_CLIENTONLY` (`WM_PRINTCLIENT`) if DWM composition returned blank,
+/// and enforces non-blank meaningful variation before writing the BMP.
+pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<CaptureSummary, String> {
     if hwnd.is_null() {
         return Err("NULL hwnd".to_string());
     }
     unsafe {
+        // Ensure any pending paint is flushed before capture.
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        UpdateWindow(hwnd);
+
         let mut win_rc = RECT::default();
         let mut cli_rc = RECT::default();
         if GetWindowRect(hwnd, &mut win_rc) == 0 || GetClientRect(hwnd, &mut cli_rc) == 0 {
@@ -1334,24 +1413,13 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<(u32, u32), String> 
             return Err("GetDC failed".to_string());
         }
 
-        // 1. Render full outer window (non-client + client + D3D11 child HWND) without clipping.
         let full_dc = CreateCompatibleDC(wnd_dc);
         let full_bmp = CreateCompatibleBitmap(wnd_dc, win_w, win_h);
         let old_full = SelectObject(full_dc, full_bmp);
 
-        let mut ok = PrintWindow(hwnd, full_dc, PW_RENDERFULLCONTENT);
-        if ok == 0 {
-            ok = PrintWindow(hwnd, full_dc, 0);
-        }
-        if ok == 0 {
-            BitBlt(full_dc, off_x, off_y, cli_w, cli_h, wnd_dc, 0, 0, SRCCOPY);
-        }
-
-        // 2. Crop exact client area (cli_w x cli_h) starting at (off_x, off_y).
         let crop_dc = CreateCompatibleDC(wnd_dc);
         let crop_bmp = CreateCompatibleBitmap(wnd_dc, cli_w, cli_h);
         let old_crop = SelectObject(crop_dc, crop_bmp);
-        BitBlt(crop_dc, 0, 0, cli_w, cli_h, full_dc, off_x, off_y, SRCCOPY);
 
         let row_stride = ((cli_w * 3 + 3) & !3) as usize;
         let pixel_bytes = row_stride * (cli_h as usize);
@@ -1371,15 +1439,34 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<(u32, u32), String> 
             bmiColors: [0],
         };
 
-        let lines = GetDIBits(
-            crop_dc,
-            crop_bmp,
-            0,
-            cli_h as u32,
-            pixels.as_mut_ptr() as *mut _,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
+        // Pass 1: PrintWindow(PW_RENDERFULLCONTENT) -> crop exact client area.
+        let ok1 = PrintWindow(hwnd, full_dc, PW_RENDERFULLCONTENT);
+        if ok1 != 0 {
+            BitBlt(crop_dc, 0, 0, cli_w, cli_h, full_dc, off_x, off_y, SRCCOPY);
+        }
+        let mut lines = if ok1 != 0 {
+            GetDIBits(crop_dc, crop_bmp, 0, cli_h as u32, pixels.as_mut_ptr() as *mut _, &mut bmi, DIB_RGB_COLORS)
+        } else {
+            0
+        };
+        let (mut non_black, mut distinct) = if lines > 0 {
+            analyze_bgr24(&pixels, cli_w as usize, cli_h as usize, row_stride)
+        } else {
+            (0.0, 0)
+        };
+
+        // Pass 2 fallback: PrintWindow(PW_CLIENTONLY) directly triggers WM_PRINTCLIENT into crop_dc.
+        if non_black < 0.05 || distinct < 4 {
+            let ok2 = PrintWindow(hwnd, crop_dc, PW_CLIENTONLY);
+            if ok2 != 0 {
+                lines = GetDIBits(crop_dc, crop_bmp, 0, cli_h as u32, pixels.as_mut_ptr() as *mut _, &mut bmi, DIB_RGB_COLORS);
+                if lines > 0 {
+                    let (nb2, d2) = analyze_bgr24(&pixels, cli_w as usize, cli_h as usize, row_stride);
+                    non_black = nb2;
+                    distinct = d2;
+                }
+            }
+        }
 
         SelectObject(crop_dc, old_crop);
         DeleteObject(crop_bmp);
@@ -1390,7 +1477,13 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<(u32, u32), String> 
         ReleaseDC(hwnd, wnd_dc);
 
         if lines == 0 {
-            return Err("GetDIBits failed".to_string());
+            return Err(format!("GetDIBits failed capturing {path}"));
+        }
+        if non_black < 0.05 || distinct < 4 {
+            return Err(format!(
+                "Blank/solid screenshot rejected for {path} ({}x{}, non_black={:.3}, distinct_luma={})",
+                cli_w, cli_h, non_black, distinct
+            ));
         }
 
         let file_size = (14 + 40 + pixel_bytes) as u32;
@@ -1409,6 +1502,11 @@ pub fn capture_window_bmp(hwnd: HWND, path: &str) -> Result<(u32, u32), String> 
         let mut f = File::create(path).map_err(|e| format!("create bmp failed: {e}"))?;
         f.write_all(&header).map_err(|e| format!("write header failed: {e}"))?;
         f.write_all(&pixels).map_err(|e| format!("write pixels failed: {e}"))?;
-        Ok((cli_w as u32, cli_h as u32))
+        Ok(CaptureSummary {
+            width: cli_w as u32,
+            height: cli_h as u32,
+            non_black_ratio: non_black,
+            distinct_luma_buckets: distinct,
+        })
     }
 }

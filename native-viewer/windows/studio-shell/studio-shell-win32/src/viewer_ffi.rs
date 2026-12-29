@@ -10,6 +10,12 @@ use std::ffi::CStr;
 use std::mem::size_of;
 use std::os::raw::{c_char, c_void};
 use std::ptr;
+use studio_ui_core::transport_boundary::{
+    BackpressureOutcome, EncodedVideoFrame, MediaSink, PcmAudioChunk,
+};
+
+pub const TRV_STATUS_QUEUE_FULL: i32 = -4;
+pub const TRV_STATUS_INVALID_STATE: i32 = -3;
 
 pub const TRV_ABI_VERSION_MAJOR: u32 = 1;
 pub const TRV_ABI_VERSION_MINOR: u32 = 0;
@@ -407,6 +413,50 @@ impl ViewerSubmitter {
 
     pub fn notify_audio_eos(&self) -> i32 {
         unsafe { trv_viewer_notify_audio_eos(self.handle) }
+    }
+}
+
+fn map_backpressure(status: i32) -> BackpressureOutcome {
+    match status {
+        TRV_STATUS_OK => BackpressureOutcome::Accepted,
+        TRV_STATUS_OK_EVICTED_OLDEST => BackpressureOutcome::AcceptedEvictedOldest,
+        TRV_STATUS_QUEUE_FULL => BackpressureOutcome::RejectedQueueFull,
+        TRV_STATUS_INVALID_STATE => BackpressureOutcome::NotRunning,
+        _ => BackpressureOutcome::InvalidPayload,
+    }
+}
+
+impl MediaSink for ViewerSubmitter {
+    fn submit_video(&self, frame: EncodedVideoFrame<'_>) -> BackpressureOutcome {
+        let st = ViewerSubmitter::submit_video(
+            self,
+            frame.annexb_data,
+            frame.pts_us,
+            frame.sequence,
+            frame.is_keyframe,
+            frame.is_discontinuity,
+        );
+        map_backpressure(st)
+    }
+
+    fn submit_audio(&self, chunk: PcmAudioChunk<'_>) -> BackpressureOutcome {
+        let st = ViewerSubmitter::submit_audio(
+            self,
+            chunk.pcm_bytes,
+            chunk.frame_count,
+            chunk.pts_us,
+            chunk.sequence,
+            chunk.is_discontinuity,
+        );
+        map_backpressure(st)
+    }
+
+    fn notify_video_eos(&self, total_source_frames: u64) {
+        let _ = ViewerSubmitter::notify_video_eos(self, total_source_frames);
+    }
+
+    fn notify_audio_eos(&self) {
+        let _ = ViewerSubmitter::notify_audio_eos(self);
     }
 }
 

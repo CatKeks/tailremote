@@ -7,7 +7,7 @@ use crate::paint::{
 };
 use crate::viewer_ffi::{
     cstr_buf, decode_path_name, synth_audio_pcm, synth_h264_au, EmbeddedViewer, TrvMetrics,
-    TRV_PUMP_FLAG_FRAME_RENDERED, TRV_STATUS_OK, TRV_STATUS_OK_EVICTED_OLDEST,
+    TRV_PUMP_FLAG_FRAME_RENDERED,
 };
 use crate::win32_sys::*;
 
@@ -26,6 +26,10 @@ use studio_ui_core::model::{
     ActionEffect, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction,
 };
 use studio_ui_core::theme::scale_px;
+use studio_ui_core::transport_boundary::{
+    BackpressureOutcome, EncodedVideoFrame, MediaSink, PcmAudioChunk, SessionKind, SessionSource,
+    TransportConnectionState, TransportDiagnostics,
+};
 
 #[derive(Clone, Debug)]
 pub struct ShellConfig {
@@ -88,15 +92,20 @@ impl SharedAudioMeterState {
     }
 }
 
-struct SyntheticProducer {
+struct LocalSyntheticDemoSource {
+    shared: Arc<SharedAudioMeterState>,
+    video_w: u32,
+    video_h: u32,
+    fps: u32,
+    sample_rate: u32,
+    bit_depth: u16,
     running: Arc<AtomicBool>,
     video_thread: Option<JoinHandle<()>>,
     audio_thread: Option<JoinHandle<()>>,
 }
 
-impl SyntheticProducer {
-    fn start(
-        viewer: &EmbeddedViewer,
+impl LocalSyntheticDemoSource {
+    fn new(
         shared: Arc<SharedAudioMeterState>,
         video_w: u32,
         video_h: u32,
@@ -104,13 +113,37 @@ impl SyntheticProducer {
         sample_rate: u32,
         bit_depth: u16,
     ) -> Self {
-        let running = Arc::new(AtomicBool::new(true));
-        shared.source_frames.store(0, Ordering::Relaxed);
+        Self {
+            shared,
+            video_w,
+            video_h,
+            fps,
+            sample_rate,
+            bit_depth,
+            running: Arc::new(AtomicBool::new(false)),
+            video_thread: None,
+            audio_thread: None,
+        }
+    }
+}
 
-        let v_sub = viewer.submitter();
-        let v_run = Arc::clone(&running);
-        let v_shared = Arc::clone(&shared);
-        let video_thread = thread::spawn(move || {
+impl SessionSource for LocalSyntheticDemoSource {
+    fn kind(&self) -> SessionKind {
+        SessionKind::LocalSyntheticDemo
+    }
+
+    fn start(&mut self, sink: Arc<dyn MediaSink>) -> Result<(), String> {
+        self.stop();
+        self.running.store(true, Ordering::Release);
+        self.shared.source_frames.store(0, Ordering::Relaxed);
+
+        let video_w = self.video_w;
+        let video_h = self.video_h;
+        let fps = self.fps;
+        let v_sink = Arc::clone(&sink);
+        let v_run = Arc::clone(&self.running);
+        let v_shared = Arc::clone(&self.shared);
+        self.video_thread = Some(thread::spawn(move || {
             let interval_us = 1_000_000i64 / (fps.max(1) as i64);
             let t0 = Instant::now();
             let mut seq = 0u64;
@@ -128,20 +161,29 @@ impl SyntheticProducer {
                     break;
                 }
                 if let Some(au) = synth_h264_au(video_w, video_h, (seq % 10_000) as u32) {
-                    let st = v_sub.submit_video(&au, pts_us, seq, true, seq == 0);
-                    if st == TRV_STATUS_OK || st == TRV_STATUS_OK_EVICTED_OLDEST {
+                    let out = v_sink.submit_video(EncodedVideoFrame {
+                        annexb_data: &au,
+                        pts_us,
+                        dts_us: pts_us,
+                        sequence: seq,
+                        is_keyframe: true,
+                        is_discontinuity: seq == 0,
+                    });
+                    if matches!(out, BackpressureOutcome::Accepted | BackpressureOutcome::AcceptedEvictedOldest) {
                         seq += 1;
                         v_shared.source_frames.store(seq, Ordering::Relaxed);
                     }
                 }
             }
-            let _ = v_sub.notify_video_eos(seq);
-        });
+            v_sink.notify_video_eos(seq);
+        }));
 
-        let a_sub = viewer.submitter();
-        let a_run = Arc::clone(&running);
-        let a_shared = Arc::clone(&shared);
-        let audio_thread = thread::spawn(move || {
+        let sample_rate = self.sample_rate;
+        let bit_depth = self.bit_depth;
+        let a_sink = sink;
+        let a_run = Arc::clone(&self.running);
+        let a_shared = Arc::clone(&self.shared);
+        self.audio_thread = Some(thread::spawn(move || {
             let pkt_frames = sample_rate / 100;
             let t0 = Instant::now();
             let mut seq = 0u64;
@@ -170,19 +212,23 @@ impl SyntheticProducer {
                     a_shared.rms_l_bits.store(rl.to_bits(), Ordering::Relaxed);
                     a_shared.rms_r_bits.store(rr.to_bits(), Ordering::Relaxed);
                     apply_gain_pcm_in_place(&mut pcm, bit_depth, gain);
-                    let _ = a_sub.submit_audio(&pcm, pkt_frames, pts_us, seq, seq == 0);
+                    let _ = a_sink.submit_audio(PcmAudioChunk {
+                        pcm_bytes: &pcm,
+                        frame_count: pkt_frames,
+                        sample_rate,
+                        bit_depth,
+                        pts_us,
+                        sequence: seq,
+                        is_discontinuity: seq == 0,
+                    });
                     start_frame += pkt_frames as u64;
                     seq += 1;
                 }
             }
-            let _ = a_sub.notify_audio_eos();
-        });
+            a_sink.notify_audio_eos();
+        }));
 
-        Self {
-            running,
-            video_thread: Some(video_thread),
-            audio_thread: Some(audio_thread),
-        }
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -194,9 +240,25 @@ impl SyntheticProducer {
             let _ = th.join();
         }
     }
+
+    fn request_keyframe(&self, _reason: &str) {
+        // Every synthetic I_PCM access unit is already an IDR keyframe.
+    }
+
+    fn diagnostics(&self) -> TransportDiagnostics {
+        TransportDiagnostics {
+            kind: Some(SessionKind::LocalSyntheticDemo),
+            connection_state: Some(TransportConnectionState::Offline),
+            rtt_ms: None,
+            packet_loss_pct: None,
+            audio_integrity: None,
+            peer_count: 0,
+            note: "Local synthetic demo source (offline)".to_string(),
+        }
+    }
 }
 
-impl Drop for SyntheticProducer {
+impl Drop for LocalSyntheticDemoSource {
     fn drop(&mut self) {
         self.stop();
     }
@@ -207,6 +269,12 @@ enum AuxWindowKind {
     Invite,
     Settings,
     FloatingMixer,
+}
+
+#[repr(C)]
+struct AuxCreateParam {
+    state: *mut ShellWindowState,
+    kind: AuxWindowKind,
 }
 
 struct ShellWindowState {
@@ -235,7 +303,7 @@ struct ShellWindowState {
     dragging_slider: Option<(HWND, u32, Rect)>,
 
     viewer: EmbeddedViewer,
-    producer: Option<SyntheticProducer>,
+    active_source: Option<Box<dyn SessionSource>>,
     shared_meters: Arc<SharedAudioMeterState>,
     video_child_visible: bool,
     last_child_rect: Rect,
@@ -268,10 +336,6 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
 }
 
 impl ShellWindowState {
-    fn self_raw(&mut self) -> *mut c_void {
-        (self as *mut ShellWindowState) as *mut c_void
-    }
-
     fn apply_ui_action(&mut self, action: UiAction) {
         let effect = self.app.apply_action(action);
         self.sync_shared_gain();
@@ -330,7 +394,15 @@ impl ShellWindowState {
         }
     }
 
-    fn create_owned_dialog(&mut self, title: &str, logical_w: i32, logical_h: i32, tool_window: bool, offset_right: bool) -> HWND {
+    fn create_owned_dialog(
+        &mut self,
+        kind: AuxWindowKind,
+        title: &str,
+        logical_w: i32,
+        logical_h: i32,
+        tool_window: bool,
+        offset_right: bool,
+    ) -> HWND {
         let w = scale_px(logical_w, self.dpi_scale);
         let h = scale_px(logical_h, self.dpi_scale);
         let style = WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
@@ -354,7 +426,11 @@ impl ShellWindowState {
         };
 
         let title_w = to_wide_null(title);
-        let raw = self.self_raw();
+        // Pass (state, kind) so WM_NCCREATE registers the exact HWND field BEFORE the first WM_PAINT!
+        let mut create_param = AuxCreateParam {
+            state: self as *mut ShellWindowState,
+            kind,
+        };
         let h_dlg = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -365,15 +441,16 @@ impl ShellWindowState {
                 y,
                 ow,
                 oh,
-                self.hwnd, // Owned by main HWND -> always renders cleanly ABOVE child D3D11 HWND!
+                self.hwnd,
                 ptr::null_mut(),
                 self.hinst,
-                raw,
+                (&mut create_param as *mut AuxCreateParam) as *mut c_void,
             )
         };
         if !h_dlg.is_null() {
             unsafe {
                 ShowWindow(h_dlg, SW_SHOW);
+                InvalidateRect(h_dlg, ptr::null(), 0);
                 UpdateWindow(h_dlg);
             }
         }
@@ -383,16 +460,30 @@ impl ShellWindowState {
     fn sync_aux_windows(&mut self) {
         // 1. Invite modal window
         if self.app.invite_open && self.invite_hwnd.is_null() {
-            self.invite_hwnd = self.create_owned_dialog("Invite Collaborators (Demo Preview)", 460, 240, false, false);
+            self.invite_hwnd = self.create_owned_dialog(
+                AuxWindowKind::Invite,
+                "Invite Collaborators (Offline Demo Preview)",
+                490,
+                250,
+                false,
+                false,
+            );
         } else if !self.app.invite_open && !self.invite_hwnd.is_null() {
             let h = self.invite_hwnd;
             self.invite_hwnd = ptr::null_mut();
             unsafe { DestroyWindow(h); }
         }
 
-        // 2. Settings window
+        // 2. Settings window (generous width to prevent text truncation at 100/125/150% DPI, fits 1024x768)
         if self.app.settings_open && self.settings_hwnd.is_null() {
-            self.settings_hwnd = self.create_owned_dialog("TailRemote Studio — Settings", 680, 460, false, false);
+            self.settings_hwnd = self.create_owned_dialog(
+                AuxWindowKind::Settings,
+                "TailRemote Studio — Settings",
+                676,
+                456,
+                false,
+                false,
+            );
         } else if !self.app.settings_open && !self.settings_hwnd.is_null() {
             let h = self.settings_hwnd;
             self.settings_hwnd = ptr::null_mut();
@@ -401,7 +492,14 @@ impl ShellWindowState {
 
         // 3. Floating / Pinned Mixer window (zero overlap over child HWND)
         if self.app.floating_mixer_open && self.floating_mixer_hwnd.is_null() {
-            self.floating_mixer_hwnd = self.create_owned_dialog("TailRemote Studio — Mixer", 340, 420, true, true);
+            self.floating_mixer_hwnd = self.create_owned_dialog(
+                AuxWindowKind::FloatingMixer,
+                "TailRemote Studio — Mixer",
+                340,
+                420,
+                true,
+                true,
+            );
         } else if !self.app.floating_mixer_open && !self.floating_mixer_hwnd.is_null() {
             let h = self.floating_mixer_hwnd;
             self.floating_mixer_hwnd = ptr::null_mut();
@@ -514,8 +612,7 @@ impl ShellWindowState {
         match res {
             Ok(()) => {
                 self.sync_shared_gain();
-                self.producer = Some(SyntheticProducer::start(
-                    &self.viewer,
+                let mut src = Box::new(LocalSyntheticDemoSource::new(
                     Arc::clone(&self.shared_meters),
                     vid_w,
                     vid_h,
@@ -523,6 +620,9 @@ impl ShellWindowState {
                     self.app.settings.sample_rate,
                     self.app.settings.bit_depth,
                 ));
+                let sink: Arc<dyn MediaSink> = Arc::new(self.viewer.submitter());
+                let _ = src.start(sink);
+                self.active_source = Some(src);
                 self.app.telemetry.running = true;
                 self.app.telemetry.last_error.clear();
                 self.app.status_notice = format!("Local Demo running ({}x{}@{}fps, {}).", vid_w, vid_h, fps, self.app.settings.requested_format_short());
@@ -540,8 +640,8 @@ impl ShellWindowState {
     }
 
     fn stop_demo(&mut self) {
-        if let Some(mut prod) = self.producer.take() {
-            prod.stop();
+        if let Some(mut src) = self.active_source.take() {
+            src.stop();
         }
         if self.viewer.is_started() {
             let drain_start = Instant::now();
@@ -745,12 +845,25 @@ impl ShellWindowState {
             }
         }
 
+        if self.app.screen == ScreenMode::Home {
+            if vk == VK_TAB {
+                self.apply_ui_action(UiAction::CycleHomeFocus);
+                return;
+            }
+            if vk == VK_RETURN && !self.app.focus_join_input {
+                self.apply_ui_action(UiAction::ActivateFocusedHomeControl);
+                return;
+            }
+        }
+
         if vk == VK_F11 || (alt && vk == VK_RETURN) {
             self.apply_ui_action(UiAction::ToggleFullscreen);
         } else if vk == VK_ESCAPE {
             self.apply_ui_action(UiAction::EscapeKey);
         } else if ctrl && vk == VK_OEM_COMMA {
             self.apply_ui_action(UiAction::OpenSettingsWindow(SettingsTab::Audio));
+        } else if ctrl && vk == ('D' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleDiagnosticsHud);
         } else if ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
             self.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
         } else if !ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
@@ -786,13 +899,28 @@ unsafe extern "system" fn aux_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     if msg == WM_NCCREATE {
         let cs = lp as *const CREATESTRUCTW;
         if !cs.is_null() && !(*cs).lpCreateParams.is_null() {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
+            let param = &*((*cs).lpCreateParams as *const AuxCreateParam);
+            let state = param.state;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
+            if !state.is_null() {
+                match param.kind {
+                    AuxWindowKind::Invite => (*state).invite_hwnd = hwnd,
+                    AuxWindowKind::Settings => (*state).settings_hwnd = hwnd,
+                    AuxWindowKind::FloatingMixer => (*state).floating_mixer_hwnd = hwnd,
+                }
+            }
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ShellWindowState;
     if msg == WM_NCDESTROY {
+        if !state_ptr.is_null() {
+            let st = &mut *state_ptr;
+            if st.invite_hwnd == hwnd { st.invite_hwnd = ptr::null_mut(); }
+            if st.settings_hwnd == hwnd { st.settings_hwnd = ptr::null_mut(); }
+            if st.floating_mixer_hwnd == hwnd { st.floating_mixer_hwnd = ptr::null_mut(); }
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -803,6 +931,28 @@ unsafe extern "system" fn aux_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_PRINTCLIENT => {
+            let hdc = wp as HDC;
+            if !hdc.is_null() {
+                let mut rc = RECT::default();
+                GetClientRect(hwnd, &mut rc);
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                match state.aux_kind(hwnd) {
+                    Some(AuxWindowKind::Invite) => {
+                        let _ = paint_invite_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    Some(AuxWindowKind::Settings) => {
+                        let _ = paint_settings_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    Some(AuxWindowKind::FloatingMixer) => {
+                        let _ = paint_floating_mixer_window(hdc, w, h, state.dpi_scale, &state.app);
+                    }
+                    None => {}
+                }
+            }
+            0
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -905,6 +1055,20 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_PRINTCLIENT => {
+            let hdc = wp as HDC;
+            if !hdc.is_null() && !state.minimized && state.viewport_w > 0 && state.viewport_h > 0 {
+                let _ = paint_main_window(
+                    hdc,
+                    state.viewport_w,
+                    state.viewport_h,
+                    state.dpi_scale,
+                    &state.app,
+                    state.video_child_visible,
+                );
+            }
+            0
+        }
         WM_GETMINMAXINFO => {
             let mmi = lp as *mut MINMAXINFO;
             if !mmi.is_null() {
@@ -1121,7 +1285,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         floating_mixer_hits: Vec::new(),
         dragging_slider: None,
         viewer,
-        producer: None,
+        active_source: None,
         shared_meters: Arc::new(SharedAudioMeterState::new()),
         video_child_visible: false,
         last_child_rect: Rect::empty(),
@@ -1219,19 +1383,31 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
             let half_ms = ((config.duration_sec * 500.0) as u64).max(500);
 
             if smoke_stage == 0 && elapsed_ms >= 120 {
-                // 1. Capture Home screen
+                // 1. Capture Home screen (hard assert non-blank)
                 unsafe { UpdateWindow(hwnd); }
                 if let Some(ref p) = config.capture_home_bmp {
-                    let _ = capture_window_bmp(hwnd, p);
+                    if let Err(e) = capture_window_bmp(hwnd, p) {
+                        smoke_error = Some(format!("Home capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
+                    }
                 }
-                // 2. Open Preflight screen
+                // Exercise Home keyboard Tab focus cycling
+                state.apply_ui_action(UiAction::CycleHomeFocus);
+                state.apply_ui_action(UiAction::CycleHomeFocus);
+
+                // 2. Open Preflight screen -> capture (hard assert non-blank)
                 state.apply_ui_action(UiAction::OpenPreflight);
                 let _ = pump_win32_messages();
                 unsafe { UpdateWindow(hwnd); }
                 if let Some(ref p) = config.capture_preflight_bmp {
-                    let _ = capture_window_bmp(hwnd, p);
+                    if let Err(e) = capture_window_bmp(hwnd, p) {
+                        smoke_error = Some(format!("Preflight capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
+                    }
                 }
-                // 3. Start Local Demo (Session with sidebar COLLAPSED by default, real child HWND)
+                // 3. Start Local Demo (Session with sidebar COLLAPSED & diagnostics OFF by default)
                 state.apply_ui_action(UiAction::StartLocalDemo);
                 if !state.viewer.is_started() {
                     smoke_error = Some(format!("CI smoke failed to start embedded viewer: {}", state.app.telemetry.last_error));
@@ -1240,55 +1416,102 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
                     smoke_stage = 1;
                 }
             } else if smoke_stage == 1 && elapsed_ms >= 120 + half_ms {
-                // 4. Capture Session (sidebar collapsed)
+                // 4. Capture Session (sidebar collapsed, clean HUD)
                 state.refresh_telemetry_and_meters();
                 let _ = pump_win32_messages();
                 unsafe { UpdateWindow(hwnd); }
                 if let Some(ref p) = config.capture_session_collapsed_bmp {
-                    let _ = capture_window_bmp(hwnd, p);
+                    if let Err(e) = capture_window_bmp(hwnd, p) {
+                        smoke_error = Some(format!("Session collapsed capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
+                    }
                 }
                 let m1 = state.viewer.metrics();
                 pass1_frames_rendered = m1.video_frames_rendered;
                 pass1_audio_rendered = m1.audio_frames_rendered;
 
-                // 5. Open Audio Mixer sidebar -> capture Mixer expanded
+                // Exercise Diagnostics HUD toggle (Ctrl+D)
+                state.apply_ui_action(UiAction::ToggleDiagnosticsHud);
+                let _ = pump_win32_messages();
+                state.apply_ui_action(UiAction::ToggleDiagnosticsHud);
+
+                // 5. Open Audio Mixer sidebar -> capture Mixer expanded (hard assert non-blank)
                 state.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
                 let _ = pump_win32_messages();
                 let _ = state.viewer.pump();
                 unsafe { UpdateWindow(hwnd); }
                 if let Some(ref p) = config.capture_mixer_expanded_bmp {
-                    let _ = capture_window_bmp(hwnd, p);
+                    if let Err(e) = capture_window_bmp(hwnd, p) {
+                        smoke_error = Some(format!("Mixer expanded capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
+                    }
                 }
 
                 // 6. Test Floating/Pinned Mixer window (owned HWND, zero overlap with child HWND)
                 state.apply_ui_action(UiAction::ToggleFloatingMixer);
                 let _ = pump_win32_messages();
+                if state.floating_mixer_hwnd.is_null() {
+                    smoke_error = Some("Floating Mixer window failed to open".to_string());
+                    state.close_requested = true;
+                    continue;
+                }
                 state.apply_ui_action(UiAction::ToggleFloatingMixerPin);
                 let _ = pump_win32_messages();
                 state.apply_ui_action(UiAction::CloseFloatingMixer);
                 let _ = pump_win32_messages();
 
-                // 7. Open separate Invite modal window -> capture Invite screenshot -> close
+                // 7. Open separate Invite modal window -> verify non-null, capture non-blank, test Copy Demo Preview, close
                 state.apply_ui_action(UiAction::OpenInviteWindow);
                 let _ = pump_win32_messages();
-                if !state.invite_hwnd.is_null() {
-                    unsafe { UpdateWindow(state.invite_hwnd); }
-                    if let Some(ref p) = config.capture_invite_bmp {
-                        let _ = capture_window_bmp(state.invite_hwnd, p);
+                if state.invite_hwnd.is_null() {
+                    smoke_error = Some("Invite modal window failed to open".to_string());
+                    state.close_requested = true;
+                    continue;
+                }
+                unsafe { UpdateWindow(state.invite_hwnd); }
+                if let Some(ref p) = config.capture_invite_bmp {
+                    if let Err(e) = capture_window_bmp(state.invite_hwnd, p) {
+                        smoke_error = Some(format!("Invite capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
                     }
+                }
+                state.apply_ui_action(UiAction::CopyInviteDemoLink);
+                if !state.app.invite_copied_feedback {
+                    smoke_error = Some("Invite Copy Demo Preview feedback not set".to_string());
+                    state.close_requested = true;
+                    continue;
                 }
                 state.apply_ui_action(UiAction::CloseInviteWindow);
                 let _ = pump_win32_messages();
+                if !state.invite_hwnd.is_null() {
+                    smoke_error = Some("Invite window was not destroyed on close".to_string());
+                    state.close_requested = true;
+                    continue;
+                }
 
-                // 8. Open separate Settings window -> capture Settings -> reconfigure 44.1k/16b/80ms + restart
+                // 8. Open separate Settings window -> verify non-null, capture non-blank, exercise tabs, reconfigure 44.1k/16b/80ms + restart
                 state.apply_ui_action(UiAction::OpenSettingsWindow(SettingsTab::Audio));
                 let _ = pump_win32_messages();
-                if !state.settings_hwnd.is_null() {
-                    unsafe { UpdateWindow(state.settings_hwnd); }
-                    if let Some(ref p) = config.capture_settings_bmp {
-                        let _ = capture_window_bmp(state.settings_hwnd, p);
+                if state.settings_hwnd.is_null() {
+                    smoke_error = Some("Settings window failed to open".to_string());
+                    state.close_requested = true;
+                    continue;
+                }
+                unsafe { UpdateWindow(state.settings_hwnd); }
+                if let Some(ref p) = config.capture_settings_bmp {
+                    if let Err(e) = capture_window_bmp(state.settings_hwnd, p) {
+                        smoke_error = Some(format!("Settings capture failed: {e}"));
+                        state.close_requested = true;
+                        continue;
                     }
                 }
+                state.apply_ui_action(UiAction::SelectSettingsTab(SettingsTab::Video));
+                state.apply_ui_action(UiAction::SelectSettingsTab(SettingsTab::Network));
+                state.apply_ui_action(UiAction::SelectSettingsTab(SettingsTab::Permissions));
+                state.apply_ui_action(UiAction::SelectSettingsTab(SettingsTab::Audio));
                 state.apply_ui_action(UiAction::SetSampleRate(44100));
                 state.apply_ui_action(UiAction::SetBitDepth(16));
                 state.apply_ui_action(UiAction::SetBufferMs(80));

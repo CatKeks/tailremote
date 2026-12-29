@@ -148,6 +148,27 @@ pub struct FfiTelemetry {
     pub last_error: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeFocusTarget {
+    None,
+    HostButton,
+    JoinInput,
+    PreflightButton,
+    StartDemoButton,
+}
+
+impl HomeFocusTarget {
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::HostButton,
+            Self::HostButton => Self::JoinInput,
+            Self::JoinInput => Self::PreflightButton,
+            Self::PreflightButton => Self::StartDemoButton,
+            Self::StartDemoButton => Self::HostButton,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiAction {
     // Navigation & lifecycle
@@ -159,7 +180,10 @@ pub enum UiAction {
     // Session chrome & sidebar (closed by default)
     ToggleSidebarTab(SidebarTab),
     CloseSidebar,
+    ToggleDiagnosticsHud,
     ToggleFullscreen,
+    CycleHomeFocus,
+    ActivateFocusedHomeControl,
     EscapeKey,
 
     // Separate native dialogs / floating mixer
@@ -214,10 +238,12 @@ pub struct StudioAppState {
     pub screen: ScreenMode,
     pub join_code_input: String,
     pub focus_join_input: bool,
+    pub home_focus: HomeFocusTarget,
 
-    // Session sidebar (closed by default!)
+    // Session sidebar (closed by default!) and diagnostics HUD (hidden by default!)
     pub sidebar_open: bool,
     pub sidebar_tab: SidebarTab,
+    pub diagnostics_visible: bool,
     pub fullscreen: bool,
 
     // Separate native dialogs / floating tool window state
@@ -283,8 +309,10 @@ impl StudioAppState {
             screen: ScreenMode::Home,
             join_code_input: String::new(),
             focus_join_input: false,
+            home_focus: HomeFocusTarget::None,
             sidebar_open: false, // Closed by default so remote screen gets maximum area
             sidebar_tab: SidebarTab::Audio,
+            diagnostics_visible: false, // Hidden by default; toggled via Stats / Ctrl+D
             fullscreen: false,
             invite_open: false,
             invite_copied_feedback: false,
@@ -388,6 +416,32 @@ impl StudioAppState {
                 self.sidebar_open = false;
                 self.dirty = true;
                 ActionEffect::RelayoutAndRepaint
+            }
+            UiAction::ToggleDiagnosticsHud => {
+                self.diagnostics_visible = !self.diagnostics_visible;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::CycleHomeFocus => {
+                if self.screen != ScreenMode::Home {
+                    return ActionEffect::None;
+                }
+                self.home_focus = self.home_focus.next();
+                self.focus_join_input = self.home_focus == HomeFocusTarget::JoinInput;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::ActivateFocusedHomeControl => {
+                if self.screen != ScreenMode::Home {
+                    return ActionEffect::None;
+                }
+                match self.home_focus {
+                    HomeFocusTarget::HostButton => self.apply_action(UiAction::AttemptHostOffline),
+                    HomeFocusTarget::JoinInput => self.apply_action(UiAction::AttemptJoinOffline),
+                    HomeFocusTarget::PreflightButton => self.apply_action(UiAction::OpenPreflight),
+                    HomeFocusTarget::StartDemoButton => self.apply_action(UiAction::StartLocalDemo),
+                    HomeFocusTarget::None => ActionEffect::None,
+                }
             }
             UiAction::ToggleFullscreen => {
                 if self.screen != ScreenMode::Session {
@@ -649,10 +703,33 @@ mod tests {
         let app = StudioAppState::new();
         assert_eq!(app.screen, ScreenMode::Home);
         assert!(!app.sidebar_open, "sidebar must be collapsed by default");
+        assert!(!app.diagnostics_visible, "diagnostics debug HUD must be off by default");
         assert_eq!(app.audio_sources.len(), 2);
         assert!(app.audio_sources.iter().all(|s| s.owner_name == "You (Local Demo)"));
         assert_eq!(app.audio_sources[0].kind, SourceKind::Talkback);
         assert_eq!(app.audio_sources[1].kind, SourceKind::MusicDaw);
+    }
+
+    #[test]
+    fn test_home_keyboard_focus_and_diagnostics_toggle() {
+        let mut app = StudioAppState::new();
+        assert_eq!(app.home_focus, HomeFocusTarget::None);
+        app.apply_action(UiAction::CycleHomeFocus);
+        assert_eq!(app.home_focus, HomeFocusTarget::HostButton);
+        app.apply_action(UiAction::CycleHomeFocus);
+        assert_eq!(app.home_focus, HomeFocusTarget::JoinInput);
+        assert!(app.focus_join_input);
+        app.apply_action(UiAction::CycleHomeFocus);
+        assert_eq!(app.home_focus, HomeFocusTarget::PreflightButton);
+        assert!(!app.focus_join_input);
+        assert_eq!(app.apply_action(UiAction::ActivateFocusedHomeControl), ActionEffect::RelayoutAndRepaint);
+        assert_eq!(app.screen, ScreenMode::Preflight);
+
+        assert!(!app.diagnostics_visible);
+        app.apply_action(UiAction::ToggleDiagnosticsHud);
+        assert!(app.diagnostics_visible);
+        app.apply_action(UiAction::ToggleDiagnosticsHud);
+        assert!(!app.diagnostics_visible);
     }
 
     #[test]

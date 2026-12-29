@@ -117,13 +117,40 @@ jobs:
             }
             $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $s.Bmp).Path)
             $w = $bmp.Width; $h = $bmp.Height
-            $bmp.Save((Join-Path (Get-Location) $s.Png), [System.Drawing.Imaging.ImageFormat]::Png)
+            # Independent CI pixel-variation check (guards against blank/solid-black PNG captures)
+            $nonBlack = 0; $total = 0; $lumaSum = 0.0; $lumaSq = 0.0
+            $buckets = New-Object 'bool[]' 32
+            for ($yy = 0; $yy -lt $h; $yy += 4) {
+              for ($xx = 0; $xx -lt $w; $xx += 4) {
+                $px = $bmp.GetPixel($xx, $yy)
+                if ($px.R -gt 4 -or $px.G -gt 4 -or $px.B -gt 4) { $nonBlack++ }
+                $luma = (0.299 * $px.R) + (0.587 * $px.G) + (0.114 * $px.B)
+                $lumaSum += $luma
+                $lumaSq += ($luma * $luma)
+                $bIdx = [Math]::Min(31, [int]($luma / 8.0))
+                $buckets[$bIdx] = $true
+                $total++
+              }
+            }
+            $nonBlackRatio = if ($total -gt 0) { $nonBlack / $total } else { 0.0 }
+            $mean = if ($total -gt 0) { $lumaSum / $total } else { 0.0 }
+            $variance = if ($total -gt 0) { [Math]::Max(0.0, ($lumaSq / $total) - ($mean * $mean)) } else { 0.0 }
+            $stdDev = [Math]::Sqrt($variance)
+            $distinctBuckets = ($buckets | Where-Object { $_ }).Count
+
+            $pngFull = Join-Path (Get-Location) $s.Png
+            $bmp.Save($pngFull, [System.Drawing.Imaging.ImageFormat]::Png)
             $bmp.Dispose()
             Remove-Item -LiteralPath $s.Bmp -Force
+            $pngBytes = (Get-Item -LiteralPath $pngFull).Length
+
             if ($w -lt $s.MinW -or $h -lt $s.MinH) {
               throw "Captured screenshot $($s.Png) unexpectedly small: ${w}x${h}"
             }
-            Write-Host "Captured clean client screenshot $($s.Png) (${w}x${h})"
+            if ($nonBlackRatio -lt 0.05 -or $distinctBuckets -lt 4 -or $stdDev -lt 4.0 -or $pngBytes -lt 2048) {
+              throw "Blank or low-variation screenshot detected for $($s.Png): bytes=$pngBytes, nonBlack=$([Math]::Round($nonBlackRatio,3)), buckets=$distinctBuckets, stdDev=$([Math]::Round($stdDev,2))"
+            }
+            Write-Host "Verified non-blank screenshot $($s.Png): ${w}x${h}, bytes=$pngBytes, nonBlack=$([Math]::Round($nonBlackRatio,3)), buckets=$distinctBuckets, stdDev=$([Math]::Round($stdDev,2))"
           }
 
       - name: Run CLI benchmark regression smoke (windowed WARP + headless)
@@ -157,6 +184,7 @@ jobs:
           Copy-Item "native-viewer\windows\include\tailremote_viewer\viewer_synthetic_c_abi.h" "$stageDir\include\tailremote_viewer"
 
           Copy-Item "native-viewer\windows\studio-shell\README.md" "$stageDir\STUDIO_SHELL_README.md"
+          Copy-Item "native-viewer\windows\studio-shell\TRANSPORT_BOUNDARY.md" "$stageDir\TRANSPORT_BOUNDARY.md"
           Copy-Item "native-viewer\windows\README.md" $stageDir
           Copy-Item "native-viewer\windows\run-local-benchmark.ps1" $stageDir
           Copy-Item "LICENSE" $stageDir

@@ -67,6 +67,7 @@ pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_PRINTCLIENT: u32 = 0x0318;
 
 pub const SIZE_MINIMIZED: usize = 1;
 
@@ -103,6 +104,7 @@ pub const DT_LEFT: u32 = 0x0000_0000;
 pub const DT_CENTER: u32 = 0x0000_0001;
 pub const DT_RIGHT: u32 = 0x0000_0002;
 pub const DT_VCENTER: u32 = 0x0000_0004;
+pub const DT_WORDBREAK: u32 = 0x0000_0010;
 pub const DT_SINGLELINE: u32 = 0x0000_0020;
 pub const DT_NOPREFIX: u32 = 0x0000_0800;
 pub const DT_END_ELLIPSIS: u32 = 0x0000_8000;
@@ -112,6 +114,7 @@ pub const FW_NORMAL: i32 = 400;
 pub const FW_SEMIBOLD: i32 = 600;
 pub const FW_BOLD: i32 = 700;
 
+pub const PW_CLIENTONLY: u32 = 0x0000_0001;
 pub const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 pub const BI_RGB: u32 = 0;
 pub const DIB_RGB_COLORS: u32 = 0;
