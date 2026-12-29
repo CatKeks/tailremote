@@ -1,0 +1,68 @@
+name: AOO authenticated native carrier laboratory
+
+on:
+  push:
+    branches: [native-aoo-secure-lab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-aoo-secure-lab
+  cancel-in-progress: true
+
+jobs:
+  secure-callback:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Obtain exact upstream AOO source (no network/audio modules)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Spacechild1/aoo
+          ref: dc2a5be2962ba02d6cebe297f31f2774f34e7bc7
+          path: aoo-upstream-lab
+          persist-credentials: false
+          submodules: false
+      - name: Build callback-only native AOO worker
+        shell: bash
+        run: |
+          set -euxo pipefail
+          args=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then args+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0); fi
+          cmake -S native-transport-lab/aoo -B "$RUNNER_TEMP/aoo-bridge-build" -DAOO_SOURCE_DIR="$GITHUB_WORKSPACE/aoo-upstream-lab" -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+          cmake --build "$RUNNER_TEMP/aoo-bridge-build" --config Release --target aoo_secure_bridge --parallel 2
+      - name: Wire, queue and authentication tests
+        working-directory: native-transport-lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          go mod verify
+          if [[ "$RUNNER_OS" == "Linux" ]]; then go test -mod=readonly -race -v -count=1 .; else go test -mod=readonly -v -count=1 .; fi
+          go vet -mod=readonly .
+      - name: Actual encrypted AOO callback path and competing synthetic video
+        working-directory: native-transport-lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          worker="$RUNNER_TEMP/aoo-bridge-build/aoo_secure_bridge"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then worker="$RUNNER_TEMP/aoo-bridge-build/Release/aoo_secure_bridge.exe"; fi
+          ls -l "$worker"
+          file "$worker"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            go run -mod=readonly . -aoo-worker "$worker" -seconds 5
+          else
+            go run -mod=readonly . -aoo-worker "$worker" -seconds 2 -quick
+          fi
