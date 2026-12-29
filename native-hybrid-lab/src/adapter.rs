@@ -306,5 +306,43 @@ mod tests{
   let stats=d.stop(0);assert_eq!(stats.accepted_audio,2);assert_eq!(stats.audio_frames_accepted,240);assert_eq!(stats.ended,1);
   assert_eq!(stats.quality_accepted[Quality::DecodedOpus as usize],1);assert_eq!(h.push_audio(a,vec![0;480]),PushResult::Closed);assert_eq!(h.stats().accepted_audio,2);
  }
+
+ #[test]fn owner_policy_and_unsupported_profiles_are_not_overridden(){
+  let s=SessionMeta::new(1,9,48000,64,64,30,120,1);
+  let mut forbidden=s;forbidden.music_authorized=0;
+  assert!(Dispatcher::new(forbidden,||Box::new(Sink)).is_err());
+  forbidden=s;forbidden.talkback_authorized=1;
+  assert!(Dispatcher::new(forbidden,||Box::new(Sink)).is_err());
+  forbidden=s;forbidden.sample_format=2;
+  assert!(Dispatcher::new(forbidden,||Box::new(Sink)).is_err());
+  assert!(Dispatcher::new(s.with_room(ROOM_OPUS,false),||Box::new(Sink)).is_err());
+  let mut d=Dispatcher::new(s,||Box::new(Sink)).unwrap();let h=d.handle();
+  assert_eq!(h.push_status(StatusMeta::new(s,ACTUAL_OPUS,REASON_CONGESTION,0)),PushResult::Invalid);
+  let lossy=AudioMeta::new(s,0,0,120,2500,Quality::DecodedOpus);
+  assert_eq!(h.push_audio(lossy,vec![0;480]),PushResult::Invalid);
+  assert_eq!(h.push_audio(AudioMeta::new(s,0,0,120,2500,Quality::Direct),vec![0;480]),PushResult::Accepted);
+  let stats=d.stop(0);assert_eq!(stats.accepted_audio,1);assert_eq!(stats.invalid_metadata,2);
+ }
+ #[test]fn bounded_worker_backpressure_is_visible(){
+  use std::sync::mpsc::{channel,Receiver,Sender};
+  struct Slow{entered:Sender<()>,release:Receiver<()>}
+  impl MediaSink for Slow{
+   fn begin(&mut self,_:&SessionMeta)->SinkStatus{SinkStatus::Accepted}
+   fn audio(&mut self,m:&AudioMeta,_:&[u8])->SinkStatus{
+    if m.sequence==0{let _=self.entered.send(());if self.release.recv_timeout(std::time::Duration::from_secs(3)).is_err(){return SinkStatus::Rejected}}
+    SinkStatus::Accepted
+   }
+   fn video(&mut self,_:&VideoMeta,_:&[u8])->SinkStatus{SinkStatus::Accepted}
+   fn end(&mut self,_:&SessionMeta,_:u32)->SinkStatus{SinkStatus::Accepted}
+  }
+  let s=SessionMeta::new(1,9,48000,64,64,30,120*20,1);
+  let (entered,wait)=channel();let (release,gate)=channel();
+  let mut d=Dispatcher::new(s,move||Box::new(Slow{entered,release:gate})).unwrap();let h=d.handle();
+  let push=|i:u64|h.push_audio(AudioMeta::new(s,i,i*120,120,(i+1)*2500,Quality::Direct),vec![0;480]);
+  assert_eq!(push(0),PushResult::Accepted);wait.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+  for i in 1..=16{assert_eq!(push(i),PushResult::Accepted);}
+  assert_eq!(push(17),PushResult::Full);release.send(()).unwrap();
+  let stats=d.stop(0);assert_eq!(stats.peak_audio,16);assert_eq!(stats.queue_dropped_audio,1);assert_eq!(stats.accepted_audio,17);assert_eq!(stats.sink_rejected_audio,0);
+ }
  #[test]fn c_abi_layout(){assert_eq!(trta_adapter_abi_version(),ABI_VERSION);assert_eq!(trta_session_meta_size(),96);assert_eq!(trta_status_meta_size(),40);assert_eq!(trta_callbacks_size(),56);assert_eq!(trta_audio_meta_size(),72);assert_eq!(trta_video_meta_size(),72);}
 }
