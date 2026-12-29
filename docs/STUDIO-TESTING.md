@@ -146,3 +146,79 @@ CI uses the repository's current scripts with a modern SDK and sets the macOS de
 Local commands are documented in [DEVELOPMENT.md](DEVELOPMENT.md). For the Intel Mac, running a CI-built binary is distinct from building locally: source builds require Swift 5.10+ and the SDK needed by upstream. Do not update your OS/toolchain just for the first test.
 
 Report results by exact source commit and platform. CI passing never substitutes for an actual remote-desktop session on a physical Ventura device or reliable audio measurements.
+
+
+## Optional long-packet PCM (development build, not a release)
+
+This is an opt-in comparison build for the Windows x64 host and existing
+browser viewer. **Standard Opus stays the default.** The original TRP2 (120
+frames) quality choices remain available. No change to reverse microphone
+support, drivers, upstream TailRemote release, or operating-system security.
+
+### What changes
+
+- The Stream → Audio quality menu adds four **long packets** options, selected
+  explicitly: 44.1/48 kHz × 16/24-bit. 16-bit packets carry 240 stereo frames
+  (5.44 ms at 44.1 kHz, 5 ms at 48 kHz); 24-bit packets carry 160 (3.63/3.33 ms).
+  Each TRP3 payload is 984 bytes. The sample format/rate/depth is unchanged.
+- Windows gate **Allow Studio PCM audio** must be enabled locally. The host
+  advertises a separate long-packet capability; both sides must agree on v3,
+  exact rate, depth, frames and dedicated unordered/no-retransmit SCTP channel.
+  Old hosts, older viewers, and macOS output keep original v2/Opus behavior.
+- Receiver Low/Balanced/Robust buffer durations remain approximately the
+  same (packet counts differ). No extra unbounded queues, no change to 64-slot
+  flight limit, no retransmission of stale PCM, no automatic v2→v3 switch.
+- After explicit Start PCM, **sustained severe missing rendered media** (at
+  least 20% for three measured one-second windows) or failure to prime within
+  six running-context seconds stops this new experimental PCM lane and returns
+  to already-present Opus if Sound is still on. Digital silence is delivered
+  media, not loss. A paused or unauthorized renderer cannot trigger restart.
+  The user can retry explicitly; no automatic PCM restart/capture.
+- Advanced shows requested/negotiated actual version and frames, TX/RX and
+  playout counters. The displayed buffer is not network end-to-end delay.
+
+### Safe physical test (only once the development package is verified)
+
+Keep the known working host ZIP and RustDesk backup. Extract the new unsigned
+portable archive in a separate directory; close the previous TailRemote host
+from its tray/menu before running the new one. Do not remove any drivers or
+change system security. Use the existing Tailscale connection and Intel Mac
+Chrome; keep the Data Saver video setting for direct comparison.
+
+On Windows, confirm **Allow Studio PCM audio**. In the viewer, turn Sound on,
+open Stream, choose **PCM 44.1 kHz / 16-bit · long packets** and **Robust**,
+then press **Start PCM** after the new connection has acknowledged the offer.
+No command line, URL suffix, microphone or driver setup required. Verify that
+Advanced Studio PCM identifies v3 / 240 frames and that RX counters actually
+advance; hear program output while moving windows and playing a known local
+source. If the output breaks or fallback appears, use Standard Opus. Compare
+only if convenient: stop PCM, choose the original PCM 44.1/16, reconnect and
+start again. Sound OFF must mute both paths; disconnect and restore the old
+folder if needed. No claim of bit-perfect physical WASAPI/Chrome playback.
+
+### Why test this instead of blindly expanding the flight window
+
+A fixed-64-SCTP mixed-media laboratory trial with synthetic H.264 720p30,
+Opus CBR128, real native host and Chromium, reliable 20 Hz probes and
+user-space network simulation found:
+
+- 44.1/16 with 70–115 ms-per-direction spikes and no injected loss:
+  original 335,760/352,800 stereo frames (95.17%), long 352,320 (99.86%);
+  host flight rejects 139→0, all control probes exact.
+- With additionally 0.5% encrypted-record loss: 44.1/16 original 284,760
+  (80.71%), long 341,520 (96.8%), flight rejects 390→6. This is a synthetic
+  injected loss rate, not an estimate of the actual user's network.
+- 48/24 spikes: 357,960→383,040/384,000 (93.22→99.75%); added loss:
+  272,040→312,000/384,000 (70.84→81.25%).
+- A deliberately overloaded 2.6 Mbps downstream test fails to carry these
+  media rates: both formats lose substantial frames. At 48/24, long packets
+  can increase reliable probe p95 under saturation. Do not claim that a
+  longer packet fixes insufficient capacity; the long-lane fallback is a
+  guard against severe rendered loss, not a network bandwidth guarantee.
+- The separate measured flight-window experiment improved delay-only spikes
+  but worsened some injected-loss and bottleneck runs. It is not shipped.
+
+See the [mixed benchmark evidence](https://github.com/CatKeks/tailremote/blob/studio-pcm-wan-longpacket-mixed/docs/STUDIO-PCM-LONGPACKET-MIXED.md).
+These are controlled synthetic comparisons, **not** tests on the user's actual
+WAN, Windows speaker, Intel Mac, or Cubase. This branch is an experimental
+development artifact only after all CI checks pass.

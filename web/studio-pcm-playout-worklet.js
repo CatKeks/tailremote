@@ -1,7 +1,7 @@
 // Experimental native PCM browser playout. No media device is opened here;
 // an authorized, negotiated session owner must load and connect this worklet.
 // Render rate must equal wire rate until a validated drift/resampler exists.
-import {PCM_FRAMES, PCM_SAMPLES, isPCMFormat, samePCMFormat} from './pcm-audio-wire.js';
+import {PCM_CHANNELS, PCM_FRAMES, isPCMFormat, samePCMFormat, pcmFormat, pcmFrames} from './pcm-audio-wire.js';
 
 const U32 = 0xffffffff;
 const U64 = 0xffffffffffffffffn;
@@ -17,7 +17,9 @@ export class StudioPCMPlayout {
         !Number.isInteger(maxTarget) || maxTarget < target || maxTarget > capacity ||
         !Number.isInteger(adaptiveStep) || adaptiveStep < 1 || adaptiveStep > 8)
       throw new RangeError('Invalid Studio playout profile or mismatched render sample rate');
-    this.format = Object.freeze({rate: format.rate, bits: format.bits});
+    this.format = pcmFormat(format);
+    this.framesPerPacket=pcmFrames(format);
+    this.samplesPerPacket=this.framesPerPacket*PCM_CHANNELS;
     this.target = target;
     this.targetFloor = target;
     this.maxTarget = maxTarget;
@@ -26,10 +28,10 @@ export class StudioPCMPlayout {
     this.scale = format.bits === 16 ? 32768 : 8388608;
     this.active = authorized === true;
     this.muted = false;
-    this.slots = Array.from({length:capacity}, () => new Int32Array(PCM_SAMPLES));
+    this.slots = Array.from({length:capacity}, () => new Int32Array(this.samplesPerPacket));
     this.occupied = new Uint8Array(capacity);
     this.sequences = new Uint32Array(capacity);
-    this.current = new Int32Array(PCM_SAMPLES);
+    this.current = new Int32Array(this.samplesPerPacket);
     this.stats = {accepted:0, dropped:0, invalidDrops:0, lateDrops:0, duplicateDrops:0, farDrops:0,
       gaps:0, bufferedSilenceFrames:0, mediaFrames:0, playedPacketFrames:0, nonzeroRenderedFrames:0,
       underruns:0, reanchors:0, skippedPackets:0, recoveryCandidates:0, discardedOnReanchor:0, highWater:0,
@@ -39,7 +41,7 @@ export class StudioPCMPlayout {
     // It never enlarges the main queue or permits a single packet to rebase.
     this.recoveryCapacity=Math.min(capacity,8);
     this.recoveryConfirm=3;
-    this.recoverySlots=Array.from({length:this.recoveryCapacity},()=>new Int32Array(PCM_SAMPLES));
+    this.recoverySlots=Array.from({length:this.recoveryCapacity},()=>new Int32Array(this.samplesPerPacket));
     this.recoveryUsed=new Uint8Array(this.recoveryCapacity);
     this.recoverySeqs=new Uint32Array(this.recoveryCapacity);
     this.meterPeak=this.meterEnergy=this.meterSamples=0;
@@ -55,7 +57,7 @@ export class StudioPCMPlayout {
     this.nextFrameLo = 0;
     this.nextFrameHi = 0;
     this.count = 0;
-    this.offset = PCM_FRAMES;
+    this.offset = this.framesPerPacket;
     this.currentGap = false;
     this.started = false;
     this.played = false;
@@ -91,9 +93,9 @@ export class StudioPCMPlayout {
   // A stale/malformed/single far packet cannot move the playhead. Allow a
   // forward jump bounded by elapsed render silence plus two fixed windows.
   tryRecovery(packet, distance) {
-    if(this.recoveryCapacity<this.recoveryConfirm || !this.played || this.started || this.offset<PCM_FRAMES ||
-       this.underrunFrames<this.targetFloor*PCM_FRAMES ||
-       distance>Math.floor(this.underrunFrames/PCM_FRAMES)+2*this.capacity)
+    if(this.recoveryCapacity<this.recoveryConfirm || !this.played || this.started || this.offset<this.framesPerPacket ||
+       this.underrunFrames<this.targetFloor*this.framesPerPacket ||
+       distance>Math.floor(this.underrunFrames/this.framesPerPacket)+2*this.capacity)
       return this.drop('farDrops');
     const seq=packet.sequence, n=this.recoveryCapacity;
     if(this.recoveryAnchor===null)this.recoveryAnchor=seq;
@@ -130,7 +132,7 @@ export class StudioPCMPlayout {
     const advance=(confirmed-this.next)|0;
     if(advance<this.capacity)return false;
     const frame=BigInt.asUintN(64,((BigInt(this.nextFrameHi)<<32n)|BigInt(this.nextFrameLo))+
-      BigInt(advance)*BigInt(PCM_FRAMES));
+      BigInt(advance)*BigInt(this.framesPerPacket));
     // Discard any obsolete partially refilled original queue only once a
     // discontinuity is confirmed. Never replay the old packet or reset the
     // authorization epoch. Candidate memory stays strictly bounded.
@@ -157,7 +159,7 @@ export class StudioPCMPlayout {
   push(packet) {
     if (!this.active || !packet || !samePCMFormat(this.format, packet.format) ||
         !validSeq(packet.sequence) || !validFrame(packet.frameStart) ||
-        !(packet.samples instanceof Int32Array) || packet.samples.length !== PCM_SAMPLES) {
+        !(packet.samples instanceof Int32Array) || packet.samples.length !== this.samplesPerPacket) {
       return this.drop('invalidDrops');
     }
     for (const v of packet.samples) {
@@ -168,7 +170,7 @@ export class StudioPCMPlayout {
     const anchor = this.next === null ? seq : this.next;
     const anchorFrame = this.next === null ? frame : (BigInt(this.nextFrameHi) << 32n) | BigInt(this.nextFrameLo);
     const distance = (seq - anchor) | 0;
-    const expected = BigInt.asUintN(64, anchorFrame + BigInt(distance) * BigInt(PCM_FRAMES));
+    const expected = BigInt.asUintN(64, anchorFrame + BigInt(distance) * BigInt(this.framesPerPacket));
     const slot = seq & (this.capacity - 1);
     if(frame!==expected)return this.drop('invalidDrops');
     // Observe arrival cadence in render-clock frames (not network RTT).
@@ -214,7 +216,7 @@ export class StudioPCMPlayout {
     const slot = seq & (this.capacity - 1);
     this.next = (seq + 1) >>> 0;
     const oldLo = this.nextFrameLo;
-    this.nextFrameLo = (oldLo + PCM_FRAMES) >>> 0;
+    this.nextFrameLo = (oldLo + this.framesPerPacket) >>> 0;
     if (this.nextFrameLo < oldLo) this.nextFrameHi = (this.nextFrameHi + 1) >>> 0;
     this.played = true;
     this.offset = 0;
@@ -242,7 +244,7 @@ export class StudioPCMPlayout {
     this.stats.renderClockFrames+=left.length;
     let written = 0;
     while (written < left.length) {
-      if (this.offset >= PCM_FRAMES && !this.selectNext()) {
+      if (this.offset >= this.framesPerPacket && !this.selectNext()) {
         left.fill(0, written); right.fill(0, written);
         const silent=left.length-written;
         this.stats.bufferedSilenceFrames += silent;
@@ -262,7 +264,7 @@ export class StudioPCMPlayout {
         } else this.stats.preStartSilenceFrames+=silent;
         break;
       }
-      const take = Math.min(PCM_FRAMES - this.offset, left.length - written);
+      const take = Math.min(this.framesPerPacket - this.offset, left.length - written);
       this.underrunFrames=0;
       if(!this.currentGap)this.stats.playedPacketFrames+=take;
       if (this.muted || this.currentGap) {

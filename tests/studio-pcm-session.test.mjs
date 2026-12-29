@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES} from '../web/studio-pcm-session.js';
-import {encodePCM, PCM_SAMPLES} from '../web/pcm-audio-wire.js';
+import {chooseStudioPCM, prepareStudioPCM, inspectStudioPCM, studioPCMNeedsNewOffer, applyAudioLanePolicy, createPlayoutProgressGuard, normalizeAudioProfile, effectiveAudioProfile, AUDIO_PROFILES,parseAudioProfile,studioBufferConfig,createStudioCongestionGuard} from '../web/studio-pcm-session.js';
+import {encodePCM, PCM_SAMPLES,pcmFrames} from '../web/pcm-audio-wire.js';
 
 const profile={rate:48000,bits:24};
 const host={platform:'windows',studioPCMVersion:2};
+const longHost={...host,studioPCMLongVersion:3};
 const offer={host,audio:true,search:'?studioPCM=48000-24',secureContext:true};
 test('gates require host opt-in, exact Windows/Mac profile, explicit URL, audio and secure context',()=>{
   assert.deepEqual(chooseStudioPCM(offer),profile);
@@ -24,7 +25,12 @@ test('explicit quality preference all PCM profiles, mute/default-deny, legacy qu
   assert.equal(chooseStudioPCM(base),null);
   for(const key of AUDIO_PROFILES.filter(key=>key!=='opus')){
     const [rate,bits]=key.split('-').map(Number);
-    assert.deepEqual(chooseStudioPCM({...base,audioProfile:key}),{rate,bits});
+    const expected=key.endsWith('-long')?{version:3,rate,bits,frames:bits===16?240:160}:{rate,bits};
+    assert.deepEqual(chooseStudioPCM({...base,host:longHost,audioProfile:key}),expected);
+    if(key.endsWith('-long')){
+      assert.equal(chooseStudioPCM({...base,audioProfile:key}),null);
+      assert.equal(chooseStudioPCM({...base,host:{platform:'macos',studioPCMVersion:2,studioPCMLongVersion:3,studioPCMRates:[rate]},audioProfile:key}),null);
+    }
     assert.equal(chooseStudioPCM({...base,audioProfile:key,audio:false}),null);
     assert.equal(chooseStudioPCM({...base,audioProfile:key,host:{platform:'windows'}}),null);
     assert.equal(chooseStudioPCM({...base,audioProfile:key,suppressed:true}),null);
@@ -35,9 +41,9 @@ test('explicit quality preference all PCM profiles, mute/default-deny, legacy qu
   assert.equal(effectiveAudioProfile({search:offer.search,audioProfile:null}),'48000-24');
   assert.equal(normalizeAudioProfile('256'),null);
 });
-function fakeEnvironment({startFails=false,stopFails=false}={}) {
+function fakeEnvironment({startFails=false,stopFails=false,wireProfile=profile}={}) {
   const events=new Map(), calls=[], states=[], fallback=[], posted=[], diagnostics=[], gainAtTransition=[];
-  let gainNode=null;
+  let gainNode=null,worklet=null;
   const channel={
     readyState:'open',bufferedAmount:0,binaryType:'',
     addEventListener(n,fn){if(!events.has(n))events.set(n,new Set());events.get(n).add(fn);},
@@ -45,7 +51,7 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
     emit(n,e){for(const fn of [...(events.get(n)??[])])fn(e);},
     close(){this.readyState='closed';this.emit('close',{});},
   };
-  const pc={connectionState:'connected',createDataChannel(label,opts){assert.equal(label,'studio-pcm-v2');assert.deepEqual(opts,{ordered:false,maxRetransmits:0});return channel;}};
+  const pc={connectionState:'connected',createDataChannel(label,opts){assert.equal(label,wireProfile.version===3?'studio-pcm-v3':'studio-pcm-v2');assert.deepEqual(opts,{ordered:false,maxRetransmits:0});return channel;}};
   class Ctx {
     constructor(opts){this.sampleRate=opts.sampleRate;this.state='suspended';this.audioWorklet={addModule:async p=>assert.equal(p,'/studio-pcm-playout-worklet.js')};}
     createGain(){return gainNode={gain:{value:1},connect(){},disconnect(){}};}
@@ -54,6 +60,7 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
   }
   class Node {
     constructor(){
+      worklet=this;
       let accepted=0;
       this.port={postMessage:m=>{
         posted.push(m);
@@ -68,7 +75,8 @@ function fakeEnvironment({startFails=false,stopFails=false}={}) {
     if(!body.start && stopFails) throw new Error('stop failed');
     return {active:body.start};
   };
-  return {pc,channel,calls,states,fallback,posted,diagnostics,gainAtTransition,gainValue:()=>gainNode.gain.value,opts:{pc,profile,api,
+  return {pc,channel,calls,states,fallback,posted,diagnostics,gainAtTransition,gainValue:()=>gainNode.gain.value,
+    emitStats:stats=>worklet.port.onmessage?.({data:{type:'stats',stats}}),opts:{pc,profile:wireProfile,api,
     onActive:v=>{states.push(v);gainAtTransition.push(gainNode.gain.value);},onFallback:r=>fallback.push(r),onDiagnostic:d=>diagnostics.push(d),AudioContextClass:Ctx,WorkletNodeClass:Node}};
 }
 function packets(channel,n=8,start=0) {
@@ -230,4 +238,73 @@ test('playout watchdog only detects confirmed buffering stall after consent, nev
   assert(!sample(14000,7*48000,48000,false));
   assert(!sample(15000,7*48000,48000,true));
   assert(!sample(16000,8*48000,48000,true));
+});
+
+test('explicit long packets require v3 host echo, same exact rate, depth and frame count, old host stays legacy',async()=>{
+  for(const key of AUDIO_PROFILES.filter(key=>key.endsWith('-long'))){
+    const wireProfile=parseAudioProfile(key),env=fakeEnvironment({wireProfile}),s=await prepareStudioPCM(env.opts);
+    assert.deepEqual(s.offer,wireProfile);
+    assert.equal(await s.start('id'),false);
+    assert.equal(s.confirm({studioPCM:{...wireProfile,frames:120}}),false);
+    assert.equal(s.diagnostics().reason,'offer-profile-mismatch');
+    assert.equal(env.calls.length,0);
+    const b=fakeEnvironment({wireProfile}),z=await prepareStudioPCM(b.opts);
+    assert(z.confirm({studioPCM:wireProfile}));
+    assert.equal(b.calls.length,0);
+    assert.equal(await z.start('id'),true);
+    // A TRP2 packet must not cross the v3 lane, even with same rate/depth.
+    b.channel.emit('message',{data:encodePCM({format:{rate:wireProfile.rate,bits:wireProfile.bits},sequence:0,frameStart:0n,samples:new Int32Array(PCM_SAMPLES)})});
+    assert.equal(z.diagnostics().receivedPackets,0);
+    for(let i=0;i<8;i++)b.channel.emit('message',{data:encodePCM({format:wireProfile,sequence:i,frameStart:BigInt(i*pcmFrames(wireProfile)),samples:new Int32Array(2*pcmFrames(wireProfile))})});
+    assert.equal(z.diagnostics().receivedPackets,8);assert.equal(z.diagnostics().receivedBytes,8*984);
+    assert(z.active);await z.stop();
+    assert.equal(z.active,false);assert.equal(b.gainValue(),0);assert.deepEqual(b.calls.map(c=>c.body),[{start:true},{start:false}]);
+  }
+});
+test('long-packet buffer modes retain measured duration rather than packet count, bounded storage',()=>{
+  for(const key of AUDIO_PROFILES.filter(k=>k.endsWith('-long')))for(const mode of ['low','balanced','robust']){
+    const f=parseAudioProfile(key), baseline=studioBufferConfig(mode), b=studioBufferConfig(mode,f);
+    assert(b.target*f.frames>=baseline.target*120 && b.target*f.frames<baseline.target*120+f.frames);
+    assert(b.maxTarget*f.frames>=baseline.maxTarget*120&&b.maxTarget*f.frames<baseline.maxTarget*120+f.frames);
+    assert(b.capacity<=128 && !(b.capacity&(b.capacity-1)) && b.capacity>=b.maxTarget);
+  }
+  assert.deepEqual(studioBufferConfig('robust',parseAudioProfile('44100-16-long')),{target:20,maxTarget:28,capacity:64,adaptiveStep:2});
+});
+test('long-packet congestion guard uses sustained missing render frames, never digital silence/mute/pause alone',()=>{
+  const g=createStudioCongestionGuard();
+  const stamp=(now,media,played,buffering,clock,running=true,authorized=true)=>
+    g.sample({now,running,authorized,stats:{mediaFrames:media,playedPacketFrames:played,postStartSilenceFrames:buffering,renderClockFrames:clock}});
+  // 100% delivered digital silence, even at a slow network RTT.
+  for(let i=0;i<=6;i++)assert(!stamp(i*1000,i*48000,i*48000,0,i*48000));
+  // One short impairment does not force fallback, clean window resets.
+  assert(!stamp(7000,336000,324000,0,336000));
+  assert(!stamp(8000,384000,372000,0,384000));
+  // Three sustained 25% missing intervals, gap frames + buffering silence.
+  assert(!stamp(9000,426000,408000,6000,432000));
+  assert(!stamp(10000,468000,444000,12000,480000));
+  assert(stamp(11000,510000,480000,18000,528000));
+  assert(!stamp(12000,510000,480000,18000,528000,false));
+  assert(!stamp(13000,510000,480000,18000,528000,true,false));
+  assert(!stamp(14000,510000,480000,18000,528000,true,true));
+  assert(!stamp(18000,510000,480000,18000,528000,true,true)); // suspended scheduling
+  // Counter reset on a new session cannot inherit old congestion.
+  assert(!stamp(19000,0,0,0,0));
+});
+
+test('sustained actual playout impairment on v3 stops authorized capture and restores only current Opus intent',async()=>{
+  let now=0;
+  const wireProfile=parseAudioProfile('44100-16-long'),env=fakeEnvironment({wireProfile}),s=await prepareStudioPCM({...env.opts,clock:()=>now});
+  assert(s.confirm({studioPCM:wireProfile}));await s.start('id');
+  for(let i=0;i<8;i++)env.channel.emit('message',{data:encodePCM({format:wireProfile,sequence:i,frameStart:BigInt(i*240),samples:new Int32Array(480)})});
+  assert(s.active);
+  for(let i=0;i<4;i++){
+    now=i*1000;
+    env.emitStats({mediaFrames:42000*i,playedPacketFrames:36000*i,postStartSilenceFrames:6000*i,renderClockFrames:48000*i,bufferedSilenceFrames:6000*i});
+    if(i<3)assert(s.active);
+  }
+  assert(!s.active);assert.equal(env.gainValue(),0);assert.equal(s.diagnostics().reason,'pcm-sustained-media-loss');
+  await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(env.calls.map(c=>c.body),[{start:true},{start:false}]);
+  assert.equal(await s.start('id'),false);assert.equal(s.diagnostics().stage,'fallback');
+  assert.deepEqual(env.states,[true,false]); // only active once; no restart
 });

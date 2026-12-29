@@ -1,19 +1,19 @@
-name: Studio Windows PCM reorder-resilient SCTP recovery development builds
+name: Studio Windows optional negotiated long-packet PCM development builds
 
 on:
   push:
-    branches: [studio-windows-pcm-sctp-recovery]
+    branches: [studio-windows-pcm-longpacket]
 
 permissions:
   contents: read
 
 concurrency:
-  group: studio-windows-pcm-sctp-recovery
+  group: studio-windows-pcm-longpacket
   cancel-in-progress: true
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -30,15 +30,19 @@ jobs:
           python3 scripts/minify-web.py --check
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire"
           "$RUNNER_TEMP/tr-studio-pcm-wire"
-          STUDIO_PCM_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-wire" node --test tests/*.test.mjs
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-long-wire"
+          "$RUNNER_TEMP/tr-studio-pcm-long-wire"
+          STUDIO_PCM_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-wire" STUDIO_PCM_LONG_NATIVE_FIXTURE="$RUNNER_TEMP/tr-studio-pcm-long-wire" node --test tests/*.test.mjs
           cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
+          cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_long_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-long-wire-san"
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tr-studio-pcm-long-wire-san"
           python3 tests/web_smoke.py
       - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+        if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
         run: python3 tests/studio_pcm_playout_browser.py
       - name: Gated Windows profile + staged production viewer AudioWorklet
-        if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+        if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
         run: |
           python3 tests/studio_cmake_extract.py
           c++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/media/pcm/pcm_windows_profile.cpp -o "$RUNNER_TEMP/studio-windows-profile"
@@ -52,7 +56,7 @@ jobs:
           python3 tests/studio_pcm_playout_browser.py --web-dir "$RUNNER_TEMP/studio-staged-web"
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -71,7 +75,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -103,8 +107,21 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: python3 tests/studio_pcm_wan_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host"
 
+      - name: Pinned synthetic H264 and Opus fixture tool
+        run: python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/flight-deps" imageio-ffmpeg==0.6.0
+
+      - name: Actual native/Chromium paired v2/v3 with simultaneous H264/Opus and reliable probes
+        if: always() && steps.transport_build.outcome == 'success'
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+          PYTHONPATH: ${{ runner.temp }}/flight-deps
+        run: |
+          python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host" --bits 16
+          python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-tailrtc/studio_pcm_browser_host" --bits 24
+
   windows:
-    if: github.ref == 'refs/heads/studio-windows-pcm-sctp-recovery'
+    if: github.ref == 'refs/heads/studio-windows-pcm-longpacket'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -190,7 +207,7 @@ jobs:
           $env:GITHUB_SHA | Set-Content studio-dist/SOURCE-COMMIT.txt
           Get-FileHash $setup,$zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } | Set-Content studio-dist/SHA256SUMS.txt
       - name: Real Windows host and packaged production Chrome signaling
-        timeout-minutes: 5
+        timeout-minutes: 7
         shell: pwsh
         run: |
           $httpHost = Join-Path "${{ steps.build.outputs.out_dir }}" 'tailremote-http-test.exe'
@@ -199,7 +216,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Real Windows native/production viewer signaling regression failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: studio-windows-pcm-sctp-recovery-x64-unsigned-${{ github.sha }}
+          name: studio-windows-pcm-longpacket-x64-unsigned-${{ github.sha }}
           path: studio-dist/
           if-no-files-found: error
           retention-days: 14

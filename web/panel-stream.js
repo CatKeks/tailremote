@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
-import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig } from './studio-pcm-session.js';
+import { AUDIO_PROFILES, effectiveAudioProfile, STUDIO_BUFFER_MODES, normalizeStudioBufferMode, studioBufferConfig, parseAudioProfile, audioProfileLabel } from './studio-pcm-session.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -85,7 +85,7 @@ export function renderStreamPanel({
   audioLabel.htmlFor='studioAudioProfile';
   const audioSelect=el('select');
   audioSelect.id='studioAudioProfile';
-  const audioTitle=value=>value==='opus'?'Standard Opus':`PCM ${Number(value.split('-')[0])/1000} kHz / ${value.split('-')[1]}-bit`;
+  const audioTitle=value=>value==='opus'?'Standard Opus':audioProfileLabel(parseAudioProfile(value));
   for(const value of AUDIO_PROFILES) {
     const option=el('option',audioTitle(value));
     option.value=value; audioSelect.append(option);
@@ -173,19 +173,21 @@ export function renderStreamPanel({
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;
     const policy=session?.audioPolicySnapshot?.();
     const stage=d?.stage;
+    const profile=parseAudioProfile(value),longPacket=profile?.version===3;
     const enabled=host?.studioPCMVersion===2;
-    const supported=host?.platform==='windows' || (host?.platform==='macos' && host?.studioPCMRates?.includes(Number(value.split('-')[0])));
+    const supported=host?.platform==='windows' || (!longPacket&&host?.platform==='macos' && host?.studioPCMRates?.includes(profile?.rate));
+    const longSupported=!longPacket||host?.studioPCMLongVersion===3;
     const selected=audioTitle(value);
     const opus=policy?.wanted&&policy.opusEnabled&&!policy.videoMuted;
     const actual=!p.audio?'Sound off':session?.studio?.active?'PCM active':opus?'Opus output':session?.id?'Awaiting audio':'Connecting…';
-    const currentProfile=d?.selected&&`PCM ${d.selected.rate/1000} kHz / ${d.selected.bits}-bit`;
+    const currentProfile=d?.selected&&audioProfileLabel(d.selected);
     const detail=profilePending?'Changing audio settings…':choiceError?'Connection could not be refreshed. Retry PCM.':
       [actual, currentProfile&&'Negotiated: '+currentProfile, value!=='opus'&&stage&&stage!=='active'&&stage!=='opus'?stage:'',value!=='opus'&&d?.reason].filter(Boolean).join(' · ');
     const status=`Selected: ${selected} · ${detail}`;
     if(audioStatus.textContent!==status)audioStatus.textContent=status;
-    const q=d?.playout, cfg=studioBufferConfig(mode);
-    const rate=value==='opus'?48000:Number(value.split('-')[0]);
-    const ms=n=>Math.round(n*120000/rate);
+    const q=d?.playout, cfg=studioBufferConfig(mode,profile);
+    const rate=profile?.rate||48000,frames=profile?.frames||120;
+    const ms=n=>Math.round(n*frames*1000/rate);
     const shownTarget=d?.bufferMode===mode&&Number.isInteger(q?.target)?q.target:cfg.target;
     const bufferText=value==='opus'?'PCM buffer only. No effect on Opus.':
       `Target ${ms(shownTarget)} ms · start ${ms(cfg.target)} ms, adaptive max ${ms(cfg.maxTarget)} ms; not end-to-end delay.${q?.targetIncreases?' Raised '+q.targetIncreases+'× after underrun.':''} Changing buffer reconnects; press Start PCM again.`;
@@ -194,7 +196,9 @@ export function renderStreamPanel({
       (host?.platform==='windows'?'Standard compressed stereo (128 kbps on this Windows host).':'Standard compressed stereo.'):
       !supported?'This PCM profile is not supported on this host. Opus stays available.':
       !enabled?'On the remote PC, enable “Allow Studio PCM audio” in the local TailRemote panel, then press Retry PCM.':
+      !longSupported?'Long PCM packets require the experimental Windows host update. Standard PCM and Opus stay available.':
       !p.audio?'Turn Sound on, then explicitly press Start PCM.':
+      longPacket?`Experimental uncompressed stereo, ${frames} frames per packet (${(frames*1000/rate).toFixed(2)} ms). Lower packet overhead; missing packets contain more samples. Sustained missing media returns to Opus. No automatic PCM restart.`:
       'Uncompressed stereo. Opus plays until PCM starts; Stop PCM returns to Opus. A quality change reconnects.';
     if(audioHelp.textContent!==hint)audioHelp.textContent=hint;
     const busy=['starting','awaiting-packets','active'].includes(stage);
@@ -256,7 +260,7 @@ export function renderStreamPanel({
   let lastNetworkPath = '';
   let lastRttText = '';
   let lastMbpsText = '';
-  const profileText = p => [44100,48000].includes(p?.rate)&&[16,24].includes(p?.bits) ? `${p.rate/1000} kHz / ${p.bits}-bit` : '';
+  const profileText = p => [44100,48000].includes(p?.rate)&&[16,24].includes(p?.bits) ? `${p.rate/1000} kHz / ${p.bits}-bit${p.version===3&&[160,240].includes(p.frames)?' · v3 '+p.frames+' frames':' · v2 120 frames'}` : '';
   const count = v => Number.isSafeInteger(v)&&v>=0 ? v : 0;
   function renderStudioViewer(session) {
     const d=session?.studio?.diagnostics?.() || session?.studioPCMStatus;

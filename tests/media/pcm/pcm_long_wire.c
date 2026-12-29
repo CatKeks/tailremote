@@ -2,7 +2,46 @@
 #include "../../../shared/pcm_spsc.h"
 #include <assert.h>
 #include <stdio.h>
-int main(void) {
+#include <stdlib.h>
+/* Cross-language fixture for packaged viewer wire codec. Exact signed samples,
+ * position near wrap, both rates/depths. No music, capture or device data. */
+static int fixture(int argc,char **argv) {
+    if (argc!=4) return 2;
+    tr_pcm_format f={(uint32_t)strtoul(argv[2],NULL,10),(uint8_t)strtoul(argv[3],NULL,10)};
+    unsigned frames=f.bits==16?240u:160u;
+    if (!tr_pcm_tx_profile_valid(f,3,frames)) return 2;
+    size_t count=frames*TR_PCM_CHANNELS;
+    int32_t samples[TR_PCM_TX_MAX_SAMPLES]={0},decoded[TR_PCM_TX_MAX_SAMPLES]={0};
+    uint8_t packet[TR_PCM_TX_MAX_PACKET];
+    tr_pcm_position pos={UINT32_MAX,UINT64_C(0xfedcba9876543210)},got={0,0};
+    int32_t lo=tr_pcm_sample_min(f),hi=tr_pcm_sample_max(f);
+    for(size_t i=0;i<count;i++){
+        switch(i%8u){
+            case 0:samples[i]=lo;break;
+            case 1:samples[i]=hi;break;
+            case 2:samples[i]=-1;break;
+            case 3:samples[i]=0;break;
+            case 4:samples[i]=1;break;
+            case 5:samples[i]=lo+(int32_t)i;break;
+            case 6:samples[i]=hi-(int32_t)i;break;
+            default:samples[i]=-(int32_t)(i*17u);break;
+        }
+    }
+    if(!strcmp(argv[1],"emit")){
+        size_t len=tr_pcm_tx_encode(packet,sizeof packet,f,3,frames,pos,samples,count);
+        return len&&fwrite(packet,1,len,stdout)==len?0:1;
+    }
+    if(!strcmp(argv[1],"check")){
+        size_t len=984u;
+        if(fread(packet,1,len,stdin)!=len||fgetc(stdin)!=EOF)return 1;
+        return tr_pcm_tx_decode(packet,len,f,3,frames,&got,decoded,TR_PCM_TX_MAX_SAMPLES)&&
+            got.sequence==pos.sequence&&got.frame_start==pos.frame_start&&
+            !memcmp(samples,decoded,count*sizeof(int32_t))?0:1;
+    }
+    return 2;
+}
+int main(int argc,char **argv) {
+    if(argc!=1)return fixture(argc,argv);
     for (unsigned bits=16;bits<=24;bits+=8) {
         tr_pcm_format f={48000u,(uint8_t)bits};
         unsigned frames=bits==16?240:160;

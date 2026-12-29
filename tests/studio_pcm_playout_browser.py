@@ -45,9 +45,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 JS = r"""
-(async ({rate,bits,enabled}) => {
-  const format={rate,bits}, scale=bits === 16 ? 32768 : 8388608;
-  const frames=120, length=3*frames+64;
+(async ({rate,bits,enabled,version=2}) => {
+  const frames=version===3?(bits===16?240:160):120, length=3*frames+64;
+  const format=version===3?{version,rate,bits,frames}:{rate,bits}, scale=bits === 16 ? 32768 : 8388608;
   const packet=i=>({
     format, sequence:(0xffffffff+i)>>>0,
     frameStart:BigInt.asUintN(64,0xffffffffffffff88n + BigInt(i*frames)),
@@ -79,17 +79,17 @@ JS = r"""
       if(data[i]!==0) nonzero++;
     }
   }
-  return {rate,bits,enabled,channels:actual.numberOfChannels,frames:actual.length,nonzero};
+  return {rate,bits,version,enabled,channels:actual.numberOfChannels,frames:actual.length,nonzero};
 })
 """
 
 
 RECOVERY_JS = r"""
-(async ({rate,bits}) => {
-  const format={rate,bits}, frames=120, scale=bits===16?32768:8388608;
+(async ({rate,bits,version=2}) => {
+  const frames=version===3?(bits===16?240:160):120, format=version===3?{version,rate,bits,frames}:{rate,bits}, scale=bits===16?32768:8388608;
   const packet=i=>({format,sequence:i,frameStart:BigInt(i*frames),
-    samples:Int32Array.from({length:240},(_,j)=>(j%2? -1:1)*scale*(i<4?0.125:((i-39)/8)))});
-  const pauseFrame=1024, length=8192;
+    samples:Int32Array.from({length:2*frames},(_,j)=>(j%2? -1:1)*scale*(i<4?0.125:((i-39)/8)))});
+  const pauseFrame=version===3?2560:1024, length=8192, runFrames=4*frames;
   const ctx=new OfflineAudioContext(2,length,format.rate);
   await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
   const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
@@ -114,28 +114,29 @@ RECOVERY_JS = r"""
   await new Promise(r=>setTimeout(r,40));
   await ctx.resume();
   const actual=await rendering, l=actual.getChannelData(0),r=actual.getChannelData(1);
-  for(let i=0;i<480;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial run mismatch');
-  for(let i=480;i<pauseFrame;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale audio replayed before recovery');
+  for(let i=0;i<runFrames;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial run mismatch');
+  for(let i=runFrames;i<pauseFrame;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale audio replayed before recovery');
   // Locate the new run after a real rendered underrun. Its exact start may
   // vary by browser's worklet message scheduling, but its content/order cannot.
   let start=-1;
   for(let i=pauseFrame;i<length;i++)if(l[i]!==0||r[i]!==0){start=i;break;}
-  if(start<0||start+480>length)throw new Error('no resumed nonzero PCM run');
+  if(start<0||start+runFrames>length)throw new Error('no resumed nonzero PCM run');
   for(let i=0;i<480;i++){
-    const expected=(Math.floor(i/120)+1)/8;
+    const expected=(Math.floor(i/frames)+1)/8;
     if(l[start+i]!==expected||r[start+i]!==-expected)throw new Error('recovered PCM order/content mismatch '+i);
   }
-  for(let i=start+480;i<length;i++)if(l[i]!==0||r[i]!==0)throw new Error('unexpected replay after recovery');
-  return {rate:format.rate,bits:format.bits,skippedPackets:36,recoveredFrames:480,initialFrames:480,renderedNonzero:960};
+  for(let i=start+runFrames;i<length;i++)if(l[i]!==0||r[i]!==0)throw new Error('unexpected replay after recovery');
+  return {rate:format.rate,bits:format.bits,version,skippedPackets:36,recoveredFrames:runFrames,initialFrames:runFrames,renderedNonzero:2*runFrames};
 })()
 """
 
 ADAPTIVE_JS = r"""
-(async ({rate,bits}) => {
-  const format={rate,bits}, scale=bits===16?32768:8388608;
-  const packet=i=>({format,sequence:i,frameStart:BigInt(i*120),
-    samples:Int32Array.from({length:240},(_,j)=>(j%2?-1:1)*scale*(i<8?0.125:0.25))});
-  const ctx=new OfflineAudioContext(2,8192,rate);
+(async ({rate,bits,version=2}) => {
+  const frames=version===3?(bits===16?240:160):120,format=version===3?{version,rate,bits,frames}:{rate,bits}, scale=bits===16?32768:8388608;
+  const packet=i=>({format,sequence:i,frameStart:BigInt(i*frames),
+    samples:Int32Array.from({length:2*frames},(_,j)=>(j%2?-1:1)*scale*(i<8?0.125:0.25))});
+  const interval=version===3?4096:2048;
+  const ctx=new OfflineAudioContext(2,4*interval,rate);
   await ctx.audioWorklet.addModule('/studio-pcm-playout-worklet.js');
   const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
     numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
@@ -143,7 +144,7 @@ ADAPTIVE_JS = r"""
       initialPackets:Array.from({length:8},(_,i)=>packet(i))}
   });
   node.connect(ctx.destination);
-  const first=ctx.suspend(2048/rate), second=ctx.suspend(4096/rate), third=ctx.suspend(6144/rate);
+  const first=ctx.suspend(interval/rate), second=ctx.suspend(2*interval/rate), third=ctx.suspend(3*interval/rate);
   const rendering=ctx.startRendering();
   await first;
   // After rendered underrun new target is 12. Eleven packets must not
@@ -155,14 +156,14 @@ ADAPTIVE_JS = r"""
   await new Promise(r=>setTimeout(r,40));await ctx.resume();
   await third;await new Promise(r=>setTimeout(r,40));await ctx.resume();
   const actual=await rendering, l=actual.getChannelData(0),r=actual.getChannelData(1);
-  for(let i=0;i<960;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial target run mismatch');
-  for(let i=960;i<4096;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale or premature playout below adaptive target');
+  for(let i=0;i<8*frames;i++)if(l[i]!==0.125||r[i]!==-0.125)throw new Error('initial target run mismatch');
+  for(let i=8*frames;i<2*interval;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale or premature playout below adaptive target');
   let start=-1;
-  for(let i=4096;i<l.length;i++)if(l[i]!==0||r[i]!==0){start=i;break;}
-  if(start<0||start+1440>l.length)throw new Error('adaptive refill not rendered');
-  for(let i=0;i<1440;i++)if(l[start+i]!==0.25||r[start+i]!==-0.25)throw new Error('resumed audio was altered');
-  for(let i=start+1440;i<l.length;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale replay');
-  return {rate,bits,firstFrames:960,refillFrames:1440,initialTarget:8,refillTarget:12};
+  for(let i=2*interval;i<l.length;i++)if(l[i]!==0||r[i]!==0){start=i;break;}
+  if(start<0||start+12*frames>l.length)throw new Error('adaptive refill not rendered');
+  for(let i=0;i<12*frames;i++)if(l[start+i]!==0.25||r[start+i]!==-0.25)throw new Error('resumed audio was altered');
+  for(let i=start+12*frames;i<l.length;i++)if(l[i]!==0||r[i]!==0)throw new Error('stale replay');
+  return {rate,bits,version,firstFrames:8*frames,refillFrames:12*frames,initialTarget:8,refillTarget:12};
 })()
 """
 
@@ -218,17 +219,17 @@ def main() -> int:
                     time.sleep(0.05)
                 else:
                     raise RuntimeError("Offline fixture page failed to load")
-                scenarios=[(r,b,True) for r in (44100,48000) for b in (16,24)] + [(48000,24,False)]
-                for rate,bits,enabled in scenarios:
-                    cfg=json.dumps({"rate":rate,"bits":bits,"enabled":enabled})
+                scenarios=[(r,b,True,v) for v in (2,3) for r in (44100,48000) for b in (16,24)] + [(48000,24,False,2),(44100,16,False,3)]
+                for rate,bits,enabled,version in scenarios:
+                    cfg=json.dumps({"rate":rate,"bits":bits,"enabled":enabled,"version":version})
                     result=cdp.evaluate(f"({JS})({cfg})",sid,timeout=30.0)
                     print("Offline AudioWorklet:",result)
-                for rate,bits in ((44100,16),(44100,24),(48000,16),(48000,24)):
-                    cfg=json.dumps({"rate":rate,"bits":bits})
+                for version,rate,bits in [(v,r,b) for v in (2,3) for r in (44100,48000) for b in (16,24)]:
+                    cfg=json.dumps({"rate":rate,"bits":bits,"version":version})
                     recovery=cdp.evaluate(RECOVERY_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
                     print("Offline AudioWorklet bounded underrun/discontinuity recovery:",recovery)
-                for rate,bits in ((44100,16),(44100,24),(48000,16),(48000,24)):
-                    cfg=json.dumps({"rate":rate,"bits":bits})
+                for version,rate,bits in [(v,r,b) for v in (2,3) for r in (44100,48000) for b in (16,24)]:
+                    cfg=json.dumps({"rate":rate,"bits":bits,"version":version})
                     adaptive=cdp.evaluate(ADAPTIVE_JS.replace("})()", "})("+cfg+")"),sid,timeout=30.0)
                     print("Offline AudioWorklet adaptive target with exact refill:",adaptive)
                 if (WEB_DIR / "studio-pcm-mic-worklet.js").is_file():
@@ -254,7 +255,7 @@ def main() -> int:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
-    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states + 4 underrun recovery + 4 adaptive target profiles)")
+    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (10 profiles/states + 8 underrun recovery + 8 adaptive target profiles)")
     return 0
 
 

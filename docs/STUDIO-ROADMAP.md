@@ -71,3 +71,19 @@ On every development commit, run protocol/native and web tests plus build/packag
 ## Release criteria
 
 Only label a feature working when its relevant native, end-to-end, and real-device tests pass. CI artifacts are for controlled testing only. No automatic public release or upstream pull request from this experimental branch. Follow the repository's AGPL-3.0 and third-party notices.
+
+
+### Studio program output: explicit TRP3 experiment (not a default)
+
+Following real direct/temporary-relay tests, the receiver robust buffer
+eliminated most worklet underruns but host transport gaps remained (latest
+physical screenshot: 538 transport rejects, 437 retained/flight and 101
+cwnd). Synthetic mixed H264/Opus/PCM comparisons show a separately negotiated
+larger PCM packet with the same hard flight/cwnd controls delivers substantially
+more frames during delay spikes and some encrypted loss scenarios. At a finite
+2.6 Mbps bottleneck both versions fail; v3 may worsen reliable-control p95.
+Therefore v3 is optional only, with unchanged old TRP2 and default Opus, actual
+rendered-loss fallback, no driver/mic changes. The independent enlarged-flight
+experiment is deliberately not promoted. Continue physical WAN verification,
+capacity-aware prioritization and independent native-client transport research
+before promoting any default. See [testing](STUDIO-TESTING.md#optional-long-packet-pcm-development-build-not-a-release).

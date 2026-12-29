@@ -32,3 +32,19 @@ The capture source currently selects the current default WASAPI render endpoint;
 - In an authenticated compatible browser using a proper HTTPS secure origin (or controlled localhost lab origin), append the query to the existing viewer URL. Wait for the picture and deliberately click the picture; verify the worklet path and Opus fallback. Insecure HTTP remains Opus; do not bypass browser security. Test source selection/default device change and shared WASAPI mode using FlexASIO/Cubase. Try 44.1/48 kHz, 16/24-bit synthetic stereo patterns, left/right polarity, output and mute/reconnect, host process loss, network impairment, and record actual wire profile, queue counters/latency and rendered result.
 - Check no mic permission, talkback or virtual driver requested. The actual real reverse-input feature is the next gated direction through an explicitly chosen existing virtual endpoint (Windows virtual cable or macOS BlackHole can be evaluated), not an automatic USB/ASIO driver project. Host sound plus separate room voice comes later.
 - Do not publish installers as supported or claim an improvement over Parsec/RustDesk until these measurements are complete. Main and upstream untouched.
+
+
+### Optional long-packet experiment
+
+TRP2 (120 stereo frames, 504/744 bytes) remains unchanged. Explicit Windows
+owner opt-in plus viewer-selected TRP3 can negotiate 240 stereo frames at
+16-bit or 160 at 24-bit, each 984 bytes, same sample rate/depth, independent
+channel label `studio-pcm-v3`. Both sides validate exact explicit version/frame
+count; no capture before separate Start PCM. System-audio capture is driven by
+the existing shared-mode WASAPI loopback, not a new virtual driver. The
+variable-size accumulator and bounded SPSC handoff remain exact and cannot
+reclassify v3 as mic or control. Original SPSC/cwnd/flight policy remains
+bounded; no network retransmission for old PCM. Receiver duration is scaled
+to frame count, and severe sustained actual missing playout returns to Opus.
+Only Windows capture offers v3; this does not add native Mac/Windows viewer,
+new ASIO driver or reverse macOS capture. See [test procedure](STUDIO-TESTING.md#optional-long-packet-pcm-development-build-not-a-release).

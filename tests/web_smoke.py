@@ -737,7 +737,7 @@ def main() -> int:
             profiles = cdp.evaluate(
                 "[...document.querySelectorAll('#studioAudioProfile option')].map(o => o.value)", session_id,
             )
-            if profiles != ["opus", "44100-16", "44100-24", "48000-16", "48000-24"]:
+            if profiles != ["opus", "44100-16", "44100-24", "48000-16", "48000-24", "44100-16-long", "44100-24-long", "48000-16-long", "48000-24-long"]:
                 raise RuntimeError(f"Exact supported Studio audio profiles missing: {profiles!r}")
             modes = cdp.evaluate(
                 "[...document.querySelectorAll('#studioBufferMode option')].map(o => o.value)", session_id,

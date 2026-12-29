@@ -1,14 +1,15 @@
 // Gated Windows/Mac output-only Studio PCM viewer path. Production default is
 // existing Opus. No microphone/source selection or capture is done here.
-import {PCM_VERSION, isPCMFormat, samePCMFormat, packetBytes} from './pcm-audio-wire.js';
+import {PCM_VERSION, PCM_LONG_VERSION, PCM_FRAMES, isPCMFormat, samePCMFormat, packetBytes, pcmFrames, pcmFormat, pcmWireVersion} from './pcm-audio-wire.js';
 import {openStudioPCMChannel} from './studio-pcm-channel.js';
 
 // Only fixed reason codes and validated numeric profiles go to diagnostics.
 // Never expose raw URL queries, SDP, tokens, endpoint identities or error text.
-export const AUDIO_PROFILES=Object.freeze(['opus','44100-16','44100-24','48000-16','48000-24']);
+export const AUDIO_PROFILES=Object.freeze(['opus','44100-16','44100-24','48000-16','48000-24',
+  '44100-16-long','44100-24-long','48000-16-long','48000-24-long']);
 // Fixed receive-window memory; the target may grow only during sustained
 // underrun/rebuffering, never from RTT alone nor from arbitrary packet input.
-// Packet duration is 120 / sampleRate, so figures differ by selected rate.
+// Baseline targets are in 120-frame units. Long profiles preserve time in ms.
 export const STUDIO_BUFFER_MODES=Object.freeze({
   low:Object.freeze({target:8,maxTarget:24,capacity:64,adaptiveStep:4}),
   balanced:Object.freeze({target:24,maxTarget:40,capacity:128,adaptiveStep:4}),
@@ -17,8 +18,14 @@ export const STUDIO_BUFFER_MODES=Object.freeze({
 export function normalizeStudioBufferMode(value) {
   return typeof value==='string' && Object.hasOwn(STUDIO_BUFFER_MODES,value)?value:'balanced';
 }
-export function studioBufferConfig(value) {
-  return STUDIO_BUFFER_MODES[normalizeStudioBufferMode(value)];
+export function studioBufferConfig(value,format=null) {
+  const base=STUDIO_BUFFER_MODES[normalizeStudioBufferMode(value)];
+  if(!isPCMFormat(format)||pcmWireVersion(format)===PCM_VERSION)return base;
+  // Preserve user-selected buffer TIME, not number of packets. Ring remains
+  // a power of two and no larger than the original hard 128-slot limit.
+  const scale=PCM_FRAMES/pcmFrames(format);
+  return Object.freeze({target:Math.ceil(base.target*scale),maxTarget:Math.ceil(base.maxTarget*scale),
+    capacity:2**Math.ceil(Math.log2(base.capacity*scale)),adaptiveStep:Math.ceil(base.adaptiveStep*scale)});
 }
 export function normalizeAudioProfile(profile) {
   return AUDIO_PROFILES.includes(profile)?profile:null;
@@ -29,11 +36,21 @@ export function effectiveAudioProfile({search, audioProfile}={}) {
   const query=new URLSearchParams(search ?? '').get('studioPCM');
   return normalizeAudioProfile(query) || 'opus';
 }
+export function parseAudioProfile(text) {
+  const match=/^(44100|48000)-(16|24)(-long)?$/.exec(text ?? '');
+  if(!match)return null;
+  const rate=Number(match[1]),bits=Number(match[2]);
+  return match[3]?{version:PCM_LONG_VERSION,rate,bits,frames:bits===16?240:160}:{rate,bits};
+}
+export function audioProfileLabel(profile) {
+  if(!isPCMFormat(profile))return 'PCM';
+  const longer=pcmWireVersion(profile)===PCM_LONG_VERSION;
+  return `PCM ${profile.rate/1000} kHz / ${profile.bits}-bit${longer?' · long packets':''}`;
+}
 export function inspectStudioPCM({host, audio, search, audioProfile, secureContext, suppressed=false}) {
   const saved=normalizeAudioProfile(audioProfile);
   const text = saved==='opus'?null:saved ?? new URLSearchParams(search ?? '').get('studioPCM');
-  const match = /^(44100|48000)-(16|24)$/.exec(text ?? '');
-  const requested = match ? {rate:Number(match[1]),bits:Number(match[2])} : null;
+  const requested=parseAudioProfile(text);
   let stage = 'blocked', reason = '';
   if (text === null) { stage = 'opus'; reason = 'not-requested'; }
   else if (!requested) reason = 'invalid-profile';
@@ -42,6 +59,7 @@ export function inspectStudioPCM({host, audio, search, audioProfile, secureConte
   else if (audio !== true) reason = 'audio-disabled';
   else if (host?.platform !== 'windows' && host?.platform !== 'macos') reason = 'unsupported-host';
   else if (host.studioPCMVersion !== PCM_VERSION) reason = 'host-not-enabled';
+  else if (pcmWireVersion(requested)===PCM_LONG_VERSION && (host.platform!=='windows'||host.studioPCMLongVersion!==PCM_LONG_VERSION)) reason='long-profile-unsupported';
   else if (host.platform === 'macos' &&
       (!Array.isArray(host.studioPCMRates) || !host.studioPCMRates.includes(requested.rate))) reason = 'rate-unsupported';
   else stage = 'preparing';
@@ -87,6 +105,32 @@ export function createPlayoutProgressGuard(stallMs=3000) {
     return stalledSince!==null&&now-stalledSince>=stallMs;
   }};
 }
+// The long-packet lane is an explicit experiment. No automatic quality switch
+// based on RTT alone, silence amplitude, or incoming packet counts. If actual
+// renderer time contains sustained missing media, return to already-present
+// standard Opus rather than saturate the shared transport. Digital silence
+// counts as delivered PCM; paused/unauthorized contexts reset this guard.
+export function createStudioCongestionGuard({windowMs=1000, sustainedMs=3000, missingRatio=.20}={}) {
+  let prev=null, impairedMs=0;
+  const reset=()=>{prev=null;impairedMs=0;};
+  return {reset,sample({now,running,authorized,stats}) {
+    const media=stats?.mediaFrames,played=stats?.playedPacketFrames,
+      buffering=stats?.postStartSilenceFrames,clock=stats?.renderClockFrames;
+    if(!running||!authorized||!Number.isFinite(now)||![media,played,buffering,clock].every(v=>Number.isSafeInteger(v)&&v>=0)||
+       played>media){reset();return false;}
+    const current={now,media,played,buffering,clock};
+    if(!prev||now<prev.now||media<prev.media||played<prev.played||buffering<prev.buffering||clock<prev.clock){reset();prev=current;return false;}
+    const elapsed=now-prev.now;
+    if(elapsed<windowMs)return false;
+    const rendered=clock-prev.clock;
+    // Ignore suspended/background scheduling and impossible/stale counters.
+    if(rendered<=0||elapsed>2.5*windowMs){reset();prev=current;return false;}
+    const lost=Math.max(0,media-prev.media-(played-prev.played))+buffering-prev.buffering;
+    impairedMs=lost/rendered>=missingRatio?impairedMs+elapsed:0;
+    prev=current;
+    return impairedMs>=sustainedMs;
+  }};
+}
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 async function timeout(promise, ms) {
   let timer;
@@ -96,10 +140,10 @@ async function timeout(promise, ms) {
 }
 
 export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, onDiagnostic, isAudioWanted=()=>true,
-                                         bufferMode='balanced', AudioContextClass=globalThis.AudioContext,
+                                         bufferMode='balanced', clock=()=>performance.now(), AudioContextClass=globalThis.AudioContext,
                                          WorkletNodeClass=globalThis.AudioWorkletNode} = {}) {
-  const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode);
-  const diagnostic={requested:isPCMFormat(profile)?{rate:profile.rate,bits:profile.bits}:null,
+  const mode=normalizeStudioBufferMode(bufferMode), buffer=studioBufferConfig(mode,profile);
+  const diagnostic={requested:isPCMFormat(profile)?pcmFormat(profile):null,
     bufferMode:mode,
     selected:null,stage:'preparing',reason:'',receivedPackets:0,receivedBytes:0,receivedSignalPackets:0,rxPeakDbfs:null,playout:null};
   const transition=(stage,reason='')=>{
@@ -116,6 +160,9 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
   let active=false, primed=false, sessionId=null, watchdog=null, lastPacket=0, lastStatsRequest=-Infinity;
   let rxPeak=0,rxMeterPackets=0;
   const progress=createPlayoutProgressGuard();
+  const longPacket=pcmWireVersion(profile)===PCM_LONG_VERSION;
+  const congestion=createStudioCongestionGuard();
+  let primeRunningMs=0,lastWatchdog=0;
   const audioWanted=()=>isAudioWanted()===true;
   const db=x=>x>0?Math.max(-120,Math.min(0,Math.round(20*Math.log10(x)))):-120;
   const scale=profile.bits===16?32768:8388608;
@@ -132,7 +179,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       else changeActive(false);
     }
   }
-  function requestStats(now=performance.now()) {
+  function requestStats(now=clock()) {
     if(closed||!node||now-lastStatsRequest<1000)return;
     lastStatsRequest=now;
     diagnostic.rxPeakDbfs=rxMeterPackets?db(rxPeak/scale):null;
@@ -145,7 +192,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
     closed=true;
     transition(fallback?'fallback':'stopped',reason);
     clearInterval(watchdog);
-    progress.reset();
+    progress.reset();congestion.reset();
     changeActive(false);
     try { node?.port.postMessage({type:'stop'}); node?.disconnect(); gain?.disconnect(); } catch {}
     try { adapter?.close(); } catch {}
@@ -192,14 +239,16 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
           else stats[key]=null;
         }
         diagnostic.playout=stats;
-        if(progress.sample({now:performance.now(),running:ctx.state==='running',
-          authorized:hostStarted&&audioWanted(),stats})) void dispose(true,true,true,'playout-stalled');
+        const now=clock(),running=ctx.state==='running';
+        if(progress.sample({now,running,authorized:hostStarted&&audioWanted(),stats})) void dispose(true,true,true,'playout-stalled');
+        else if(longPacket&&congestion.sample({now,running,authorized:hostStarted&&active&&audioWanted(),stats}))
+          void dispose(true,true,true,'pcm-sustained-media-loss');
       }
     };
     gain=ctx.createGain(); gain.gain.value=0;
     node.connect(gain); gain.connect(ctx.destination);
     prepareFailure='channel-setup';
-    const caps={pcmVersion:PCM_VERSION,enabled:true,formats:[profile]};
+    const caps={pcmVersion:pcmWireVersion(profile),enabled:true,formats:[profile]};
     adapter=openStudioPCMChannel(pc,{local:caps,remote:caps,preferred:profile,authorized:true,
       onPacket:p=>{
         if(closed || !confirmed || !captureAttempted || ctx.state!=='running' || !audioWanted()) return;
@@ -209,7 +258,7 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         rxPeak=Math.max(rxPeak,peak);rxMeterPackets++;
         node.port.postMessage({type:'packet',packet:p},[p.samples.buffer]);
         diagnostic.receivedPackets++; diagnostic.receivedBytes+=packetBytes(profile);
-        lastPacket=performance.now();
+        lastPacket=clock();
         // The worklet, not an untrusted packet count, acknowledges prebuffer.
       },
     });
@@ -232,13 +281,13 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
       return {...diagnostic,channelState:adapter.channel.readyState,contextState:ctx.state,
         pcmGain:gain?.gain.value>0.5?'on':'off'};
     },
-    offer:{version:PCM_VERSION,rate:profile.rate,bits:profile.bits},
+    offer:{version:pcmWireVersion(profile),...pcmFormat(profile)},
     confirm(answer) {
       if(closed) return false;
       const selected=answer?.studioPCM;
-      confirmed=!closed && selected?.version===PCM_VERSION && samePCMFormat(profile,selected);
+      confirmed=!closed && selected?.version===pcmWireVersion(profile) && samePCMFormat(profile,selected);
       if(confirmed) {
-        diagnostic.selected={rate:profile.rate,bits:profile.bits};
+        diagnostic.selected=pcmFormat(profile);
         transition('waiting-gesture');
       } else {
         const reason=selected?'offer-profile-mismatch':'offer-not-acknowledged';
@@ -258,12 +307,12 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         await timeout(ctx.resume(),1500);
         if(closed || !audioWanted() || ctx.state!=='running') throw new Error('Studio audio unavailable');
         startFailure='channel-open-timeout'; transition('starting',startFailure);
-        const deadline=performance.now()+1500;
-        while(adapter.channel.readyState!=='open' && performance.now()<deadline && !closed) await sleep(20);
+        const deadline=clock()+1500;
+        while(adapter.channel.readyState!=='open' && clock()<deadline && !closed) await sleep(20);
         if(closed || !audioWanted() || adapter.channel.readyState!=='open') throw new Error('Studio channel unavailable');
         startFailure='host-start-rejected'; transition('starting',startFailure);
         captureAttempted=true;
-        lastPacket=performance.now();
+        lastPacket=clock();
         const result=await timeout(api(path(),'POST',{start:true}),3000);
         if(closed) {
           // A start request can finish after session retirement; try to stop
@@ -273,17 +322,22 @@ export async function prepareStudioPCM({pc, profile, api, onActive, onFallback, 
         }
         if(result?.active!==true) throw new Error('Studio capture unavailable');
         if(!audioWanted()){await dispose(true,false,true,'stopped-by-viewer');return false;}
-        hostStarted=true; progress.reset(); transition('awaiting-packets'); maybeActivate();
+        hostStarted=true; progress.reset();congestion.reset();lastWatchdog=clock(); transition('awaiting-packets'); maybeActivate();
         watchdog=setInterval(()=>{
           if(closed)return;
           if(!audioWanted()){void dispose(true,false,true,'stopped-by-viewer');return;}
           if(ctx.state==='closed'){void dispose(true,true,true,'audio-context-closed');return;}
+          const now=clock(),elapsed=Math.min(500,Math.max(0,now-lastWatchdog));lastWatchdog=now;
           if(ctx.state!=='running'){
             // No media progress is expected while browser output is paused.
-            lastPacket=performance.now();progress.reset();return;
+            lastPacket=now;progress.reset();congestion.reset();return;
+          }
+          if(longPacket&&!active){
+            primeRunningMs+=elapsed;
+            if(primeRunningMs>6000){void dispose(true,true,true,'pcm-prime-timeout');return;}
           }
           requestStats();
-          if(performance.now()-lastPacket>2000) void dispose(true,true,true,'packet-timeout');
+          if(clock()-lastPacket>2000) void dispose(true,true,true,'packet-timeout');
         },250);
         return true;
       } catch (error) {

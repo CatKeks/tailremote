@@ -28,6 +28,7 @@ from e2e.smoke.cdp import CDPClient
 from e2e.smoke.web_harness import find_chrome, launch_chrome, open_cdp_target
 
 PROF = {"version": 2, "rate": 48000, "bits": 24}
+LONG = {"version": 3, "rate": 44100, "bits": 16, "frames": 240}
 PROBE = r"""
 (() => {
   const x = window.__studioHostTest = {offers:[], starts:[], audioRenegotiations:0, channels:[],buffers:[]};
@@ -179,7 +180,7 @@ def main():
                     except urllib.error.HTTPError as error: res=error
                     with res: return res.status,json.load(res)
                 status=get("/api/status")
-                assert status.get("studioPCMAllowed") is False and "studioPCMVersion" not in status, "PCM must default off"
+                assert status.get("studioPCMAllowed") is False and "studioPCMVersion" not in status and "studioPCMLongVersion" not in status, "PCM must default off"
                 display_ids=[d["id"] for d in status.get("displays",[]) if isinstance(d.get("id"),str)]
                 assert display_ids, "Windows CI has no enumerated display; actual signaling test could not run"
                 print("Windows fixture: default-deny PCM with local display available")
@@ -207,11 +208,12 @@ def main():
                 rc,body=post("/api/studio/pcm",{"enabled":True})
                 assert rc==200 and body.get("enabled") is True
                 assert get("/api/status").get("studioPCMVersion")==2
+                assert get("/api/status").get("studioPCMLongVersion")==3
                 def stream_panel():
                     ev("if(!document.getElementById('panel').open)document.getElementById('qualityButton').click()")
                     wait_for(lambda:ev("!!document.getElementById('studioAudioProfile')"),"actual Stream audio quality selector")
                 stream_panel()
-                assert ev("Array.from(document.getElementById('studioAudioProfile').options).map(o=>o.value)") == ["opus","44100-16","44100-24","48000-16","48000-24"]
+                assert ev("Array.from(document.getElementById('studioAudioProfile').options).map(o=>o.value)") == ["opus","44100-16","44100-24","48000-16","48000-24","44100-16-long","44100-24-long","48000-16-long","48000-24-long"]
                 assert ev("document.getElementById('studioAudioProfile').value")=="opus", "standard Opus default"
                 assert ev("Array.from(document.getElementById('studioBufferMode').options).map(o=>o.value)") == ["low","balanced","robust"]
                 assert ev("document.getElementById('studioBufferMode').value")=="balanced"
@@ -274,7 +276,7 @@ def main():
                 # A subsequent local ON cannot authorize that old session.
                 rc,body=post("/api/studio/pcm",{"enabled":False})
                 assert rc==200 and body.get("enabled") is False
-                assert "studioPCMVersion" not in get("/api/status")
+                assert "studioPCMVersion" not in get("/api/status") and "studioPCMLongVersion" not in get("/api/status")
                 rc,body=post("/api/studio/pcm",{"enabled":True})
                 assert rc==200 and body.get("enabled") is True
                 rc,_=post("/api/sessions/"+second["sid"]+"/studio",{"start":True})
@@ -329,6 +331,43 @@ def main():
                 assert final["audio"] is False and final["requested"] is None and final["selected"] is None
                 assert ev("!location.search.includes('studioPCM')")
                 print("Windows local gate/default deny/revocation + real UI selector + TX-only transport + explicit consent/mute: PASS")
+                # Switch explicitly to the distinct long-packet lane. Muting
+                # does not authorize either v2 or v3 and cannot start capture.
+                stream_panel()
+                starts_before=ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")
+                ev("""(() => {const e=document.getElementById('studioAudioProfile'); e.value='44100-16-long';
+                        e.dispatchEvent(new Event('change',{bubbles:true}));})()""",True)
+                long_muted=wait_for(lambda:ev("window.__studioHostTest.offers[6]"),"long PCM setting while muted")
+                assert not long_muted["audio"] and long_muted["requested"] is None and long_muted["selected"] is None
+                wait_for(lambda:ev("document.getElementById('sound')?.disabled===false"),"long setting connection ready")
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_before
+                ev("if(document.getElementById('panel').open)document.getElementById('panel').close()")
+                ev("document.getElementById('sound').click()",True)
+                second=wait_for(lambda:ev("window.__studioHostTest.offers[7]"),"Sound enable explicitly selected v3 profile")
+                assert second["audio"] is True and second["requested"]==LONG and second["selected"]==LONG and second["audioLine"] is True
+                assert ev("window.__studioHostTest.buffers.at(-1)") == {"target":4,"maxTarget":12,"capacity":32,"adaptiveStep":2}, "long packets must preserve duration of low buffer"
+                hostdiag=wait_for(tx_ready,"explicit v3 native lane ready")
+                assert all(hostdiag.get(k)==v for k,v in LONG.items()), "native diagnostics must report actual v3 packet format"
+                assert not hostdiag["captureRunning"] and hostdiag["queued"]==0 and hostdiag["handed"]==0
+                assert ev("window.__studioHostTest.channels.some(c=>c.label==='studio-pcm-v3'&&c.channel.readyState==='open')")
+                assert ev("window.__studioHostTest.starts.filter(s=>s.start===true).length")==starts_before
+                stream_panel()
+                wait_for(lambda:ev("document.getElementById('studioAudioAction')?.textContent==='Start PCM'&&!document.getElementById('studioAudioAction').disabled"),"new v3 explicit consent")
+                ev("document.getElementById('studioAudioAction').click()",True)
+                v3_start=wait_for(lambda:ev("window.__studioHostTest.starts.filter(s=>s.start===true)["+str(starts_before)+"]"),"explicit v3 start response",15)
+                assert v3_start["status"] in (200,409), "unexpected v3 start response"
+                if v3_start["status"]==200:
+                    assert v3_start["active"] is True
+                else:
+                    h=get("/api/sessions/"+second["sid"]+"/stats").get("studioPCM") or {}
+                    assert h.get("state")=="capture-init-failed" and not h.get("captureRunning")
+                ev("if(document.getElementById('panel').open)document.getElementById('panel').close()")
+                wait_for(lambda:ev("document.getElementById('sound').getAttribute('aria-pressed')==='true'"),"audio enabled before v3 hard mute")
+                ev("document.getElementById('sound').click()",True)
+                wait_for(lambda:ev(hard_muted),"long-packet Sound OFF hard-mutes both lanes")
+                time.sleep(0.5)
+                assert ev(hard_muted), "late long-packet callback undid mute"
+                print("Packaged viewer + actual Windows host: explicit TRP3 offer/DCEP, correct time-scaled buffer, consent, Opus retained, hard mute: PASS")
             except Exception:
                 # Deliberately omit keys, addresses, SDP and session identifiers.
                 if cdp:
