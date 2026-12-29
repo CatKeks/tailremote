@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import http.server
 import os
 from pathlib import Path
 import queue
@@ -18,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -57,6 +59,61 @@ PROBE = r"""
 """
 
 
+class LocalFixtureProxy(http.server.ThreadingHTTPServer):
+    """Loopback-only test forwarding with the fixture's ephemeral local key.
+
+    CDP page request header overrides are not guaranteed to reach AudioWorklet
+    module fetches. All traffic still traverses production host authorization
+    and routes; this proxy is solely a test-side equivalent of an authorized
+    local client, and no user credentials or external network access are used.
+    """
+    daemon_threads=True
+
+    def __init__(self,target,key):
+        super().__init__(("127.0.0.1",0),LocalFixtureHandler)
+        self.target=target;self.key=key
+        self.worklets=[]
+
+
+class LocalFixtureHandler(http.server.BaseHTTPRequestHandler):
+    server: LocalFixtureProxy
+    protocol_version="HTTP/1.1"
+
+    def log_message(self,*args): pass
+
+    def forward(self):
+        if not self.path.startswith("/") or self.path.startswith("//"):
+            self.send_error(400);return
+        n=int(self.headers.get("Content-Length","0"))
+        body=self.rfile.read(n) if n else None
+        headers={"X-TailRemote-Local":self.server.key}
+        for name in ("Content-Type","Accept"):
+            if name in self.headers: headers[name]=self.headers[name]
+        if self.command not in ("GET","HEAD"):
+            headers["Origin"]=self.server.target
+            if body is None: body=b""
+        req=urllib.request.Request(self.server.target+self.path,data=body,
+                                   headers=headers,method=self.command)
+        try:
+            res=urllib.request.urlopen(req,timeout=25)
+        except urllib.error.HTTPError as error:
+            res=error
+        try:
+            data=res.read()
+            if "worklet" in self.path:
+                self.server.worklets.append((self.path.split("?")[0],res.status))
+            self.send_response(res.status)
+            for name,value in res.headers.items():
+                if name.lower() not in ("content-length","connection","keep-alive","transfer-encoding","date","server"):
+                    self.send_header(name,value)
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            if self.command!="HEAD" and data: self.wfile.write(data)
+        finally: res.close()
+
+    do_GET=do_HEAD=do_POST=do_DELETE=forward
+
+
 def wait_for(check, reason, timeout=20):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -93,6 +150,7 @@ def main():
                                     stderr=log, text=True, env=env)
             browser = None
             cdp = None
+            proxy = None
             try:
                 line = queue.Queue()
                 threading.Thread(target=lambda:line.put(host.stdout.readline()),daemon=True).start()
@@ -113,10 +171,12 @@ def main():
                 browser,ws=launch_chrome(chrome,profile)
                 cdp=CDPClient(ws,timeout=35.0,handshake_timeout=15.0)
                 _,sid=open_cdp_target(cdp)
-                cdp.call("Network.setExtraHTTPHeaders",{"headers":{"X-TailRemote-Local":key}},session_id=sid)
+                proxy=LocalFixtureProxy(url,key)
+                threading.Thread(target=proxy.serve_forever,daemon=True).start()
+                viewer_url=f"http://127.0.0.1:{proxy.server_port}"
                 init=PROBE + "\nfor (const id of "+json.dumps(display_ids)+") localStorage.setItem('tailremote.display.'+id, JSON.stringify({audio:false,dataSaver:true}));"
                 cdp.call("Page.addScriptToEvaluateOnNewDocument",{"source":init},session_id=sid)
-                cdp.call("Page.navigate",{"url":url+"/?studioPCM=48000-24&codec=h264"},session_id=sid)
+                cdp.call("Page.navigate",{"url":viewer_url+"/?studioPCM=48000-24&codec=h264"},session_id=sid)
                 def ev(js,gesture=False):
                     return cdp.evaluate(js,sid,user_gesture=gesture,timeout=30)
                 first=wait_for(lambda:ev("window.__studioHostTest?.offers?.[0]"),"muted initial offer")
@@ -130,7 +190,16 @@ def main():
                 second=wait_for(lambda:ev("window.__studioHostTest.offers.find(o=>o.audio===true)"),
                                 "Sound enable selects a fresh Studio offer, not legacy /audio")
                 assert second["status"]==200, "new offer rejected"
-                assert second["requested"]==PROF and second["selected"]==PROF, "PCM offer/answer mismatch"
+                if second["requested"]!=PROF or second["selected"]!=PROF:
+                    # Inspect reason from production UI before failing the test.
+                    try:
+                        ev("document.getElementById('qualityButton').click(); document.querySelector('#panel details').open=true;")
+                        time.sleep(0.5)
+                        print("Viewer diagnostic:",
+                              ev("Array.from(document.querySelectorAll('#panel dt')).find(e=>e.textContent==='Studio PCM')?.nextElementSibling?.textContent"))
+                    except Exception: pass
+                    print("Worklet HTTP status:",proxy.worklets)
+                    raise AssertionError("PCM offer/answer mismatch")
                 assert second["audioLine"] is True, "Opus fallback missing from SDP"
                 assert second["sid"]!=first["sid"], "expected distinct replacement session"
                 assert ev("window.__studioHostTest.audioRenegotiations") == 0
@@ -197,6 +266,8 @@ def main():
                         browser.terminate()
                         try: browser.wait(timeout=3)
                         except subprocess.TimeoutExpired: browser.kill();browser.wait()
+                if proxy:
+                    proxy.shutdown();proxy.server_close()
                 if host.poll() is None:
                     try: host.stdin.write("stop\n");host.stdin.flush()
                     except OSError: pass
