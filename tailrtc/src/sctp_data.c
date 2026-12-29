@@ -774,6 +774,40 @@ void sctp_handle_forward_tsn(tailrtc_sctp_t *sctp,
     sctp_request_sack(sctp);
 }
 
+
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 3
+// Benchmark-only time evidence for unordered PR media. Only newly ACKed
+// non-abandoned, never-retransmitted Studio messages supply an RTT sample.
+// Keep existing T3 and loss response; a datagram is never retried.
+static void bench_pr_rtt(tailrtc_sctp_t *sctp,uint64_t now,uint64_t sent) {
+    if(now<sent)return;
+    const uint64_t elapsed=now-sent;
+    const uint32_t sample=elapsed>1000u?1000u:elapsed?(uint32_t)elapsed:1u;
+    if(!sctp->bench_srtt){
+        sctp->bench_srtt=sample;sctp->bench_rttvar=sample/2u;
+    } else {
+        const uint32_t diff=sample>sctp->bench_srtt?sample-sctp->bench_srtt:sctp->bench_srtt-sample;
+        sctp->bench_rttvar=(3u*sctp->bench_rttvar+diff+2u)/4u;
+        sctp->bench_srtt=(7u*sctp->bench_srtt+sample+4u)/8u;
+    }
+    if(!sctp->bench_rtt_epoch_ms||now-sctp->bench_rtt_epoch_ms>=1000u){
+        sctp->bench_rtt_epoch_ms=now;sctp->bench_recent_rtt_max=sample;
+    } else if(sample>sctp->bench_recent_rtt_max)sctp->bench_recent_rtt_max=sample;
+}
+static uint32_t bench_pr_age_guard(tailrtc_sctp_t *sctp) {
+    uint32_t age=sctp->bench_srtt?sctp->bench_srtt+4u*sctp->bench_rttvar:120u;
+    const uint32_t recent=sctp->bench_recent_rtt_max+20u;
+    if(age<recent)age=recent;
+    if(age<20u)age=20u;
+    if(age>200u)age=200u; // existing initial T3 budget, not unbounded retries
+#ifdef TAILRTC_WAN_BENCH_DIAG
+    if(!sctp->wan_diag.min_age_guard||age<sctp->wan_diag.min_age_guard)sctp->wan_diag.min_age_guard=age;
+    if(age>sctp->wan_diag.max_age_guard)sctp->wan_diag.max_age_guard=age;
+#endif
+    return age;
+}
+#endif
+
 void sctp_handle_sack(tailrtc_sctp_t *sctp,
                       const uint8_t *body,
                       size_t body_len,
@@ -807,6 +841,10 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     uint32_t bench_high_new=cum_tsn;
     const int bench_was_recovering=sctp->bench_recovery_active;
 #endif
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 3
+    uint64_t bench_latest_pr_send=0;
+    int bench_have_pr_sample=0;
+#endif
     while (sctp->tx_tail != sctp->tx_next_send) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[sctp->tx_tail & SCTP_TX_MASK];
         if (!sctp_tsn_le(c->tsn, cum_tsn)) {
@@ -817,6 +855,11 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
             c->bench_ever_acked=1;
             if(!bench_new_ack||sctp_tsn_lt(bench_high_new,c->tsn))bench_high_new=c->tsn;
             bench_new_ack=1;
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+            if(c->pr_studio&&(!bench_have_pr_sample||c->send_ms>bench_latest_pr_send)){
+                bench_latest_pr_send=c->send_ms;bench_have_pr_sample=1;
+            }
+#endif
         }
 #endif
         if (c->sent && !c->sacked && !c->abandoned) {
@@ -870,6 +913,11 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
                     c->bench_ever_acked=1;
                     if(!bench_new_ack||sctp_tsn_lt(bench_high_new,c->tsn))bench_high_new=c->tsn;
                     bench_new_ack=1;
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+                    if(c->pr_studio&&(!bench_have_pr_sample||c->send_ms>bench_latest_pr_send)){
+                        bench_latest_pr_send=c->send_ms;bench_have_pr_sample=1;
+                    }
+#endif
                 }
 #endif
                 if (c->sacked == 0u) {
@@ -907,6 +955,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }
 
+#if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 3
+    if(bench_have_pr_sample)bench_pr_rtt(sctp,now_ms,bench_latest_pr_send);
+#endif
     int studio_fast_loss = 0;
     if (num_gaps > 0) {
 #ifdef TAILRTC_WAN_BENCH_DIAG
@@ -920,11 +971,30 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 #if defined(TAILRTC_WAN_BENCH_RECOVERY) && TAILRTC_WAN_BENCH_RECOVERY >= 2
                 // HTNA evidence for Studio only; reliable retransmission
                 // policy remains untouched in this isolated experiment.
-                if(c->pr_studio && !c->bench_reneged_now &&
-                   !(bench_new_ack&&sctp_tsn_lt(c->tsn,bench_high_new)) &&
-                   !(bench_was_recovering&&cum_advanced)) continue;
+                const int bench_new_evidence=c->bench_reneged_now ||
+                    (bench_new_ack&&sctp_tsn_lt(c->tsn,bench_high_new)) ||
+                    (bench_was_recovering&&cum_advanced);
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+                if(c->pr_studio){
+                    if(bench_new_evidence&&c->miss_indications<3u)c->miss_indications++;
+                    if(c->miss_indications<3u)continue;
+                    const uint32_t age=bench_pr_age_guard(sctp);
+                    if(now_ms<c->send_ms || now_ms-c->send_ms<age){
+#ifdef TAILRTC_WAN_BENCH_DIAG
+                        sctp->wan_diag.age_deferrals++;
 #endif
+                        continue;
+                    }
+                    // Three confirmed prior reports remain valid when later
+                    // time evidence arrives; no fourth duplicate count.
+                } else c->miss_indications++;
+#else
+                if(c->pr_studio&&!bench_new_evidence) continue;
                 c->miss_indications++;
+#endif
+#else
+                c->miss_indications++;
+#endif
                 if (c->miss_indications == 3u) {
                     if (c->pr_studio) {
                         sctp_abandon_studio(sctp, c);

@@ -42,3 +42,21 @@ Separate branch `studio-pcm-wan-recovery-abc` retains baseline, candidate one-co
 Packetization arithmetic at 48 kHz: current 120 frames 400 packets/s, ~2.5 ms; 240 PCM16 200 packets/s, ~5 ms, 984 byte payload, extra max wait 2.5 ms, 2× loss duration per datagram; 160 PCM24 300 packets/s, 3.33 ms, 984 B payload, extra max wait 0.83 ms, 4/3 loss duration. At 138 ms RTT plus 20 ms delayed ACK the approximate in-flight packet counts are 63, 32, 47 respectively. Byte bandwidth/cwnd BDP is near unchanged; illustrative transport overhead savings (~10% S16, ~3.5% S24, depending path headers), not a congestion-control fix. Negotiate packetization separately, retain v2 exact 120-frame compatibility.
 
 Congestion-aware quality fallback candidate can measure persistent actual missing rendered frames across several fully active windows, excluding pre-start silence, muted/paused contexts and genuine digital silence (which counts as consumed PCM). If explicitly enabled, reclaim clean Opus on repeated serious deficit, display why, keep strict lossless preference selectable and require deliberate Retry PCM. Existing hard mute and default-deny mic unchanged; optional concealment/gap fade would be clearly separated from strict sample-exact PCM.
+
+### A/B/C results
+
+[Run 52557975079](https://github.com/CatKeks/tailremote/actions/runs/52557975079), commit `b1afe361913c69dd2051c902d72f9a5a64ace716`, all three matrix jobs green (SCTP tests and original native/browser duplex included). Test-only candidate, not an installed artifact.
+
+| Synthetic reorder case | Baseline pre-send rejects | One recovery reduction only | HTNA + one reduction |
+|---|---:|---:|---:|
+| 44.1/16, 35–45ms variable delay per direction, no injected loss; 2940 packets | 778 | 679 | 90 |
+| 44.1/16, 25–70ms variable delay per direction, no injected loss; 2940 packets | 1894 | 2019 | 1469 |
+| 48/24, 25–70ms variable delay + 0.5% encrypted app-record loss; 3200 packets | 2449 | 2374 | 1889 |
+
+All fixed 50/141 ms RTT and in-order-variable cases had zero rejects across all three variants. All reliable input probes delivered; browser content exact. HTNA materially improves moderate reordering but is insufficient for severe test. No production transport fix or artifact claimed.
+
+### Bounded reordering-age candidate (further test-only)
+
+On `studio-pcm-wan-reorder-age`, candidate 3 retains HTNA and recovery-point gating and adds an age requirement for PR abandonment, computed from genuinely newly ACKed non-abandoned, never-retransmitted Studio packet send times (SRTT+4 variation and recent max RTT+20 ms, bounded 20–200 ms). Three valid loss indications are still required; an existing third report may wait for elapsed time before abandonment, not require a fabricated fourth. Actual genuine-loss/T3 behavior remains, never retry stale PCM, do not bypass cwnd or change control reserve. Reliable policy untouched. Reorder-age test uses actual new-ACK evidence followed by cumulative receipt within age budget (no false reduction), and actual sustained loss beyond guard (must still abandon); existing tests no media retry, forward only contiguous abandoned prefix, recovery-point reduction and reliable control preserved.
+
+Added 2% encrypted-application UDP loss and 1600 kbps finite downstream serialization queue (60 ms queue cap, actual drops independently counted) to the same full-rate native/Chromium benchmark. These are isolated synthetic traffic experiments: no physical audio, no video load, no user WAN quality inference. Any benefit must still preserve real congestion response; do not ship a guard that merely ignores bottleneck loss.

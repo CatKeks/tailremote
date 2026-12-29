@@ -1,0 +1,47 @@
+name: Studio synthetic bounded PR reordering age benchmark
+on:
+  push:
+    branches: [studio-pcm-wan-reorder-age]
+permissions:
+  contents: read
+concurrency:
+  group: studio-pcm-wan-reorder-age
+  cancel-in-progress: true
+jobs:
+  experiment:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            flags: -DTAILRTC_WAN_BENCH_DIAG
+          - variant: htna-one-reduction
+            flags: -DTAILRTC_WAN_BENCH_DIAG -DTAILRTC_WAN_BENCH_RECOVERY=2
+          - variant: htna-bounded-reorder-age
+            flags: -DTAILRTC_WAN_BENCH_DIAG -DTAILRTC_WAN_BENCH_RECOVERY=3
+    name: "${{ matrix.variant }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build actual native transport fixture and SCTP regressions
+        run: |
+          cmake -S tailrtc -B "$RUNNER_TEMP/studio-wan" -DTAILRTC_CRYPTO_BACKEND=openssl -DTAILRTC_ENABLE_SANITIZERS=ON -DTAILRTC_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="${{ matrix.flags }}"
+          cmake --build "$RUNNER_TEMP/studio-wan" --target studio_pcm_browser_host test_sctp --parallel 2
+      - name: SCTP regression including genuine loss, recovery point, duplicate SACK and reliable input
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: ctest --test-dir "$RUNNER_TEMP/studio-wan" -R '^test_sctp$' --output-on-failure --timeout 120
+      - name: Synthetic full-rate PCM and reliable input through UDP delay/reorder proxy
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_wan_benchmark.py --host "$RUNNER_TEMP/studio-wan/studio_pcm_browser_host"
+      - name: Original duplex consent and exact synthetic echo regression
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_browser.py --host "$RUNNER_TEMP/studio-wan/studio_pcm_browser_host"

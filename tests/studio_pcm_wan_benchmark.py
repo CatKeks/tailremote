@@ -23,13 +23,17 @@ from e2e.smoke.web_harness import find_chrome, launch_chrome
 ROOT=Path(__file__).resolve().parent.parent
 
 class Proxy:
-    def __init__(self,host_port,low,high,loss,ordered):
+    def __init__(self,host_port,low,high,loss,ordered,rate_cap):
         self.target=('127.0.0.1',host_port)
         self.front=self.bind()
         self.port=self.front.getsockname()[1]
         self.low,self.high,self.loss=low,high,loss
         self.ordered=ordered
         self.last_due={}
+        self.rate_cap=rate_cap
+        self.link_next=0.0
+        self.bottleneck_drops=0
+        self.max_link_queue_ms=0
         self.rng=random.Random(137)
         self.backends={}
         self.pending=[]
@@ -55,7 +59,19 @@ class Proxy:
             return
         if len(self.pending)>=8192: raise RuntimeError('proxy queue exceeded bounded capacity')
         self.serial+=1
-        due=time.monotonic()+self.rng.uniform(self.low,self.high)/1000
+        now=time.monotonic()
+        due=now+self.rng.uniform(self.low,self.high)/1000
+        # Optional deterministic finite downstream serialization queue. Count
+        # actual synthetic queue overflow independently of random UDP loss.
+        if self.rate_cap and s is self.front:
+            tx_start=max(now,self.link_next)
+            wait_ms=(tx_start-now)*1000
+            if wait_ms>60.0:
+                self.bottleneck_drops+=1
+                return
+            self.max_link_queue_ms=max(self.max_link_queue_ms,round(wait_ms))
+            self.link_next=tx_start+(len(data)+28)*8/(self.rate_cap*1000)
+            due+=self.link_next-now
         if self.ordered:
             key=(s.fileno(),dst)
             due=max(due,self.last_due.get(key,0)+.000001)
@@ -94,6 +110,7 @@ class Proxy:
         for s in self.backends.values():s.close()
         if hasattr(self,'error'):raise RuntimeError('UDP proxy: '+self.error)
         return {'proxyForwarded':self.forwarded,'proxyDrops':self.drop,'proxyMaxPending':self.max_pending,
+                'bottleneckDrops':self.bottleneck_drops,'maxLinkQueueMs':self.max_link_queue_ms,
                 'proxyUnforwardedAtClose':len(self.pending)}
 
 class Server(http.server.ThreadingHTTPServer):
@@ -144,6 +161,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             rate,bits=int(q['rate'][0]),int(q['bits'][0])
             low,high,loss=float(q['low'][0]),float(q['high'][0]),float(q['loss'][0])
             ordered=q['ordered'][0]=='true'
+            rate_cap=int(q.get('rateCap',['0'])[0])
+            if rate_cap not in (0,1600):raise ValueError('invalid synthetic bottleneck')
             if rate not in (44100,48000) or bits not in (16,24) or not 0<=low<=high<=100 or not 0<=loss<=.02:
                 raise ValueError('invalid synthetic profile')
             n=int(self.headers.get('Content-Length',0))
@@ -162,7 +181,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if l.startswith('a=candidate:') and len(parts)>=8 and parts[2].lower()=='udp' and parts[4]=='127.0.0.1':
                     ports.add(int(parts[5]))
             if len(ports)!=1:raise ValueError('unexpected native ICE candidates')
-            proxy=Proxy(ports.pop(),low,high,loss,ordered)
+            proxy=Proxy(ports.pop(),low,high,loss,ordered,rate_cap)
             self.server.proxy=proxy
             rewritten=[]
             for l in lines:
@@ -176,7 +195,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(str(e).encode(),'text/plain',400)
 
 JS=r"""
-(async ({rate,bits,low,high,loss,ordered})=>{
+(async ({rate,bits,low,high,loss,ordered,rateCap=0})=>{
   const {openStudioPCMChannel}=await import('/web/studio-pcm-channel.js');
   const {PCM_VERSION}=await import('/web/pcm-audio-wire.js');
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -205,7 +224,7 @@ JS=r"""
     if(!adapter)throw Error('fixture adapter');
     await pc.setLocalDescription(await pc.createOffer());
     await wait(()=>pc.iceGatheringState==='complete','ICE gather');
-    const url='/offer?'+new URLSearchParams({rate,bits,low,high,loss,ordered});
+    const url='/offer?'+new URLSearchParams({rate,bits,low,high,loss,ordered,rateCap});
     const ans=await fetch(url,{method:'POST',body:pc.localDescription.sdp});
     const sdp=await ans.text();
     if(!ans.ok)throw Error('proxy answer failed');
@@ -247,7 +266,9 @@ def main():
       dict(rate=44100,bits=16,low=35,high=45,loss=0,ordered=False),
       dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=True),
       dict(rate=44100,bits=16,low=25,high=70,loss=0,ordered=False),
-      dict(rate=48000,bits=24,low=25,high=70,loss=.005,ordered=False)]
+      dict(rate=48000,bits=24,low=25,high=70,loss=.005,ordered=False),
+      dict(rate=44100,bits=16,low=35,high=45,loss=.02,ordered=False),
+      dict(rate=48000,bits=24,low=25,high=25,loss=0,ordered=True,rateCap=1600)]
     try:
         with tempfile.TemporaryDirectory(prefix='studio-wan-',ignore_cleanup_errors=True) as td:
             proc,ws=launch_chrome(find_chrome(args.chrome),Path(td))
@@ -271,6 +292,8 @@ def main():
                     assert native['generated']==config['rate']*8//120
                     assert 0<result['received']<=native['handed']<=native['generated']
                     assert result['probes']==native['probes'],'reliable ordered probes did not all deliver'
+                    if proxy['bottleneckDrops']>0:
+                        assert diag['fast_events']>0 or diag['t3_events']>0,'no congestion loss reaction at finite bottleneck'
             finally:
                 if cdp:
                     try:cdp.call('Browser.close',timeout=3)
@@ -280,6 +303,6 @@ def main():
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
     finally:
         server.abort();server.shutdown();server.server_close();t.join(3)
-    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (seven controlled scenarios; classified native admission)')
+    print('Synthetic full-rate PCM native/Chromium delayed UDP benchmark: PASS (nine controlled scenarios; classified native admission and bottleneck)')
 
 if __name__=='__main__':main()

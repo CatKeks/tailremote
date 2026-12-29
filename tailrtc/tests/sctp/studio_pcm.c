@@ -359,6 +359,9 @@ static void assert_studio_single_reduction(const uint8_t *pcm,size_t pcm_len)
     // inside one unrecovered window. No stale media retransmission.
     tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,2u,0u,0u,++now);
     tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,0u,0u,++now);
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+    now+=201u; // real loss persists beyond the bounded RTT-age evidence
+#endif
     tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,5u,5u,++now);
     CHECK(ep.sctp->bench_recovery_active&&ep.sctp->bench_recovery_exit==first+6u);
     CHECK(ep.sctp->wan_diag.fast_reductions==1u);
@@ -374,6 +377,28 @@ static void assert_studio_single_reduction(const uint8_t *pcm,size_t pcm_len)
     assert_loss_wire(&ep,0u,first+3u,0,1);
     tx_sack(&ep,vtag,first+6u,262144u,0u,++now);
     CHECK(!ep.sctp->bench_recovery_active&&!ep.sctp->studio_inflight&&!ep.sctp->flight_bytes);
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+    // Reordering supplies three genuine gap reports, but the missing packet
+    // itself arrives soon thereafter within the measured age guard. Do not
+    // signal congestion or abandon/retransmit it merely from gap reports.
+    const uint32_t reordered_first=ep.sctp->next_tsn;
+    const uint32_t reductions=ep.sctp->wan_diag.fast_reductions;
+    const uint32_t deferrals=ep.sctp->wan_diag.age_deferrals;
+    for(unsigned i=0;i<4u;i++){
+        CHECK(tailrtc_sctp_try_send_studio_pcm(ep.sctp,pcm,pcm_len,now)==0);
+        CHECK(assert_tx_data(&ep,4u,7u,pcm,pcm_len)==reordered_first+i);
+    }
+    tx_sack_ranges(&ep,vtag,reordered_first-1u,262144u,2u,2u,0u,0u,++now);
+    tx_sack_ranges(&ep,vtag,reordered_first-1u,262144u,2u,3u,0u,0u,++now);
+    tx_sack_ranges(&ep,vtag,reordered_first-1u,262144u,2u,4u,0u,0u,++now);
+    CHECK(ep.sctp->wan_diag.age_deferrals>deferrals&&ep.sctp->wan_diag.fast_reductions==reductions);
+    assert_loss_wire(&ep,0u,reordered_first,0,0);
+    tx_sack(&ep,vtag,reordered_first+3u,262144u,0u,++now);
+    CHECK(!ep.sctp->studio_inflight&&!ep.sctp->flight_bytes&&!ep.sctp->bench_recovery_active);
+    CHECK(ep.sctp->wan_diag.fast_reductions==reductions);
+    assert_loss_wire(&ep,0u,reordered_first,0,0);
+    puts("Studio reordered but eventually ACKed packet stays within age guard; no false reduction: PASS");
+#endif
     sctp_ep_destroy(&ep);
     puts("Studio one reduction per recovery point, both losses abandoned and no retransmit: PASS");
 }
@@ -467,6 +492,9 @@ void test_studio_pcm_transmit_policy(void)
         assert_loss_wire(&ep,ctrl,first,0,0);
         tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,3u,0,0,++now);
         assert_loss_wire(&ep,ctrl,first,0,0);
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+        now+=201u;
+#endif
         tx_sack_ranges(&ep,vtag,first-1u,262144u,2u,4u,0,0,++now);
         assert_loss_wire(&ep,ctrl,first,0,1);
         ctrl=ctrl3;

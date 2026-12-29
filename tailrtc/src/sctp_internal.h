@@ -125,6 +125,10 @@ struct tailrtc_sctp_s {
 #ifdef TAILRTC_WAN_BENCH_RECOVERY
     uint8_t bench_recovery_active;
     uint32_t bench_recovery_exit;
+#if TAILRTC_WAN_BENCH_RECOVERY >= 3
+    uint32_t bench_srtt,bench_rttvar,bench_recent_rtt_max;
+    uint64_t bench_rtt_epoch_ms;
+#endif
 #endif
 #ifdef TAILRTC_WAN_BENCH_DIAG
     /* Disposable benchmark-only instrumentation. I/O-thread counters read
@@ -132,7 +136,7 @@ struct tailrtc_sctp_s {
     struct {
         uint32_t reject_unsent,reject_window,reject_inflight,reject_cwnd,reject_peer,reject_control,reject_dtls;
         uint32_t gap_sacks,gap_no_new,reneged_slots,reneged_studio,fast_events,fast_abandoned,t3_events,t3_abandoned;
-        uint32_t fast_reductions,fast_suppressed;
+        uint32_t fast_reductions,fast_suppressed,age_deferrals,min_age_guard,max_age_guard;
         uint32_t min_cwnd,max_cwnd,max_flight,max_inflight,min_peer,min_limit;
     } wan_diag;
 #endif
