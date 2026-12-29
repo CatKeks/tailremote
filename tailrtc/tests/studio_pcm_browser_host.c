@@ -193,6 +193,7 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx,const char *media_path)
     }
     if(media.bytes)reply_probes(rtc,fx,&probe_acked);
     CHECK(atomic_load(&fx->control)==2u && !atomic_load(&fx->errors));
+    CHECK(atomic_load(&fx->opens)==1u); // only input callback, never unknown PCM lanes
     CHECK(tailrtc_send_datachannel(rtc,"done-ack",8u)==0);
     test_usleep(500000u);
     tailrtc_studio_pcm_revoke_tx(rtc);

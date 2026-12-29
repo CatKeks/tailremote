@@ -93,7 +93,16 @@ static void exercise_studio_peer(int enabled)
     CHECK(ctx->base.msg_count == 0 && ctx->pcm_count == 0);
 
     uint8_t open[80];
-    size_t olen = make_open(open, "studio-pcm-v2", 0x81u, 0u);
+    // Unknown future versions must never be treated as normal channels.
+    size_t olen = make_open(open, "studio-pcm-v4", 0x81u, 0u);
+    feed_studio_data(&ep, vtag, tsn++, 10u, 0u, 50u, 3u, open, olen, now);
+    CHECK(ep.sctp->studio_reserved_streams & (UINT64_C(1)<<10u));
+    CHECK(ep.sctp->studio_pcm_stream_id==UINT16_MAX && ctx->base.dc_open_count==0 && !tailrtc_sctp_is_dc_open(ep.sctp));
+    olen = make_open(open, "input", 0u, 0u);
+    feed_studio_data(&ep, vtag, tsn++, 10u, 1u, 50u, 3u, open, olen, now);
+    feed_studio_data(&ep, vtag, tsn++, 10u, 0u, 51u, 7u, (const uint8_t *)"v4-sentinel", 11u, now);
+    CHECK(ctx->base.dc_open_count==0 && ctx->base.msg_count==0 && ctx->pcm_count==0);
+    olen = make_open(open, "studio-pcm-v2", 0x81u, 0u);
     feed_studio_data(&ep, vtag, tsn++, 4u, 0u, 50u, 3u, open, olen, now);
     /* Even a valid PCM OPEN must not become the default control channel. */
     CHECK(ctx->base.dc_open_count == 0 && tailrtc_sctp_is_dc_open(ep.sctp) == 0);

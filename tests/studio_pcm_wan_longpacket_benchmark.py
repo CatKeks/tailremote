@@ -262,6 +262,10 @@ JS=r"""
     input.send(new Uint8Array([84,82,80,51,0,0,0,0]).buffer); // malformed TRP3 must not leak into input
     input.send('control-ping');
     await wait(()=>messages.includes('control-pong')&&messages.includes(`profile:${version}/${frames}/${rate}/${bits}`),'native explicit profile/start');
+    // Chromium can mark a locally created channel open without a remote ack.
+    // Probe any such wrong-version lane; native fixture must never see it
+    // as input/control or PCM, while CTest directly checks reservation bits.
+    for(const lane of [wrong,future])if(lane.readyState==='open')lane.send('studio-wrong-version-sentinel');
     timer=setInterval(()=>{if(input.readyState==='open'){input.send('probe');probes++;}},50);
     await wait(()=>messages.includes('load-done'),'8s native full-rate producer',25000);
     clearInterval(timer);timer=null;
@@ -271,7 +275,6 @@ JS=r"""
     const rtt=pairs[0]?.currentRoundTripTime??null;
     input.send('control-done');
     await wait(()=>messages.includes('done-ack'),'reliable control completion');
-    if(wrong.readyState==='open'||future.readyState==='open')throw Error('wrong/unknown Studio protocol became generic channel');
     if(bad||duplicates)throw Error('invalid/duplicate media '+bad+'/'+duplicates);
     const gaps=times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b);
     const percentile=q=>gaps.length?Math.round(gaps[Math.min(gaps.length-1,Math.floor(q*gaps.length))]*100)/100:null;

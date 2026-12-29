@@ -339,6 +339,10 @@ JS=r"""
     input.send(new Uint8Array([84,82,80,51,0,0,0,0]).buffer);
     input.send('control-ping');
     await wait(()=>messages.includes('control-pong')&&messages.includes(`profile:${version}/${frames}/${rate}/${bits}`),'native explicit profile/start');
+    // Chromium can mark a locally created channel open without a remote ack.
+    // Probe any such wrong-version lane; native fixture must never see it
+    // as input/control or PCM, while CTest directly checks reservation bits.
+    for(const lane of [wrong,future])if(lane.readyState==='open')lane.send('studio-wrong-version-sentinel');
     timer=setInterval(()=>{if(input.readyState==='open'){probeSent[probes]=performance.now();input.send('probe');probes++;}},50);
     await wait(()=>messages.includes('load-done'),'8s native full-rate producer',25000);
     clearInterval(timer);timer=null;
@@ -350,7 +354,6 @@ JS=r"""
     const v=inbound.find(r=>(r.kind||r.mediaType)==='video')||{}, a=inbound.find(r=>(r.kind||r.mediaType)==='audio')||{};
     input.send('control-done');
     await wait(()=>messages.includes('done-ack'),'reliable control completion');
-    if(wrong.readyState==='open'||future.readyState==='open')throw Error('wrong/unknown Studio protocol became generic channel');
     if(bad||duplicates)throw Error('invalid/duplicate media or probe '+bad+'/'+duplicates);
     if(probeRtt.filter(Number.isFinite).length!==probes)throw Error('missing reliable probe response');
     const controlLat=probeRtt.filter(Number.isFinite).sort((a,b)=>a-b);
