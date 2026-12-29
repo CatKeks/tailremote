@@ -20,6 +20,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <cstdio>
 #include <vector>
 
 constexpr int frames=120, maxPacket=1000, maxInput=128, maxOutput=32;
