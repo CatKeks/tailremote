@@ -229,6 +229,8 @@ JS=r"""
     // A conflicting version label must never become the input or media lane.
     const wrong=pc.createDataChannel(version===2?'studio-pcm-v3':'studio-pcm-v2',{ordered:false,maxRetransmits:0});
     wrong.addEventListener('message',()=>bad++);
+    const future=pc.createDataChannel('studio-pcm-v4',{ordered:false,maxRetransmits:0});
+    future.addEventListener('message',()=>bad++);
     if(version===2)adapter=openStudioPCMChannel(pc,{local:caps,remote:caps,preferred:profile,authorized:true,onPacket});
     else {
       const channel=pc.createDataChannel('studio-pcm-v3',{ordered:false,maxRetransmits:0});
@@ -269,6 +271,7 @@ JS=r"""
     const rtt=pairs[0]?.currentRoundTripTime??null;
     input.send('control-done');
     await wait(()=>messages.includes('done-ack'),'reliable control completion');
+    if(wrong.readyState==='open'||future.readyState==='open')throw Error('wrong/unknown Studio protocol became generic channel');
     if(bad||duplicates)throw Error('invalid/duplicate media '+bad+'/'+duplicates);
     const gaps=times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b);
     const percentile=q=>gaps.length?Math.round(gaps[Math.min(gaps.length-1,Math.floor(q*gaps.length))]*100)/100:null;

@@ -405,18 +405,21 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
             uint16_t proto_len = sctp_rd_be16(data + 10u);
             if (12u + (size_t)label_len <= len) {
                 const size_t studio_label_len = sizeof(SCTP_STUDIO_PCM_LABEL) - 1u;
-                const int studio_family = label_len >= studio_label_len &&
-                    (memcmp(data + 12u, SCTP_STUDIO_PCM_LABEL, studio_label_len) == 0 ||
-                     memcmp(data + 12u, SCTP_STUDIO_PCM_LONG_LABEL, studio_label_len) == 0);
+                const size_t studio_prefix_len = sizeof("studio-pcm-v") - 1u;
+                const int studio_family = label_len >= studio_prefix_len &&
+                    memcmp(data + 12u, "studio-pcm-v", studio_prefix_len) == 0;
                 if (studio_family) {
                     /* Reserve this namespace even for disabled, malformed or
                      * additional attempts. Never reclassify an existing legacy channel. */
                     if (sctp->opened_streams & stream_bit) return;
                     sctp->studio_reserved_streams |= stream_bit;
                     sctp->bulk_streams |= stream_bit;
-                    const int long_label=memcmp(data+12u,SCTP_STUDIO_PCM_LONG_LABEL,studio_label_len)==0;
+                    const int legacy_label=label_len==studio_label_len &&
+                        memcmp(data+12u,SCTP_STUDIO_PCM_LABEL,studio_label_len)==0;
+                    const int long_label=label_len==studio_label_len &&
+                        memcmp(data+12u,SCTP_STUDIO_PCM_LONG_LABEL,studio_label_len)==0;
                     const int long_tx=sctp->cfg.studio_pcm_tx_version==TR_PCM_LONG_VERSION;
-                    if (long_label!=long_tx || (long_label && (!sctp_studio_tx_allowed(sctp)||sctp->cfg.on_studio_pcm_message)) || (!sctp->cfg.on_studio_pcm_message &&
+                    if ((!legacy_label&&!long_label) || long_label!=long_tx || (long_label && (!sctp_studio_tx_allowed(sctp)||sctp->cfg.on_studio_pcm_message)) || (!sctp->cfg.on_studio_pcm_message &&
                          !sctp_studio_tx_allowed(sctp)) ||
                         label_len != studio_label_len || proto_len != 0u ||
                         len != 12u + studio_label_len ||

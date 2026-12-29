@@ -42,3 +42,10 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1
         run: python3 tests/studio_pcm_wan_longpacket_benchmark.py --host "$RUNNER_TEMP/studio-long/studio_pcm_browser_host" --bits ${{ matrix.bits }}
+      - name: Install synthetic media encoder
+        run: python3 -m pip install --disable-pip-version-check imageio-ffmpeg==0.6.0
+      - name: Actual native/Chromium longpacket mixed-media and reliable control benchmark
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/studio_pcm_flight_video_benchmark.py --host "$RUNNER_TEMP/studio-long/studio_pcm_browser_host" --bits ${{ matrix.bits }}
