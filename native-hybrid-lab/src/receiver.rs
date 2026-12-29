@@ -38,7 +38,7 @@ pub struct RxStats{
  pub longest_conceal_blocks:u64,pub longest_conceal_ms:f64,pub max_primary_arrival_gap_ms:f64,
  pub playout_age:Age,pub primary_arrival_age:Age,pub max_playout_schedule_late_ms:f64,
  pub video_complete:u64,pub video_exact_complete:u64,pub video_partial:u64,pub video_ontime_bytes:u64,
- pub video_complete_per_sec:Vec<u64>,pub playable_per_sec:Vec<u64>,
+ pub video_complete_per_sec:Vec<u64>,pub playable_per_sec:Vec<u64>,pub exact_per_sec:Vec<u64>,pub opus_per_sec:Vec<u64>,pub concealed_per_sec:Vec<u64>,
  pub recovery:Vec<Recovery>,
 }
 pub struct Receiver{
@@ -55,7 +55,7 @@ impl Receiver{
    frames:vec![Frame::default();(s.seconds*30) as usize],next_pcm:0,next_opus:0,
    decoder:if s.mode.bitrate()>0{Some(signal::decoder()?)}else{None},decoded:VecDeque::new(),plc_run:0,
    last_output:[0;2],last_cat:Cat::Muted,fade_left:0,fade_anchor:[0;2],conceal_run:0,
-   stats:RxStats{video_complete_per_sec:vec![0;s.seconds as usize],playable_per_sec:vec![0;s.seconds as usize],..Default::default()},
+   stats:RxStats{video_complete_per_sec:vec![0;s.seconds as usize],playable_per_sec:vec![0;s.seconds as usize],exact_per_sec:vec![0;s.seconds as usize],opus_per_sec:vec![0;s.seconds as usize],concealed_per_sec:vec![0;s.seconds as usize],..Default::default()},
    categories:Vec::new(),play_ages:Vec::new(),arrive_ages:Vec::new(),last_primary:None,opus_energy:0.0,opus_error:0.0})
  }
  fn deadline(&self,seq:u32)->u64{self.s.rate.pcm_end_us(seq)+PLAYOUT_US}
@@ -203,8 +203,10 @@ impl Receiver{
   self.declick_repair(&mut output,cat,seq,deadline);
   let ref_pcm=self.signal.block(seq);
   if cat.exact()&&output!=ref_pcm{bail!("purported bit-exact reconstruction differs")}
-  if cat.valid(){self.conceal_run=0;self.stats.playable_per_sec[((self.s.rate.pcm_end_us(seq)/1_000_000) as usize).min(self.s.seconds as usize-1)]+=1;}
-  else{self.conceal_run+=1;self.stats.longest_conceal_blocks=self.stats.longest_conceal_blocks.max(self.conceal_run);}
+  let sec=((self.s.rate.pcm_end_us(seq)/1_000_000) as usize).min(self.s.seconds as usize-1);
+  if cat.valid(){self.conceal_run=0;self.stats.playable_per_sec[sec]+=1;}
+  else{self.conceal_run+=1;self.stats.concealed_per_sec[sec]+=1;self.stats.longest_conceal_blocks=self.stats.longest_conceal_blocks.max(self.conceal_run);}
+  if cat.exact(){self.stats.exact_per_sec[sec]+=1;}if cat==Cat::Opus{self.stats.opus_per_sec[sec]+=1;}
   match cat{
    Cat::Direct=>self.stats.direct_blocks+=1,Cat::Fec=>self.stats.fec_exact_blocks+=1,Cat::Opus=>self.stats.opus_repair_blocks+=1,
    Cat::Plc=>self.stats.opus_plc_blocks+=1,Cat::Fade=>self.stats.fade_blocks+=1,Cat::Muted=>self.stats.muted_blocks+=1,
@@ -231,7 +233,7 @@ impl Receiver{
  }
  pub fn feedback(&self)->Feedback{Feedback{late_pcm:self.stats.late_pcm,
   concealed:self.stats.opus_plc_blocks+self.stats.fade_blocks+self.stats.muted_blocks,
-  playable:self.stats.direct_blocks+self.stats.fec_exact_blocks+self.stats.opus_repair_blocks,video_bytes:self.stats.video_ontime_bytes}}
+  playable:self.stats.direct_blocks+self.stats.fec_exact_blocks+self.stats.opus_repair_blocks,exact_pcm:self.stats.direct_blocks+self.stats.fec_exact_blocks,video_bytes:self.stats.video_ontime_bytes}}
  pub fn finish(&mut self,blackouts:[Blackout;2])->Result<RxStats>{
   if self.next_pcm!=self.s.count(Kind::Pcm){bail!("playout count mismatch")}
   let mut r=self.stats.clone();
