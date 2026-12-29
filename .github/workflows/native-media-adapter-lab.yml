@@ -39,6 +39,7 @@ jobs:
           cargo fetch --locked
           cargo tree --locked --features h264-fixture
           sha256sum Cargo.lock
+          set +x
           echo BEGIN_RESOLVED_CARGO_LOCK
           cat Cargo.lock
           echo END_RESOLVED_CARGO_LOCK
