@@ -122,6 +122,19 @@ struct SlowPeer {
 } // namespace
 
 int main() {
+    // Session stats must not describe a peer's inactive home DERP region as
+    // observed relay traffic. Direct and peer-relay values remain explicit.
+    TailnetPeer routeFixture;
+    routeFixture.id="route-fixture";routeFixture.ips={"100.64.0.100"};
+    routeFixture.relay="hel";
+    CHECK(lookupPeerNetworkInfo({routeFixture},"100.64.0.100").networkPath.empty());
+    routeFixture.active=true;
+    CHECK(lookupPeerNetworkInfo({routeFixture},"100.64.0.100").networkPath=="relay:hel");
+    routeFixture.peerRelay="peer-fixture";
+    CHECK(lookupPeerNetworkInfo({routeFixture},"100.64.0.100").networkPath=="peer-relay");
+    routeFixture.curAddr="192.0.2.1:12345";
+    CHECK(lookupPeerNetworkInfo({routeFixture},"100.64.0.100").networkPath=="direct");
+    CHECK(lookupPeerNetworkInfo({routeFixture},"100.64.0.101").networkPath.empty());
     HostState state;
     state.test = false;
     state.peerCache.setTtl(std::chrono::milliseconds(100));

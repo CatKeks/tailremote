@@ -68,7 +68,9 @@ inline PeerNetworkInfo lookupPeerNetworkInfo(const std::vector<TailnetPeer>& pee
         for (const auto& ip : peer.ips) {
             if (ip == owner) {
                 out.peerId = peer.id;
-                out.networkPath = peer.networkPathValue();
+                // A peer's home DERP region alone does not establish that a
+                // disconnected/inactive peer is currently using relay traffic.
+                out.networkPath = peer.activeNetworkPath();
                 return out;
             }
         }

@@ -58,15 +58,56 @@ const TOUCH_CURSORS = {
   },
 };
 
+// The host's last observed transport path is the only path evidence used.
+// RTT, ICE state and video frame cadence cannot identify a Tailscale relay.
+export function observedNetworkPath(path) {
+  return path==='direct'?'direct':
+    typeof path==='string'&&(path==='peer-relay'||path.startsWith('relay:'))?'relay':'unknown';
+}
+
+// A low frame rate can be entirely normal for an unchanged desktop. Network
+// color is based on RTT and a sufficiently sized packet-loss sample; actual
+// dropped video frames are indicated separately, not called a relay problem.
+export function resolveHudHealth({rttMs=null,lossPct=0,pktsDelta=0,framesDroppedDelta=0}={}) {
+  const hasRtt=Number.isFinite(rttMs)&&rttMs>=0;
+  const hasLoss=Number.isFinite(lossPct)&&lossPct>=0&&Number.isFinite(pktsDelta)&&pktsDelta>=20;
+  const networkState=(hasRtt&&rttMs>=260)||(hasLoss&&lossPct>=4)?'err':
+    (hasRtt&&rttMs>=120)||(hasLoss&&lossPct>=1)?'warn':
+    hasRtt||hasLoss?'ok':'unknown';
+  const renderTrouble=Number.isFinite(framesDroppedDelta)&&framesDroppedDelta>=5&&Number.isFinite(pktsDelta)&&pktsDelta>=10;
+  const hudState=networkState==='err'||networkState==='warn'?networkState:
+    renderTrouble?'warn':networkState;
+  return {networkState,hudState,renderTrouble};
+}
+
+export function classifyWeakEvidence({rttMs=null,lossPct=0,pktsDelta=0,framesDroppedDelta=0}={}) {
+  const pkts=Number.isFinite(pktsDelta)?pktsDelta:0;
+  // Actual high RTT/loss take precedence over a video-drop observation, but
+  // drops alone are not evidence of network congestion or a relay path.
+  if((pkts>=20&&Number.isFinite(lossPct)&&lossPct>=5)||
+     (pkts>=10&&Number.isFinite(rttMs)&&rttMs>=220))return 'network';
+  return pkts>=10&&Number.isFinite(framesDroppedDelta)&&framesDroppedDelta>=5?'render':null;
+}
+
+export function resolveWeakNetworkHint({path='',reason='network',dataSaver=false}={}) {
+  if(reason==='render')return 'net.renderDropsHint';
+  if(!dataSaver)return 'net.slowHint';
+  const observed=observedNetworkPath(path);
+  return observed==='relay'?'net.slowHintCheckRelay':
+    observed==='direct'?'net.slowHintDirect':'net.slowHintUnknown';
+}
+
 export function createWeakNetworkDetector({ warmupTicks = 5, requiredStreak = 4 } = {}) {
   let ticks = 0;
   let streak = 0;
   let triggered = false;
+  let previousEvidence = null;
   return {
     reset() {
       ticks = 0;
       streak = 0;
       triggered = false;
+      previousEvidence = null;
     },
     sample({ rttMs = null, lossPct = 0, pktsDelta = 0, framesDroppedDelta = 0, canTrigger = true } = {}) {
       if (triggered) return { trigger: false, congested: false, streak };
@@ -75,15 +116,12 @@ export function createWeakNetworkDetector({ warmupTicks = 5, requiredStreak = 4 
         streak = 0;
         return { trigger: false, congested: false, streak: 0 };
       }
-      const pkts = Number.isFinite(pktsDelta) ? pktsDelta : 0;
-      const loss = Number.isFinite(lossPct) ? lossPct : 0;
-      const rtt = Number.isFinite(rttMs) ? rttMs : null;
-      const dropped = Number.isFinite(framesDroppedDelta) ? framesDroppedDelta : 0;
-      const congested =
-        (pkts >= 20 && loss >= 5) ||
-        (rtt !== null && rtt >= 220 && pkts >= 10) ||
-        (dropped >= 5 && pkts >= 10);
-      if (congested) {
+      const evidence=classifyWeakEvidence({rttMs,lossPct,pktsDelta,framesDroppedDelta});
+      if (evidence) {
+        // Do not mix independent one-off render/network events into a
+        // synthetic streak of one diagnosis.
+        if(evidence!==previousEvidence)streak=0;
+        previousEvidence=evidence;
         streak++;
         if (streak >= requiredStreak) {
           if (!canTrigger) return { trigger: false, congested: true, streak };
@@ -93,6 +131,7 @@ export function createWeakNetworkDetector({ warmupTicks = 5, requiredStreak = 4 
         return { trigger: false, congested: true, streak };
       }
       streak = 0;
+      previousEvidence=null;
       return { trigger: false, congested: false, streak: 0 };
     },
   };
@@ -202,6 +241,9 @@ export function initOverlay({
   let hudPath = '';
   let hudGeneration = 0;
   let hudPathFetchedAt = 0;
+  let hudPathObservedAt = 0;
+  let hudPathSession = null;
+  let hudPathRequest = 0;
   const statsListeners = new Set();
   let latestStats = null;
   const weakNet = createWeakNetworkDetector();
@@ -345,7 +387,7 @@ export function initOverlay({
   function setRevealRelayState(path) {
     const bar = $('revealBar');
     if (!bar) return;
-    const isRelay = typeof path === 'string' && path.startsWith('relay:');
+    const isRelay = observedNetworkPath(path)==='relay';
     if (isRelay) {
       bar.dataset.relay = 'true';
       bar.title = t('toolbar.showControls') + ' (' + formatNetworkPath(path) + ')';
@@ -365,6 +407,10 @@ export function initOverlay({
     hudPrev = null;
     hudPath = '';
     hudPathFetchedAt = 0;
+    hudPathObservedAt = 0;
+    hudPathSession = null;
+    ++hudPathRequest;
+    setRevealRelayState('');
     const current = getCurrent();
     if (current) current.hdr = false;
     $('statsHudText').textContent = t('hud.connecting');
@@ -380,6 +426,7 @@ export function initOverlay({
       const generation = hudGeneration;
       const curSession = getCurrent();
       if (!curSession) {
+        hudPathSession=null;hudPath='';hudPathFetchedAt=0;hudPathObservedAt=0;++hudPathRequest;
         latestStats = null;
         setRevealNetState('ok');
         setRevealRelayState('');
@@ -389,6 +436,10 @@ export function initOverlay({
         }
         return;
       }
+      if(curSession!==hudPathSession){
+        hudPathSession=curSession;hudPath='';hudPathFetchedAt=0;hudPathObservedAt=0;++hudPathRequest;
+        setRevealRelayState('');
+      }
       if (curSession !== weakNetSession) {
         weakNet.reset();
         weakNetSession = curSession;
@@ -396,6 +447,7 @@ export function initOverlay({
       if (curSession.pc.connectionState === 'disconnected' || curSession.pc.connectionState === 'failed') {
         latestStats = null;
         setRevealNetState('err');
+        hudPath='';hudPathObservedAt=0;hudPathFetchedAt=0;++hudPathRequest;setRevealRelayState('');
         weakNet.reset();
         weakNetSession = null;
         if (statsListeners.size > 0) {
@@ -415,16 +467,21 @@ export function initOverlay({
         const nowMs = Date.now();
         if (nowMs - hudPathFetchedAt >= 5000) {
           hudPathFetchedAt = nowMs;
+          const pathRequest=++hudPathRequest;
           api('/api/sessions/' + encodeURIComponent(curSession.id) + '/stats')
             .then((rec) => {
-              if (generation !== hudGeneration || getCurrent() !== curSession) return;
+              if (generation !== hudGeneration || getCurrent() !== curSession || pathRequest!==hudPathRequest || curSession.pc.connectionState!=='connected') return;
               if (rec.framesEncoded === 0) hudPathFetchedAt = 0;
               curSession.hdr = rec.hdr === true;
-              hudPath = rec.networkPath || '';
+              hudPath = observedNetworkPath(rec.networkPath)==='unknown'?'':rec.networkPath;
+              hudPathObservedAt=Date.now();
               setRevealRelayState(hudPath);
             })
             .catch(async (error) => {
-              if (error.status !== 404 || getCurrent() !== curSession) return;
+              if (generation !== hudGeneration || getCurrent() !== curSession || pathRequest!==hudPathRequest) return;
+              // Failed/stale polling cannot justify continuing a relay claim.
+              hudPath='';hudPathObservedAt=0;setRevealRelayState('');
+              if (error.status !== 404) return;
               const cause = await probeHostCaptureCause(true);
               if (!cause || getCurrent() !== curSession) return;
               session?.stopSession();
@@ -466,27 +523,22 @@ export function initOverlay({
         hudPrev = { session: curSession, now, bytes, recv, lost, dropped };
         const fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
-        const barState =
-          (rtt !== null && rtt >= 260) || lossPct >= 4
-            ? 'err'
-            : (rtt !== null && rtt >= 120) || lossPct >= 1
-              ? 'warn'
-              : 'ok';
-        setRevealNetState(barState);
+        // A path older than two poll intervals is no longer reliable.
+        const path=Date.now()-hudPathObservedAt<=10000?hudPath:'';
+        if(!path)setRevealRelayState('');
+        const health=resolveHudHealth({rttMs:rtt,lossPct,pktsDelta,framesDroppedDelta});
+        setRevealNetState(health.networkState==='unknown'?'ok':health.networkState);
         if (hasDelta && curSession.pc.connectionState === 'connected') {
           const prefs = getPrefs();
           const transfer = getTransfer?.();
           const canShow = Boolean(prefs && transfer && !transfer.hasActionToast?.());
-          const check = weakNet.sample({
-            rttMs: rtt,
-            lossPct,
-            pktsDelta,
-            framesDroppedDelta,
-            canTrigger: canShow,
-          });
+          const sample={rttMs:rtt,lossPct,pktsDelta,framesDroppedDelta};
+          const check=weakNet.sample({...sample,canTrigger:canShow});
           if (check.trigger) {
+            const reason=classifyWeakEvidence(sample);
+            const hint=t(resolveWeakNetworkHint({path,reason,dataSaver:prefs.dataSaver}));
             if (!prefs.dataSaver) {
-              transfer.showToast(t('net.slowHint'), {
+              transfer.showToast(hint, {
                 actionLabel: t('panel.dataSaver'),
                 onAction: () => {
                   getPanels()?.setDataSaver?.(true);
@@ -495,32 +547,24 @@ export function initOverlay({
                 autoHideMs: 12000,
               });
             } else {
-              transfer.showToast(t('net.slowHintCheckRelay'), { autoHideMs: 10000 });
+              transfer.showToast(hint, { autoHideMs: 10000 });
             }
           }
         }
         if (!getPrefs()?.hud) return;
-        const relayLabel =
-          hudPath.startsWith('relay:') || hudPath === 'peer-relay'
-            ? formatNetworkPath(hudPath)
-            : null;
+        const pathLabel=formatNetworkPath(path)||t('hud.pathUnknown');
         const name = codec?.mimeType?.split('/')[1]?.toUpperCase();
         const parts = [
           /^(H\.?265|HEVC)$/.test(name) ? (curSession.hdr ? 'H.265 HDR' : 'H.265') : name,
           fps !== null ? fps + ' fps' : null,
           rtt !== null ? rtt + ' ms' : null,
-          relayLabel,
+          pathLabel,
+          health.renderTrouble?t('hud.frameDrops',{count:framesDroppedDelta}):null,
           mbps !== null ? mbps.toFixed(1) + ' Mbps' : null,
           lossPct >= 0.1 ? t('hud.loss', { pct: lossPct.toFixed(1) }) : t('hud.loss', { pct: '0' }),
         ].filter(Boolean);
         $('statsHudText').textContent = parts.join(' · ') || t('hud.waiting');
-        const state =
-          (rtt !== null && rtt >= 100) || lossPct >= 3
-            ? 'err'
-            : (rtt !== null && rtt >= 40) || lossPct >= 1
-              ? 'warn'
-              : 'ok';
-        $('statsHudDot').className = 'hudDot ' + state;
+        $('statsHudDot').className=health.hudState==='unknown'?'hudDot':'hudDot '+health.hudState;
       } catch (err) {
         if (curSession === getCurrent()) notifyStats(curSession, null, err);
       }

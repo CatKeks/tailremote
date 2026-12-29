@@ -1,0 +1,25 @@
+name: Studio HUD measured path and video diagnostics regressions
+on:
+  push:
+    branches: [studio-pcm-session-hud]
+permissions:
+  contents: read
+concurrency:
+  group: studio-pcm-session-hud
+  cancel-in-progress: true
+jobs:
+  hud:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node --test tests/studio-hud-health.test.mjs
+      - name: Actual Chrome overlay and visible HUD
+        run: python3 tests/studio_hud_browser.py
+      - name: Same entrypoint with minified production Web assets
+        run: |
+          cp -R web "$RUNNER_TEMP/studio-hud-web"
+          python3 scripts/minify-web.py "$RUNNER_TEMP/studio-hud-web"
+          python3 tests/studio_hud_browser.py --web-dir "$RUNNER_TEMP/studio-hud-web"
