@@ -83,9 +83,12 @@ class HTTPContract(unittest.TestCase):
             (self.web / name).write_bytes(('fixture:' + name).encode())
         self.log = open(self.root / 'host.log', 'w')
         self.key_path = self.root / 'local.key'
+        # Always launch this real host fixture with the optional Studio lanes off,
+        # regardless of the developer's ambient environment.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('TAILREMOTE_STUDIO_')}
         self.proc = subprocess.Popen([str(EXE), str(self.web), str(self.files), str(self.key_path)],
                                      stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=self.log, text=True)
+                                     stdout=subprocess.PIPE, stderr=self.log, text=True, env=env)
         self.addCleanup(self.stop_host)
         ready = queue.Queue()
         threading.Thread(target=lambda: ready.put(self.proc.stdout.readline()), daemon=True).start()
@@ -439,5 +442,33 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(st_json['deviceId'], dev_json.get('deviceId'))
         self.assertEqual(self.request('/api/direct', 'POST', {}, b'{}')[0], 403)
         self.assertEqual(self.post('/api/direct', b'{}')[0], 200)
+
+    def test_studio_default_deny_routes(self):
+        status = self.request('/api/status')
+        self.assertEqual(status[0], 200)
+        caps = json.loads(status[2])
+        self.assertNotIn('studioPCMVersion', caps)
+        self.assertNotIn('studioMicVersion', caps)
+        for endpoint in ['studio', 'studio-mic']:
+            path = f'/api/sessions/nonexistent/{endpoint}'
+            self.assertEqual(self.request(path, 'POST', {'Origin': self.origin}, b'{"start":true}', include_local_key=False)[0], 403)
+            self.assertEqual(self.request(path, 'POST', {}, b'{"start":true}')[0], 403)
+            self.assertEqual(self.post(path, b'{"start":true}')[0], 404)
+
+    def test_studio_mic_endpoint_list_is_host_local(self):
+        path = '/api/studio/mic-endpoints'
+        self.assertEqual(self.request(path, include_local_key=False)[0], 403)
+        local = self.request(path)
+        self.assertEqual(local[0], 200)
+        self.assertIsInstance(json.loads(local[2])['renderEndpoints'], list)
+        p, token = self.enable()
+        self.assertEqual(self.request(path, port=p)[0], 401)
+        self.assertEqual(self.request(path, headers={'Cookie': 'tr_direct='+token}, port=p)[0], 403)
+        status = self.request('/api/status', headers={'Cookie': 'tr_direct='+token}, port=p)
+        self.assertEqual(status[0], 200)
+        caps = json.loads(status[2])
+        self.assertNotIn('studioPCMVersion', caps)
+        self.assertNotIn('studioMicVersion', caps)
+        self.assertNotIn('renderEndpoints', caps)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

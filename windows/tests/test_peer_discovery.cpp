@@ -1,6 +1,7 @@
 #include "HostInternal.h"
 #include "HttpClient.h"
 #include "SettingsStore.h"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <future>
@@ -17,7 +18,8 @@ http::ClientResponse fixture(const wchar_t* path) {
 TailnetPeer node() {
     TailnetPeer out;
     out.id = "peer-discovery-fixture";
-    out.dns = "localhost";
+    // The TLS fixture binds only IPv4. Avoid resolving localhost to an unbound ::1.
+    out.dns = "127.0.0.1";
     out.os = "windows";
     return out;
 }
@@ -92,6 +94,7 @@ int main(int argc, char** argv) {
     check(fixture(L"/fixture/hold").status == 200, "hold fresh device probe");
     request(state.port, state.localKey, L"/api/peers?refresh=1");
     check(fixture(L"/fixture/entered").status == 200, "background probe started");
+    const auto wakeStarted = std::chrono::steady_clock::now();
     auto wake = std::async(std::launch::async, [&] {
         return request(state.port, state.localKey, L"/api/wake", true);
     });
@@ -99,8 +102,21 @@ int main(int argc, char** argv) {
           "wake waits for the pending sweep");
     check(fixture(L"/fixture/release").status == 200, "release fresh device probe");
     auto result = wake.get();
-    check(result.status == 200 && result.body.find(R"("relayed":true)") != std::string::npos,
-          "wake selects the newly discovered relay");
+    auto checkRelayed = [&](const http::ClientResponse& response, const char* label,
+                            std::chrono::steady_clock::time_point started) {
+        const bool ok = response.transportOk && response.status == 200 &&
+            response.body.find(R"("relayed":true)") != std::string::npos;
+        if (!ok) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started).count();
+            std::fprintf(stderr, "%s: status=%lu, transportOk=%d, winHttpError=%lu, truncated=%d, elapsedMs=%lld, body=%s\n",
+                label, static_cast<unsigned long>(response.status), response.transportOk ? 1 : 0,
+                static_cast<unsigned long>(response.winHttpError), response.truncated ? 1 : 0,
+                static_cast<long long>(elapsed), response.body.c_str());
+        }
+        check(ok, label);
+    };
+    checkRelayed(result, "wake selects the newly discovered relay", wakeStarted);
     auto peers = request(state.port, state.localKey, L"/api/peers");
     check(peers.body.find(R"("networkPath":"direct")") != std::string::npos,
           "completed sweep publishes the post-probe direct path");
@@ -113,8 +129,9 @@ int main(int argc, char** argv) {
     });
     check(sawProbedFixtureDeviceId, "completed sweep publishes probed peer deviceId");
     check(fixture(L"/fixture/count").body == "2", "wake shares the background sweep");
+    const auto warmWakeStarted = std::chrono::steady_clock::now();
     auto forcedWake = request(state.port, state.localKey, L"/api/wake", true);
-    check(forcedWake.status == 200, "wake starts a fresh sweep from a warm cache");
+    checkRelayed(forcedWake, "wake starts a fresh sweep from a warm cache", warmWakeStarted);
     check(fixture(L"/fixture/count").body == "3", "warm-cache wake completes a new probe");
     peers = request(state.port, state.localKey, L"/api/peers");
     check(peers.body.find(R"("networkPath":"relay:nyc")") != std::string::npos,

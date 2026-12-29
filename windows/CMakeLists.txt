@@ -213,6 +213,19 @@ option(TAILREMOTE_BUILD_TESTS "Build Windows unit tests" OFF)
 if(TAILREMOTE_BUILD_TESTS)
   enable_testing()
 
+  # These portable Studio tests assert both precision and default-deny profile
+  # semantics. Keep assertions on when using a Release MSVC build.
+  add_executable(test_studio_windows_profile ../tests/media/pcm/pcm_windows_profile.cpp)
+  add_executable(test_studio_virtual_mic ../tests/media/pcm/pcm_virtual_mic.cpp)
+  foreach(_studio_test test_studio_windows_profile test_studio_virtual_mic)
+    if(MSVC)
+      target_compile_options(${_studio_test} PRIVATE /UNDEBUG /utf-8)
+    else()
+      target_compile_options(${_studio_test} PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME ${_studio_test} COMMAND ${_studio_test})
+  endforeach()
+
   add_executable(test_media_clock ../tests/media/media_clock_contract.c)
   target_include_directories(test_media_clock PRIVATE ../shared)
   set_target_properties(test_media_clock PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
