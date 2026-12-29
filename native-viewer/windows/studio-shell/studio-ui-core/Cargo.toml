@@ -1,0 +1,8 @@
+[package]
+name = "studio-ui-core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Platform-independent UI state, DPI layout solver, theme tokens, and stereo dBFS meters for TailRemote Native Studio Shell (Windows x64, macOS Intel Ventura 13+, Apple Silicon)"
+
+[dependencies]

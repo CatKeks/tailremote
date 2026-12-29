@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "studio-ui-core",
+    "studio-shell-win32",
+]
+resolver = "2"
