@@ -78,6 +78,8 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
         cfg.studio_pcm_tx_enabled = 1;
         cfg.studio_pcm_tx_rate = studioProfile_->rate;
         cfg.studio_pcm_tx_bits = studioProfile_->bits;
+        cfg.studio_pcm_tx_version = studioProfile_->version;
+        cfg.studio_pcm_tx_frames = studioProfile_->frames;
     }
     if (studioMicSelection_) {
         cfg.studio_pcm_rx_rate=48000u;

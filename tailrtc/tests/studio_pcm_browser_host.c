@@ -1,7 +1,7 @@
 /* Local synthetic browser receive-gate fixture. No camera, microphone or
  * audio device is used. Only test-supplied SDP and integer packets. */
 #include "session/support.h"
-#include "../../shared/pcm_audio_wire.h"
+#include "../../shared/pcm_long_packet.h"
 
 #define STUDIO_TEST_SEQ 17u
 #define STUDIO_TEST_FRAME UINT64_C(0x123456789abcdef0)
@@ -15,7 +15,9 @@ typedef struct {
     _Atomic unsigned errors;
     _Atomic unsigned probes;
     int load_mode;
+    int explicit_packet_profile;
     tr_pcm_format fmt;
+    unsigned version,frames;
     size_t lengths[3];
     uint8_t packets[3][TR_PCM_MAX_PACKET];
 } fixture_t;
@@ -78,14 +80,24 @@ static void pcm_message(void *opaque, uint32_t seq, uint64_t frame_start,
 
 /* Test-only 8s full-rate program-output producer. No audio device/speaker
  * or user input, no production transport changes. Emulates batches arriving
- * each 10ms using the actual selected 120-frame PCM packetizer cadence. */
+ * each 10ms using the explicitly selected packetization cadence. */
 static void run_load(tailrtc_t *rtc, fixture_t *fx)
 {
     uint64_t deadline = tailrtc_now_ms()+15000u;
     while ((atomic_load(&fx->control)<1u || !tailrtc_studio_pcm_tx_ready(rtc)) &&
            tailrtc_now_ms()<deadline && !atomic_load(&fx->errors)) test_usleep(1000u);
     CHECK(atomic_load(&fx->control)==1u && tailrtc_studio_pcm_tx_ready(rtc));
+    /* A packet of the other wire version must not cross this TX gate. */
+    int32_t zeros[TR_PCM_TX_MAX_SAMPLES]={0};
+    uint8_t wrong[TR_PCM_TX_MAX_PACKET];
+    unsigned badver=fx->version==TR_PCM_LONG_VERSION?TR_PCM_VERSION:TR_PCM_LONG_VERSION;
+    unsigned badframes=badver==TR_PCM_VERSION?TR_PCM_FRAMES:(fx->fmt.bits==16u?TR_PCM_LONG_S16_FRAMES:TR_PCM_LONG_S24_FRAMES);
+    size_t badlen=tr_pcm_tx_encode(wrong,sizeof(wrong),fx->fmt,badver,badframes,(tr_pcm_position){0,0},zeros,badframes*TR_PCM_CHANNELS);
+    CHECK(badlen&&tailrtc_studio_pcm_enqueue(rtc,wrong,badlen)==-1);
     CHECK(tailrtc_send_datachannel(rtc,"control-pong",12u)==0);
+    char profile[64];
+    int plen=snprintf(profile,sizeof(profile),"profile:%u/%u/%u/%u",fx->version,fx->frames,fx->fmt.rate,fx->fmt.bits);
+    CHECK(plen>0&&plen<(int)sizeof(profile)&&tailrtc_send_datachannel(rtc,profile,(size_t)plen)==0);
     uint64_t start=tailrtc_now_us()+100000u;
     unsigned generated=0, admitted=0;
     for (unsigned batch=1u;batch<=800u;batch++) {
@@ -94,14 +106,14 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
         CHECK(!atomic_load(&fx->errors));
         // Integer sample accumulation handles 44.1k/48k identically and
         // advances sequence on every attempt, including queue rejection.
-        const unsigned total=(unsigned)(((uint64_t)batch*fx->fmt.rate/100u)/TR_PCM_FRAMES);
+        const unsigned total=(unsigned)(((uint64_t)batch*fx->fmt.rate/100u)/fx->frames);
         while (generated<total) {
-            uint8_t bytes[TR_PCM_MAX_PACKET];
-            int32_t samples[TR_PCM_SAMPLES];
-            for (unsigned j=0;j<TR_PCM_SAMPLES;j++)
-                samples[j]=(int32_t)((generated*17u+j*31u)%10000u)-5000;
-            tr_pcm_position pos={generated,(uint64_t)generated*TR_PCM_FRAMES};
-            size_t len=tr_pcm_encode(bytes,sizeof(bytes),fx->fmt,pos,samples,TR_PCM_SAMPLES);
+            uint8_t bytes[TR_PCM_TX_MAX_PACKET];
+            int32_t samples[TR_PCM_TX_MAX_SAMPLES];
+            for (unsigned j=0;j<fx->frames*TR_PCM_CHANNELS;j++)
+                samples[j]=fx->explicit_packet_profile?(int32_t)((((uint64_t)generated*fx->frames*TR_PCM_CHANNELS+j)*31u)%10000u)-5000:(int32_t)((generated*17u+j*31u)%10000u)-5000;
+            tr_pcm_position pos={generated,(uint64_t)generated*fx->frames};
+            size_t len=tr_pcm_tx_encode(bytes,sizeof(bytes),fx->fmt,fx->version,fx->frames,pos,samples,fx->frames*TR_PCM_CHANNELS);
             CHECK(len>0u);
             if(tailrtc_studio_pcm_enqueue(rtc,bytes,len)==0)admitted++;
             generated++;
@@ -123,7 +135,8 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
     CHECK(stats.queued==stats.handed_to_dtls+stats.transport_drops+stats.stale_drops+stats.revoked_drops);
     CHECK(stats.transport_drops==stats.cwnd_drops+stats.flight_drops+stats.peer_drops+
           stats.control_drops+stats.dtls_drops+stats.other_drops);
-    fprintf(stderr,"load_metrics generated=%u elapsed_us=%llu admitted=%u handed=%u full_drop=%u stale_drop=%u transport_drop=%u revoked_drop=%u cwnd_drop=%u flight_drop=%u peer_drop=%u control_drop=%u dtls_drop=%u other_drop=%u probes=%u\n",
+    fprintf(stderr,"load_metrics version=%u frames_per_packet=%u packet_bytes=%u generated=%u elapsed_us=%llu admitted=%u handed=%u full_drop=%u stale_drop=%u transport_drop=%u revoked_drop=%u cwnd_drop=%u flight_drop=%u peer_drop=%u control_drop=%u dtls_drop=%u other_drop=%u probes=%u\n",
+            fx->version,fx->frames,TR_PCM_HEADER+fx->frames*TR_PCM_CHANNELS*(fx->fmt.bits/8u),
             generated,(unsigned long long)generated_us,admitted,stats.handed_to_dtls,stats.full_drops,
             stats.stale_drops,stats.transport_drops,stats.revoked_drops,stats.cwnd_drops,stats.flight_drops,
             stats.peer_drops,stats.control_drops,stats.dtls_drops,stats.other_drops,atomic_load(&fx->probes));
@@ -133,10 +146,13 @@ static void run_load(tailrtc_t *rtc, fixture_t *fx)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4 || (argc == 5 && strcmp(argv[4],"load")==0));
-    const int load=argc==5;
+    CHECK(argc == 4 || ((argc == 5 || argc == 7) && strcmp(argv[4],"load")==0));
+    const int load=argc>=5;
+    const unsigned version=argc==7?(unsigned)strtoul(argv[5],NULL,10):TR_PCM_VERSION;
+    const unsigned frames=argc==7?(unsigned)strtoul(argv[6],NULL,10):TR_PCM_FRAMES;
     tr_pcm_format fmt = {(uint32_t)strtoul(argv[1], NULL, 10), (uint8_t)strtoul(argv[2], NULL, 10)};
     CHECK(tr_pcm_format_valid(fmt));
+    CHECK((version==TR_PCM_VERSION||version==TR_PCM_LONG_VERSION)&&tr_pcm_tx_profile_valid(fmt,version,frames));
     int enabled = strcmp(argv[3], "1") == 0;
     CHECK(enabled || strcmp(argv[3], "0") == 0);
     CHECK(!load || enabled);
@@ -155,7 +171,8 @@ int main(int argc, char **argv)
     atomic_init(&fx.errors, 0u);
     atomic_init(&fx.probes,0u);
     fx.load_mode=load;
-    fx.fmt = fmt;
+    fx.explicit_packet_profile=argc==7;
+    fx.fmt = fmt;fx.version=version;fx.frames=frames;
     memset(fx.lengths, 0, sizeof(fx.lengths));
     tailrtc_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -172,6 +189,8 @@ int main(int argc, char **argv)
         cfg.studio_pcm_tx_enabled = 1;
         cfg.studio_pcm_tx_rate = fmt.rate;
         cfg.studio_pcm_tx_bits = fmt.bits;
+        cfg.studio_pcm_tx_version = (uint8_t)version;
+        cfg.studio_pcm_tx_frames = (uint16_t)frames;
     }
     tailrtc_t *rtc = tailrtc_create(&cfg);
     CHECK(rtc != NULL);

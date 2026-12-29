@@ -252,12 +252,13 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->studio_pcm_tx_revoked_drops, 0u);
     for(unsigned i=0;i<TAILRTC_STUDIO_ADMIT_COUNT;i++)atomic_init(&rtc->studio_pcm_tx_admission_drops[i],0u);
     tr_pcm_format tx_format = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
-    if (rtc->config.studio_pcm_tx_enabled && tr_pcm_format_valid(tx_format)) {
+    if (rtc->config.studio_pcm_tx_enabled && tr_pcm_tx_profile_valid(tx_format,rtc->config.studio_pcm_tx_version,rtc->config.studio_pcm_tx_frames) &&
+        (rtc->config.studio_pcm_tx_version!=TR_PCM_LONG_VERSION || !rtc->config.on_studio_pcm_packet)) {
         uint32_t cap = rtc->config.studio_pcm_tx_queue_packets ? rtc->config.studio_pcm_tx_queue_packets : 8u;
         uint32_t age = rtc->config.studio_pcm_tx_max_age_us ? rtc->config.studio_pcm_tx_max_age_us : 20000u;
         if (age >= 1000u && age <= 100000u) {
             tr_pcm_spsc *queue = (tr_pcm_spsc *)calloc(1, sizeof(*queue));
-            if (queue && tr_pcm_spsc_init(queue, cap)) {
+            if (queue && tr_pcm_spsc_init_version(queue,cap,rtc->config.studio_pcm_tx_version==TR_PCM_LONG_VERSION?TR_PCM_LONG_VERSION:TR_PCM_VERSION)) {
                 rtc->studio_pcm_tx_queue = queue;
                 rtc->studio_pcm_tx_max_age_us = age;
             } else free(queue);
@@ -623,6 +624,8 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
             scfg.studio_pcm_tx_enabled = 1;
             scfg.studio_pcm_tx_rate = studio_tx_format.rate;
             scfg.studio_pcm_tx_bits = studio_tx_format.bits;
+            scfg.studio_pcm_tx_version = rtc->config.studio_pcm_tx_version;
+            scfg.studio_pcm_tx_frames = rtc->config.studio_pcm_tx_frames;
             scfg.on_studio_tx_state = tailrtc_sctp_studio_tx_state_cb;
         }
         rtc->sctp = tailrtc_sctp_create(&scfg);

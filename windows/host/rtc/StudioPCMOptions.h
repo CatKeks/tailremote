@@ -10,6 +10,8 @@ struct StudioPCMProfile {
     uint32_t rate = 0;
     uint8_t bits = 0;
     uint64_t authorization = 0; // local gate epoch; never serialized
+    uint8_t version = 2;
+    uint16_t frames = 120;
 };
 
 // Process-local host-owner consent, default OFF. The old explicit developer
@@ -41,10 +43,17 @@ inline uint64_t setStudioPCMHostEnabled(bool enabled) {
 }
 
 inline std::optional<StudioPCMProfile> selectStudioPCM(bool hostEnabled, bool audio,
-                                                       int64_t version, int64_t rate, int64_t bits) {
-    if (!hostEnabled || !audio || version != 2 ||
+                                                       int64_t version, int64_t rate, int64_t bits, int64_t frames=0) {
+    if (!hostEnabled || !audio ||
         (rate != 44100 && rate != 48000) || (bits != 16 && bits != 24)) return std::nullopt;
-    return StudioPCMProfile{static_cast<uint32_t>(rate), static_cast<uint8_t>(bits)};
+    if (version == 2) {
+        if (frames != 0 && frames != 120) return std::nullopt;
+        frames = 120;
+    } else if (version == 3) {
+        if (frames != (bits == 16 ? 240 : 160)) return std::nullopt;
+    } else return std::nullopt;
+    return StudioPCMProfile{static_cast<uint32_t>(rate),static_cast<uint8_t>(bits),0u,
+                            static_cast<uint8_t>(version),static_cast<uint16_t>(frames)};
 }
 // Mic-only experiment uses one isolated reverse lane; program output stays Opus.
 inline bool selectStudioMic(bool hostSelected, bool studioOutputRequested, int64_t version, int64_t rate, int64_t bits) {

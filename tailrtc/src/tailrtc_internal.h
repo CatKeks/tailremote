@@ -446,6 +446,8 @@ typedef struct tailrtc_sctp_config_s {
     int studio_pcm_tx_enabled; /* explicit internal test opt-in; production remains disabled */
     uint32_t studio_pcm_tx_rate;
     uint8_t studio_pcm_tx_bits;
+    uint8_t studio_pcm_tx_version;
+    uint16_t studio_pcm_tx_frames;
     void (*on_studio_tx_state)(void *ctx, int ready);
 } tailrtc_sctp_config_t;
 

@@ -3,7 +3,7 @@
 #ifndef TR_PCM_CAPTURE_H
 #define TR_PCM_CAPTURE_H
 
-#include "pcm_audio_wire.h"
+#include "pcm_long_packet.h"
 
 #define TR_PCM_CAPTURE_MAX_FRAMES 8192u
 
@@ -32,24 +32,36 @@ typedef struct {
     void *context;
     uint32_t next_sequence;
     uint64_t next_packet_frame;
+    unsigned version;
+    unsigned frames_per_packet;
     size_t pending_frames;
-    int32_t pending[TR_PCM_SAMPLES];
+    int32_t pending[TR_PCM_TX_MAX_SAMPLES];
     uint64_t generated_packets;
     uint64_t dropped_packets;
     uint64_t discarded_partial_frames;
 } tr_pcm_capture;
 
-static inline int tr_pcm_capture_init(tr_pcm_capture *p, tr_pcm_format format,
+static inline int tr_pcm_capture_init_version(tr_pcm_capture *p, tr_pcm_format format,
+                                      unsigned version, unsigned frames,
                                       tr_pcm_position start, tr_pcm_capture_emit emit,
                                       void *context) {
-    if (!p || !tr_pcm_format_valid(format) || !emit) return 0;
+    if (!p || (version != TR_PCM_VERSION && version != TR_PCM_LONG_VERSION) ||
+        frames == 0u || !tr_pcm_tx_profile_valid(format, version, frames) || !emit) return 0;
     memset(p, 0, sizeof(*p));
     p->format = format;
+    p->version = version;
+    p->frames_per_packet = frames;
     p->emit = emit;
     p->context = context;
     p->next_sequence = start.sequence;
     p->next_packet_frame = start.frame_start;
     return 1;
+}
+
+static inline int tr_pcm_capture_init(tr_pcm_capture *p, tr_pcm_format format,
+                                      tr_pcm_position start, tr_pcm_capture_emit emit,
+                                      void *context) {
+    return tr_pcm_capture_init_version(p, format, TR_PCM_VERSION, TR_PCM_FRAMES, start, emit, context);
 }
 
 /* Explicit epoch reset, after authenticated device/clock discontinuity handling.
@@ -71,8 +83,8 @@ static inline void tr_pcm_capture_rebase(tr_pcm_capture *p, tr_pcm_position star
 static inline int tr_pcm_capture_push(tr_pcm_capture *p, enum tr_pcm_capture_input kind,
                                       const void *input, size_t frames, uint32_t source_rate,
                                       uint64_t first_frame) {
-    if (!p || !p->emit || !tr_pcm_format_valid(p->format) ||
-        p->pending_frames >= TR_PCM_FRAMES || source_rate != p->format.rate ||
+    if (!p || !p->emit || !tr_pcm_tx_profile_valid(p->format,p->version,p->frames_per_packet) ||
+        p->frames_per_packet == 0u || p->pending_frames >= p->frames_per_packet || source_rate != p->format.rate ||
         frames > TR_PCM_CAPTURE_MAX_FRAMES || (!input && frames) ||
         (kind != TR_PCM_CAPTURE_FLOAT32 && kind != TR_PCM_CAPTURE_S16 &&
          kind != TR_PCM_CAPTURE_S24_IN_I32) ||
@@ -106,14 +118,14 @@ static inline int tr_pcm_capture_push(tr_pcm_capture *p, enum tr_pcm_capture_inp
             }
             p->pending[p->pending_frames * TR_PCM_CHANNELS + ch] = sample;
         }
-        if (++p->pending_frames == TR_PCM_FRAMES) {
-            uint8_t packet[TR_PCM_MAX_PACKET];
+        if (++p->pending_frames == p->frames_per_packet) {
+            uint8_t packet[TR_PCM_TX_MAX_PACKET];
             tr_pcm_position pos = {p->next_sequence, p->next_packet_frame};
-            size_t len = tr_pcm_encode(packet, sizeof(packet), p->format, pos, p->pending, TR_PCM_SAMPLES);
+            size_t len = tr_pcm_tx_encode(packet, sizeof(packet), p->format, p->version,p->frames_per_packet,pos,p->pending,p->frames_per_packet*TR_PCM_CHANNELS);
             ++p->generated_packets;
             if (!len || !p->emit(p->context, packet, len)) ++p->dropped_packets;
             p->next_sequence += 1u;
-            p->next_packet_frame += TR_PCM_FRAMES;
+            p->next_packet_frame += p->frames_per_packet;
             p->pending_frames = 0u;
         }
     }

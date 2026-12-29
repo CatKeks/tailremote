@@ -222,7 +222,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool pcmEnabled = studioPCMHostEnabled();
-        if (pcmEnabled) payload.set("studioPCMVersion",2);
+        if (pcmEnabled) payload.set("studioPCMVersion",2).set("studioPCMLongVersion",3);
         if (studioMicHostSelection()) payload.set("studioMicVersion",2);
         const bool hostLocal = !isDirect && local(r);
         auto outputs = available();

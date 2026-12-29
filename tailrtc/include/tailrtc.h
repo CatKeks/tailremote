@@ -49,6 +49,9 @@ typedef struct tailrtc_config_s {
     uint8_t studio_pcm_tx_bits;
     uint8_t studio_pcm_tx_queue_packets;
     uint32_t studio_pcm_tx_max_age_us;
+    /* Optional TX-only extended packet negotiation; zero retains TRP2. */
+    uint8_t studio_pcm_tx_version;
+    uint16_t studio_pcm_tx_frames;
 } tailrtc_config_t;
 
 typedef struct tailrtc_video_frame_s {

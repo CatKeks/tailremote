@@ -294,9 +294,9 @@ int tailrtc_studio_pcm_enqueue(tailrtc_t *rtc, const uint8_t *packet, size_t len
 {
     if (!rtc || !rtc->studio_pcm_tx_queue || !packet) return -1;
     tr_pcm_format expected = {rtc->config.studio_pcm_tx_rate, rtc->config.studio_pcm_tx_bits};
-    int32_t samples[TR_PCM_SAMPLES];
+    int32_t samples[TR_PCM_TX_MAX_SAMPLES];
     tr_pcm_position pos;
-    if (!tr_pcm_decode(packet, len, expected, &pos, samples, TR_PCM_SAMPLES)) return -1;
+    if (!tr_pcm_tx_decode(packet,len,expected,rtc->config.studio_pcm_tx_version,rtc->config.studio_pcm_tx_frames,&pos,samples,TR_PCM_TX_MAX_SAMPLES))return -1;
     if (!tailrtc_studio_pcm_tx_ready(rtc)) return -2;
     if (!tr_pcm_spsc_push(rtc->studio_pcm_tx_queue, packet, len, tailrtc_now_us())) return -2;
     atomic_fetch_add_explicit(&rtc->studio_pcm_tx_queued, 1u, memory_order_relaxed);
@@ -347,7 +347,7 @@ static int studio_source_emit(void *opaque, const uint8_t *packet, size_t len)
 tailrtc_studio_source_t *tailrtc_studio_source_create(tailrtc_t *rtc, uint32_t rate, uint8_t bits)
 {
     if (!tailrtc_studio_pcm_tx_ready(rtc) || rtc->config.studio_pcm_tx_rate != rate ||
-        rtc->config.studio_pcm_tx_bits != bits) return NULL;
+        rtc->config.studio_pcm_tx_bits != bits || rtc->config.studio_pcm_tx_version==TR_PCM_LONG_VERSION) return NULL;
     tailrtc_studio_source_t *source = (tailrtc_studio_source_t *)calloc(1, sizeof(*source));
     if (!source) return NULL;
     source->rtc = rtc;

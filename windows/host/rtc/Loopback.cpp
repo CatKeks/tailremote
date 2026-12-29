@@ -266,7 +266,7 @@ void Loopback::stop() {
 bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
                            KeepRunning keepRunning, FailureCallback failure) {
     if (running_.load(std::memory_order_acquire)) return true;
-    if (!selectStudioPCM(true, true, 2, profile.rate, profile.bits) || !emit || !keepRunning) return false;
+    if (!selectStudioPCM(true, true, profile.version, profile.rate, profile.bits,profile.frames) || !emit || !keepRunning) return false;
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!readyEvent) return false;
     struct EventGuard { HANDLE h; ~EventGuard() { if (h) CloseHandle(h); } } eventGuard{readyEvent};
@@ -296,7 +296,7 @@ bool StudioLoopback::start(StudioPCMProfile profile, PacketCallback emit,
             auto emitBridge = [](void* ctx, const uint8_t* packet, size_t len) -> int {
                 return (*static_cast<PacketCallback*>(ctx))(packet,len) ? 1 : 0;
             };
-            if (tr_pcm_capture_init(&packetizer, wire, first, emitBridge, &emit) &&
+            if (tr_pcm_capture_init_version(&packetizer, wire,profile.version,profile.frames, first, emitBridge, &emit) &&
                 SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator))) &&
                 SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender,eConsole,&speaker)) &&
                 SUCCEEDED(speaker->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)audio.GetAddressOf())) &&

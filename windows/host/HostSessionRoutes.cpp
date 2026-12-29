@@ -204,10 +204,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::optional<StudioPCMProfile> studio;
         const auto requestedStudio = offer["studioPCM"];
         if (requestedStudio.isObject() && requestedStudio["version"].isInt() &&
-            requestedStudio["rate"].isInt() && requestedStudio["bits"].isInt()) {
+            requestedStudio["rate"].isInt() && requestedStudio["bits"].isInt() &&
+            (requestedStudio["frames"].isNull() || requestedStudio["frames"].isInt())) {
             const auto authorization = studioPCMHostAuthorization();
             studio = selectStudioPCM((authorization & 1u) != 0, offer.boolean("audio",false),
-                requestedStudio["version"].i64(), requestedStudio["rate"].i64(), requestedStudio["bits"].i64());
+                requestedStudio["version"].i64(), requestedStudio["rate"].i64(), requestedStudio["bits"].i64(),
+                requestedStudio["frames"].isInt()?requestedStudio["frames"].i64():0);
             if (studio) studio->authorization = authorization;
         }
         std::optional<StudioMicSelection> mic;
@@ -315,8 +317,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
-        if (studio) doc.root().addObj("studioPCM").set("version",2)
-                         .set("rate",static_cast<int>(studio->rate)).set("bits",static_cast<int>(studio->bits));
+        if (studio) {
+            auto profile = doc.root().addObj("studioPCM");
+            profile.set("version",static_cast<int>(studio->version))
+                   .set("rate",static_cast<int>(studio->rate)).set("bits",static_cast<int>(studio->bits));
+            if (studio->version == 3u) profile.set("frames",static_cast<int>(studio->frames));
+        }
         if (mic) doc.root().addObj("studioMic").set("version",2).set("rate",48000).set("bits",16);
         reply(res, doc);
     });
@@ -434,7 +440,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         // scalar status/counters; never endpoint IDs, raw SDP, addresses or audio.
         if (const auto profile=session->studioProfile()) {
             const auto pcm=session->studioPCMDiagnostics();
-            doc.root().addObj("studioPCM").set("rate",static_cast<int>(profile->rate))
+            auto info = doc.root().addObj("studioPCM");
+            if (profile->version==3u) info.set("version",3).set("frames",static_cast<int>(profile->frames));
+            info.set("rate",static_cast<int>(profile->rate))
                 .set("bits",static_cast<int>(profile->bits)).set("state",std::string_view(pcm.state))
                 .set("txReady",pcm.txReady).set("captureRunning",pcm.captureRunning).set("revoked",pcm.revoked)
                 .set("queued",static_cast<uint64_t>(pcm.counters.queued))
