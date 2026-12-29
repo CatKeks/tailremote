@@ -75,3 +75,12 @@ Added 2% encrypted-application UDP loss and 1600 kbps finite downstream serializ
 | 48/24, fixed 25ms, ordered, 1600kbps finite queue bottleneck (3200) | 2112 | 2130 | 2145 |
 
 Age candidate severe no-injected-loss: 2940 exact received, 2042 reorder, one actual fast reduce, 963 age deferrals, measured guard97–167ms, max arrival gap21.5ms. Lossy 48/24: 2917 exact received, 272 host drops classified flight cap, no cwnd drops. Actual shaped bottleneck still 176 proxy queue drops, 7 congestion reductions, 2145 admission drops (mostly flight), no unlimited growth. All reliable input probes171/172 across cases. No video traffic/physical audio or exact measured user path; real WAN still needs testing. Source now promoted narrowly to separate Windows development branch with default Opus/consent unchanged and production transport rejection reason counters. Existing capture/receiver buffer unaffected. No new packetization, congestion-aware automatic fallback, hidden concealment or clock correction yet.
+
+
+## Verified shipping-candidate development artifact
+
+Production source `9eb722707351ae304209b28cf1113bdf6cacdec1` (no test-only macros), [green CI](https://github.com/CatKeks/tailremote/actions/runs/52560437750), [Windows portable artifact](https://github.com/CatKeks/tailremote/actions/runs/52560437750/artifacts/18162085840). All actual Windows and portable tests, real native/Chromium full-rate cases. Fixed and variable ordered no-loss exact. Moderate and severe zero-injected-loss reordered 2940/2940, zero pre-send rejects, severe 2048 reordered, max delivery gap18.1ms. Actual loss/bottleneck classified:
+- 48/24 severe + 0.5% encrypted UDP loss: 2744/3200 received, 448 host rejects (253 cwnd,195 flight).
+- 44.1/16 moderate + 2% encrypted UDP loss: 2290/2940 received, 607 host rejects (62 cwnd,545 flight).
+- 48/24 finite1600kbps bottleneck: 886/3200 received, 2142 host rejects (27 cwnd,2115 flight), 177 proxy bottleneck drops.
+- Reliable input probes171/171 delivered all nine cases; no invalid or duplicate PCM payload. No control/peer/DTLS rejects in these particular synthetic runs. No video load or physical audio device. This is verified reproducible transport behavior, not proof of Viktor's actual WAN loss, audible quality or constant audio latency. Physical validation should use prior 44.1/16 Robust profile first, then Balanced/Low if clean.
