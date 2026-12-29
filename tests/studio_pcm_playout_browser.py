@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Actual Chromium OfflineAudioContext/AudioWorklet PCM stereo regression.
+
+Pure synthetic integer packets, no microphone/speaker, no production app.
+Only loopback HTTP and isolated headless Chrome.
+"""
+from __future__ import annotations
+import argparse
+import http.server
+import json
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from e2e.smoke.cdp import CDPClient
+from e2e.smoke.web_harness import find_chrome, launch_chrome
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULES = {"/web/pcm-audio-wire.js", "/web/studio-pcm-playout-worklet.js"}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/":
+            data, kind = b"<!doctype html><title>Studio PCM offline playout</title>", "text/html"
+        elif self.path in MODULES:
+            data, kind = (ROOT / self.path.lstrip("/")).read_bytes(), "text/javascript"
+        elif self.path == "/favicon.ico":
+            data, kind = b"", "image/x-icon"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+JS = r"""
+(async ({rate,bits,enabled}) => {
+  const format={rate,bits}, scale=bits === 16 ? 32768 : 8388608;
+  const frames=120, length=3*frames+64;
+  const packet=i=>({
+    format, sequence:(0xffffffff+i)>>>0,
+    frameStart:BigInt.asUintN(64,0xffffffffffffff88n + BigInt(i*frames)),
+    samples:Int32Array.from({length:2*frames},(_,j)=>j===0?-scale:j===1?scale-1:
+      (i*43+j*7)%1000-500),
+  });
+  const p0=packet(0), p2=packet(2);
+  const ctx=new OfflineAudioContext(2,length,rate);
+  if (!ctx.audioWorklet) throw new Error('Offline AudioWorklet unsupported');
+  await ctx.audioWorklet.addModule('/web/studio-pcm-playout-worklet.js');
+  const node=new AudioWorkletNode(ctx,'studio-pcm-playout',{
+    numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],
+    processorOptions:{format,authorized:enabled,target:2,capacity:8,initialPackets:[p2,p0]},
+  });
+  node.connect(ctx.destination);
+  const actual=await ctx.startRendering();
+  if (actual.numberOfChannels!==2 || actual.sampleRate!==rate || actual.length!==length)
+    throw new Error('Unexpected rendered buffer format');
+  let nonzero=0;
+  for(let ch=0;ch<2;ch++){
+    const data=actual.getChannelData(ch);
+    for(let i=0;i<length;i++){
+      let expected=0;
+      if(enabled){
+        if(i<frames) expected=p0.samples[i*2+ch]/scale;
+        else if(i>=2*frames&&i<3*frames) expected=p2.samples[(i-2*frames)*2+ch]/scale;
+      }
+      if(data[i]!==expected) throw new Error('PCM render mismatch at '+i+'/'+ch+': '+data[i]+' expected '+expected);
+      if(data[i]!==0) nonzero++;
+    }
+  }
+  return {rate,bits,enabled,channels:actual.numberOfChannels,frames:actual.length,nonzero};
+})
+"""
+
+
+def main() -> int:
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--chrome")
+    args=parser.parse_args()
+    chrome=find_chrome(args.chrome)
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    server_thread=threading.Thread(target=server.serve_forever,daemon=True)
+    server_thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio-pcm-offline-",ignore_cleanup_errors=True) as td:
+            proc,ws_url=launch_chrome(chrome,Path(td))
+            cdp=None
+            try:
+                cdp=CDPClient(ws_url, timeout=30.0, handshake_timeout=15.0)
+                target_id=cdp.call("Target.createTarget",{"url":"about:blank"})["targetId"]
+                sid=cdp.call("Target.attachToTarget",{"targetId":target_id,"flatten":True})["sessionId"]
+                cdp.call("Page.enable",session_id=sid)
+                cdp.call("Runtime.enable",session_id=sid)
+                cdp.call("Page.navigate",{"url":f"http://127.0.0.1:{server.server_port}/"},session_id=sid)
+                deadline=time.monotonic()+10
+                while time.monotonic()<deadline:
+                    try:
+                        if cdp.evaluate("document.title==='Studio PCM offline playout'",sid):
+                            break
+                    except RuntimeError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    raise RuntimeError("Offline fixture page failed to load")
+                scenarios=[(r,b,True) for r in (44100,48000) for b in (16,24)] + [(48000,24,False)]
+                for rate,bits,enabled in scenarios:
+                    cfg=json.dumps({"rate":rate,"bits":bits,"enabled":enabled})
+                    result=cdp.evaluate(f"({JS})({cfg})",sid,timeout=30.0)
+                    print("Offline AudioWorklet:",result)
+            finally:
+                if cdp:
+                    try:
+                        cdp.call("Browser.close",timeout=3.0)
+                    except (RuntimeError,TimeoutError):
+                        pass
+                    cdp.close()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+    print("Studio synthetic OfflineAudioContext/AudioWorklet playout: PASS (5 profiles/states)")
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

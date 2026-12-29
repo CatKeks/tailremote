@@ -2,7 +2,7 @@ name: Studio development builds
 
 on:
   push:
-    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core, studio-pcm-native-queue]
+    branches: [studio, studio-pcm-contract, studio-pcm-rx-gate, studio-pcm-duplex-transport, studio-pcm-capture-core, studio-pcm-native-queue, studio-pcm-browser-playout]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   web-and-wire:
-    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
+    if: github.ref == 'refs/heads/studio' || github.ref == 'refs/heads/studio-pcm-contract' || github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -35,9 +35,12 @@ jobs:
           cc -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/media/pcm/pcm_wire.c -o "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/tr-studio-pcm-wire-san"
           python3 tests/web_smoke.py
+      - name: Chromium OfflineAudioContext Studio PCM AudioWorklet
+        if: github.ref == 'refs/heads/studio-pcm-browser-playout'
+        run: python3 tests/studio_pcm_playout_browser.py
 
   native-capture-core:
-    if: github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
+    if: github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -56,7 +59,7 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/pcm-capture-tsan"
 
   tailrtc-transport:
-    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue'
+    if: github.ref == 'refs/heads/studio-pcm-rx-gate' || github.ref == 'refs/heads/studio-pcm-duplex-transport' || github.ref == 'refs/heads/studio-pcm-capture-core' || github.ref == 'refs/heads/studio-pcm-native-queue' || github.ref == 'refs/heads/studio-pcm-browser-playout'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
