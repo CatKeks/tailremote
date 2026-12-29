@@ -303,7 +303,17 @@ func runCase(ca scenario,seconds int)(result,error){
 func main(){
 	seconds:=flag.Int("seconds",8,"synthetic duration per case (1-30 seconds)")
 	quick:=flag.Bool("quick",false,"only local and reordered no-loss cases")
+	worker:=flag.String("aoo-worker","","run the isolated AOO bridge executable instead of raw PCM cases")
 	flag.Parse()
+	if *worker!="" {
+		for i,c:=range secureCases{
+			if *quick&&i!=0&&i!=2{continue}
+			r,err:=runSecureCase(c,*seconds,*worker)
+			b,_:=json.Marshal(r);fmt.Println("AOO_SECURE",string(b))
+			if err!=nil{fmt.Fprintln(os.Stderr,c.Name,err);os.Exit(1)}
+		}
+		return
+	}
 	for i,c:=range scenarios{
 		if *quick&&i!=0&&i!=4{continue}
 		r,err:=runCase(c,*seconds)
