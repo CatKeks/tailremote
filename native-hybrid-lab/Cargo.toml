@@ -12,6 +12,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 h264-fixture = ["dep:openh264"]
 loopback = ["h264-fixture", "dep:ring"]
+mac-native-viewer = ["loopback"]
 
 [[bin]]
 name = "tailremote-loopback-host"
@@ -21,7 +22,7 @@ required-features = ["loopback"]
 [[bin]]
 name = "tailremote-mac-native-lab"
 path = "src/bin/mac_viewer.rs"
-required-features = ["loopback"]
+required-features = ["mac-native-viewer"]
 
 [dependencies]
 openh264 = { version = "=0.9.10", optional = true }

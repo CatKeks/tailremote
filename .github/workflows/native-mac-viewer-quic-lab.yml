@@ -40,7 +40,7 @@ jobs:
           rustc -Vv | tee ../ci-reports/rust-platform.txt
           cargo fetch --locked
           cargo test --locked --release --features loopback --lib -- --nocapture | tee ../ci-reports/rust-unit.log
-          cargo build --locked --release --features loopback --bin tailremote-loopback-host --bin tailremote-mac-native-lab
+          cargo build --locked --release --features mac-native-viewer --bin tailremote-loopback-host --bin tailremote-mac-native-lab
           for bin in tailremote-loopback-host tailremote-mac-native-lab; do
             file "target/release/$bin" | tee "../ci-reports/$bin-architecture.txt"
             otool -L "target/release/$bin" | tee "../ci-reports/$bin-linked-libs.txt"

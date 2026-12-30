@@ -15,10 +15,10 @@ clang++ -std=c++17 -O2 -Wall -Wextra -mmacosx-version-min=13.0 -c native-hybrid-
 ar rcs native-hybrid-lab/mac-native/build/libtrv_mac_native.a native-hybrid-lab/mac-native/build/viewer.o
 cd native-hybrid-lab
 export RUSTFLAGS="-L native=$PWD/mac-native/build"
-cargo build --locked --release --features loopback --bin tailremote-loopback-host --bin tailremote-mac-native-lab
+cargo build --locked --release --features mac-native-viewer --bin tailremote-loopback-host --bin tailremote-mac-native-lab
 target/release/tailremote-mac-native-lab "$PWD/target/release/tailremote-loopback-host" /tmp/tailremote-mac-report
 ```
 
 CI runs on macOS 15 ARM64/x86_64; the 13.0 minimum is checked in load commands, not proof of actual Ventura runtime. This is not a distributable signed viewer. It must still be integrated into a native window and actual device routing with consent, plus physical Intel Mac and real network tests. No recording or talkback is added here.
 
-Only the explicit lab CLI enables the renderer; no installed application entry point changes.
+Only the explicit lab CLI enables the renderer; no installed application entry point changes. Its `mac-native-viewer` feature leaves the existing `loopback` build/test entry points independent of the Apple platform bridge.
