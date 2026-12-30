@@ -363,7 +363,10 @@ async fn viewer_session(mat:auth::Material,addr:std::net::SocketAddr,pid:u32,pol
  let mut dispatcher=Dispatcher::new_with_limits(meta,adapter::DispatchLimits::localhost_catchup(),move||Box::new(HashSink{inner:f(meta),shared:sh,digest:Some(Context::new(&SHA256))})).map_err(|e|anyhow!(e))?;
  let h=dispatcher.handle();let mut stale=false;
  if let Some((g,e))=prior{let mut a=AudioMeta::new(meta,0,0,PCM_FRAMES as u32,0,Quality::Direct);a.generation=g;a.epoch=e;
-  stale=h.push_audio(a,vec![0;PCM_FRAMES*4])==PushResult::Stale;if !stale{bail!("stale generation accepted")}}
+  let stale_audio=h.push_audio(a,vec![0;PCM_FRAMES*4])==PushResult::Stale;
+  let mut v=VideoMeta::new(meta,0,0,true,true);v.generation=g;v.epoch=e;
+  let stale_video=h.push_video(v,vec![0,0,0,1,5,0x80])==PushResult::Stale;
+  stale=stale_audio&&stale_video;if !stale{bail!("stale audio or video generation accepted")}}
  let s=policy.session(epoch);
  let mut rx=receiver::Receiver::new_network(s,lookahead)?;rx.attach_network_adapter(h.clone());let rx=Arc::new(Mutex::new(rx));
  // Authorization only after renderer ready, Dispatcher::begin accepted, and
@@ -381,7 +384,9 @@ async fn viewer_session(mat:auth::Material,addr:std::net::SocketAddr,pid:u32,pol
  rx.lock().unwrap().finish_playout()?;
  let _=dispatcher.stop(0);
  let media_eos_at_us=origin.elapsed().as_micros() as u64;
- let closed=h.push_audio(AudioMeta::new(meta,0,0,PCM_FRAMES as u32,0,Quality::Direct),vec![0;PCM_FRAMES*4])==PushResult::Closed;
+ let closed_audio=h.push_audio(AudioMeta::new(meta,0,0,PCM_FRAMES as u32,0,Quality::Direct),vec![0;PCM_FRAMES*4])==PushResult::Closed;
+ let closed_video=h.push_video(VideoMeta::new(meta,0,0,true,true),vec![0,0,0,1,5,0x80])==PushResult::Closed;
+ let closed=closed_audio&&closed_video;
  recv.await?;let host=timeout(Duration::from_secs(3),status).await???;
  let (stats,adapter_rx)={let mut r=rx.lock().unwrap();(r.finish([NONE;2])?,r.adapter_stats().ok_or_else(||anyhow!("network adapter stats"))?)};
  let late_collection_done_at_us=origin.elapsed().as_micros() as u64;
