@@ -113,21 +113,30 @@ jobs:
           foreach ($name in @("quic-pcm","quic-hybrid")) {
             $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path "ci-reports/$name.bmp").Path)
             if ($bmp.Width -lt 1000 -or $bmp.Height -lt 600) { throw "Small screenshot" }
-            # Check actual client stage pixels, not just colored UI chrome.
-            $colors = New-Object 'System.Collections.Generic.HashSet[Int32]'
+            # Match the actual four captured colors in spatial quadrants.
+            # An earlier moving-color-bars test expected sixteen colors but
+            # this fixture intentionally paints four flat colors, and its
+            # actual rendered image had twelve distinct sampled values.
+            $paletteA=@([System.Drawing.Color]::FromArgb(240,25,40),[System.Drawing.Color]::FromArgb(22,220,40),[System.Drawing.Color]::FromArgb(35,45,230),[System.Drawing.Color]::FromArgb(238,220,30))
+            $paletteB=@([System.Drawing.Color]::FromArgb(20,215,220),[System.Drawing.Color]::FromArgb(230,25,220),[System.Drawing.Color]::FromArgb(225,225,225),[System.Drawing.Color]::FromArgb(230,105,20))
+            $matchA=New-Object 'int[]' 4; $matchB=New-Object 'int[]' 4
             $total=0; $chromatic=0
             for ($yy=100; $yy -lt $bmp.Height-100; $yy+=8) {
               for ($xx=200; $xx -lt $bmp.Width-200; $xx+=8) {
                 $p=$bmp.GetPixel($xx,$yy);$total++
                 if (([Math]::Max($p.R,[Math]::Max($p.G,$p.B))-[Math]::Min($p.R,[Math]::Min($p.G,$p.B))) -gt 25) {$chromatic++}
-                $null=$colors.Add([int]($p.ToArgb()))
+                $q=0; if ($xx -ge $bmp.Width/2) {$q+=1}; if ($yy -ge $bmp.Height/2) {$q+=2}
+                $a=$paletteA[$q]; $b=$paletteB[$q]
+                if ([Math]::Abs([int]$p.R-[int]$a.R) -le 50 -and [Math]::Abs([int]$p.G-[int]$a.G) -le 50 -and [Math]::Abs([int]$p.B-[int]$a.B) -le 50) {$matchA[$q]++}
+                if ([Math]::Abs([int]$p.R-[int]$b.R) -le 50 -and [Math]::Abs([int]$p.G-[int]$b.G) -le 50 -and [Math]::Abs([int]$p.B-[int]$b.B) -le 50) {$matchB[$q]++}
               }
             }
             $ratio=$chromatic/[Math]::Max(1,$total)
-            Write-Host "Stage screenshot $name chromatic=$ratio distinct=$($colors.Count)"
+            $minA=($matchA | Measure-Object -Minimum).Minimum; $minB=($matchB | Measure-Object -Minimum).Minimum
+            Write-Host "Stage screenshot $name chromatic=$ratio total=$total matchedA=$($matchA -join ',') matchedB=$($matchB -join ',')"
             $bmp.Save((Join-Path (Get-Location) "ci-reports/$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
             $bmp.Dispose()
-            if ($ratio -lt 0.1 -or $colors.Count -lt 16) { throw "Central rendered video screenshot lacks captured synthetic quadrants" }
+            if ($ratio -lt 0.4 -or [Math]::Max($minA,$minB) -lt $total*0.10) { throw "Actual rendered screenshot does not match all four quadrants of a captured source pattern" }
           }
       - name: Authenticated revoke and close visibly clear the Win32 source, PCM continues
         shell: pwsh
