@@ -23,9 +23,15 @@ impl Mode {
 }
 #[derive(Default)]
 pub struct State{
- pub active:bool,pub stopping:bool,pub latest:Option<Bytes>,
+ pub active:bool,pub stopping:bool,pub latest:Option<Bytes>,latest_when:Option<Instant>,
  pub generation:u64,pub sequence:u64,pub timestamp:u64,pub acquired:u64,
  pub mask:u32,pub stop_verified:bool,pub failure:Option<String>,
+}
+impl State{
+ // A still-open local fixture is not permission to replay an indefinitely
+ // stale image if its helper becomes blocked. On timeout, drop video rather
+ // than fill gaps with synthetic substitutes or another source.
+ pub fn fresh(&self)->bool{self.active&&!self.stopping&&self.latest_when.is_some_and(|t|t.elapsed()<=Duration::from_millis(650))}
 }
 struct ChildGuard(Child);
 impl Drop for ChildGuard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
@@ -62,7 +68,7 @@ fn perform(mode:Mode,shared:&Arc<Mutex<State>>)->Result<()>{
   {
    let mut x=shared.lock().unwrap();x.acquired=u64::from(n);x.generation=g;x.sequence=s;x.timestamp=t;x.mask=mask;
    if x.stopping{break}
-   x.active=true;x.latest=Some(Bytes::from(au));
+   x.active=true;x.latest=Some(Bytes::from(au));x.latest_when=Some(Instant::now());
   }
   let until=Instant::now()+Duration::from_millis(180);
   while Instant::now()<until&&!shared.lock().unwrap().stopping{thread::sleep(Duration::from_millis(10));}
@@ -86,7 +92,7 @@ impl Source{
   let state=Arc::new(Mutex::new(State::default()));let shared=state.clone();
   let worker=thread::Builder::new().name("wgc-mf-fixture-reader".into()).spawn(move||{
    if let Err(e)=perform(mode,&shared){
-    let mut x=shared.lock().unwrap();x.active=false;x.latest=None;x.failure=Some(format!("{e:#}"));
+    let mut x=shared.lock().unwrap();x.active=false;x.latest=None;x.latest_when=None;x.failure=Some(format!("{e:#}"));
    }
   })?;
   let mut source=Self{state,thread:Some(worker)};
@@ -95,7 +101,7 @@ impl Source{
    {
     let x=source.state.lock().unwrap();
     if let Some(e)=&x.failure{bail!("WGC helper preflight: {e}")}
-    if x.active&&x.latest.is_some(){break}
+    if x.fresh()&&x.latest.is_some(){break}
    }
    if Instant::now()>deadline{source.disable();bail!("WGC fixture preflight timeout")}
    thread::sleep(Duration::from_millis(10));
@@ -103,7 +109,7 @@ impl Source{
   Ok(source)
  }
  pub fn disable(&mut self){
-  let mut x=self.state.lock().unwrap();x.stopping=true;x.active=false;x.latest=None;
+  let mut x=self.state.lock().unwrap();x.stopping=true;x.active=false;x.latest=None;x.latest_when=None;
  }
  pub fn finish(&mut self)->Result<()>{
   self.disable();

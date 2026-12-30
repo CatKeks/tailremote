@@ -232,7 +232,7 @@ pub async fn host_from_pipe()->Result<()>{
    queue.enqueue_audio(wire::make(s,Kind::Opus,opus_seq,opus_seq,0,1,&body),!omit);opus_seq+=1;
   }}
   while frame_seq<s.seconds*FPS&&s.stamp(Kind::Video,vid_seq,frame_seq)<=now{
-   let captured=if let Some(c)=&capture{let x=c.state.lock().unwrap();if x.active{ x.latest.clone() }else{None}}else{Some(video[frame_seq as usize].clone())};
+   let captured=if let Some(c)=&capture{let x=c.state.lock().unwrap();if x.fresh(){ x.latest.clone() }else{None}}else{Some(video[frame_seq as usize].clone())};
    let Some(au)=captured else{frame_seq+=1;continue};
    let frags=au.len().div_ceil(wire::MAX_BODY) as u16;
    host.max_fragments=host.max_fragments.max(u64::from(frags));let mut group=Vec::with_capacity(frags as usize);
@@ -241,7 +241,7 @@ pub async fn host_from_pipe()->Result<()>{
   }
   for _ in 0..12{let Some(p)=queue.poll(now,server.datagram_send_buffer_space())else{break};
    if p.kind==Kind::Video{if let Some(c)=&capture{let x=c.state.lock().unwrap();
-    if !x.active||x.stopping{host.capture_video_purged+=1+queue.discard_video();continue}
+    if !x.fresh(){host.capture_video_purged+=1+queue.discard_video();continue}
     let ok=server.send_datagram(p.data.clone()).is_ok();if ok&&host.capture_stop_us>0{host.capture_late_sent+=1}queue.account(&p,now,ok);continue
    }}
    let ok=server.send_datagram(p.data.clone()).is_ok();queue.account(&p,now,ok); }
