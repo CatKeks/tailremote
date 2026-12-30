@@ -39,7 +39,7 @@ jobs:
           export RUSTFLAGS="-L native=$PWD/mac-native/build"
           rustc -Vv | tee ../ci-reports/rust-platform.txt
           cargo fetch --locked
-          cargo test --locked --release --features loopback --lib
+          cargo test --locked --release --features loopback --lib -- --nocapture | tee ../ci-reports/rust-unit.log
           cargo build --locked --release --features loopback --bin tailremote-loopback-host --bin tailremote-mac-native-lab
           for bin in tailremote-loopback-host tailremote-mac-native-lab; do
             file "target/release/$bin" | tee "../ci-reports/$bin-architecture.txt"
@@ -54,7 +54,7 @@ jobs:
           PY
           done
           target/release/tailremote-mac-native-lab "$PWD/target/release/tailremote-loopback-host" "$PWD/../ci-reports" \
-            | tee ../ci-reports/native-transport-output.log
+            2>&1 | tee ../ci-reports/native-transport-output.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
