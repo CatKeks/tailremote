@@ -93,7 +93,8 @@ The interface is an actual Win32 renderer, not an image pasted into the app.
 CI builds the existing native viewer and Rust shell, exercises real rendered
 hit targets for focus/gallery and the source dropdown, checks that opening and
 choosing the menu does not resize the decoder child or unmute Talkback, verifies
-camera tile visibility and captures exact client screenshots. The controlled
+camera tile visibility and captures exact client screenshots. The 2x2 gallery contains two explicitly marked CI-only camera-off fixtures;
+normal local demo shows zero fabricated peers. The controlled
 CI input label is marked as a fixture and no runner hardware is enumerated.
 The 1024×768 runs at 125/150% use a CI-only layout-scale override; they are not
 claims of a physical monitor DPI test. Core layout tests cover every combination

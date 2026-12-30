@@ -1,0 +1,236 @@
+name: Native Studio Room (Media-first UI)
+
+on:
+  push:
+    branches:
+      - native-studio-room-media-first-ui
+    paths:
+      - 'native-viewer/windows/**'
+      - '.github/workflows/native-studio-room-media-first-ui.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke-studio-shell:
+    name: MSVC x64 + Rust Studio Shell v2 (external_hwnd), Regression Tests & Portable Artifact
+    if: github.ref == 'refs/heads/native-studio-room-media-first-ui'
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Configure and build C++ Core, C ABI DLL, CLI & C/C++ Tests (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -S native-viewer/windows -B build-native-viewer `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
+          cmake --build build-native-viewer --config Release --parallel
+
+      - name: Run CTest regression suite (C++ unit/window/smoke + pure C11 ABI)
+        shell: pwsh
+        run: |
+          ctest --test-dir build-native-viewer -C Release --output-on-failure
+
+      - name: Build and run Rust FFI smoke regression harness
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          $releaseDir = (Resolve-Path "build-native-viewer\Release").Path
+          $env:TRV_LIB_DIR = $releaseDir
+          cargo build --release --manifest-path "native-viewer\windows\rust-ffi-smoke\Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "Rust FFI smoke build failed" }
+          $env:PATH = "$releaseDir;$env:PATH"
+          & "native-viewer\windows\rust-ffi-smoke\target\release\tailremote-rust-ffi-smoke.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Rust FFI smoke failed" }
+
+      - name: Run studio-ui-core unit tests (v2 flow, 1280x800/1200x700/1024x768 DPI layouts, meters)
+        shell: pwsh
+        run: |
+          $releaseDir = (Resolve-Path "build-native-viewer\Release").Path
+          $env:TRV_LIB_DIR = $releaseDir
+          cargo test --manifest-path "native-viewer\windows\studio-shell\studio-ui-core\Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "studio-ui-core tests failed" }
+
+      - name: Build Native Rust Studio Shell v2 (studio-shell-win32)
+        shell: pwsh
+        run: |
+          $releaseDir = (Resolve-Path "build-native-viewer\Release").Path
+          $env:TRV_LIB_DIR = $releaseDir
+          cargo build --release --manifest-path "native-viewer\windows\studio-shell\Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "studio-shell-win32 build failed" }
+
+      - name: Run Studio Shell v2 external-HWND integration smoke & capture all 6 screen states
+        shell: pwsh
+        run: |
+          $releaseDir = (Resolve-Path "build-native-viewer\Release").Path
+          $env:PATH = "$releaseDir;$env:PATH"
+          $shellExe = "native-viewer\windows\studio-shell\target\release\tailremote-studio-shell.exe"
+          if (-not (Test-Path -LiteralPath $shellExe)) {
+            throw "Studio shell binary not found: $shellExe"
+          }
+          New-Item -ItemType Directory -Force -Path "ci-reports" | Out-Null
+
+          & $shellExe `
+            --ci-smoke `
+            --width 1280 `
+            --height 800 `
+            --duration-sec 2 `
+            --json-report "ci-reports\studio-ci-smoke.json" `
+            --capture-home "ci-reports\studio-home.bmp" `
+            --capture-preflight "ci-reports\studio-preflight.bmp" `
+            --capture-invite "ci-reports\studio-invite.bmp" `
+            --capture-session-collapsed "ci-reports\studio-session-collapsed.bmp" `
+            --capture-mixer-expanded "ci-reports\studio-mixer-expanded.bmp" `
+            --capture-gallery "ci-reports\studio-gallery.bmp" `
+            --capture-input-menu "ci-reports\studio-input-menu.bmp" `
+            --capture-settings "ci-reports\studio-settings.bmp"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Studio shell v2 external-HWND smoke failed with exit code $LASTEXITCODE"
+          }
+
+          $json = Get-Content -LiteralPath "ci-reports\studio-ci-smoke.json" -Raw | ConvertFrom-Json
+          if ($json.external_hwnd_embedded -ne $true) { throw "Expected external_hwnd_embedded=true" }
+          if ($json.physical_hw_verified -ne $false) { throw "CI runner must not report physical_hw_verified=true" }
+          if ($json.pass1_audio_frames_rendered -le 0 -or $json.pass2_audio_frames_rendered -le 0) {
+            throw "Expected non-zero audio frames in both initial and restarted studio sessions"
+          }
+          Write-Host "Studio Shell v2 CI Smoke OK: CPU=$($json.cpu_percent)%, RAM=$($json.working_set_mb)MB (priv=$($json.private_bytes_mb)MB), close=$($json.close_duration_ms)ms, redraws=$($json.ui_redraw_count), decode_p50=$($json.decode_p50_us)us, render_p50=$($json.render_p50_us)us"
+
+          # Explicit simulated layout-scale checks at compact 1024x768. The
+          # actual platform DPI remains runner-defined; core tests cover all
+          # combinations of sizes and 100/125/150%.
+          foreach ($dpi in @(125, 150)) {
+            & $shellExe --ci-smoke --width 1024 --height 768 --ci-layout-dpi $dpi --duration-sec 2 `
+              --json-report "ci-reports\studio-compact-$dpi.json" `
+              --capture-gallery "ci-reports\studio-gallery-$dpi.bmp" `
+              --capture-input-menu "ci-reports\studio-input-menu-$dpi.bmp"
+            if ($LASTEXITCODE -ne 0) { throw "Compact Studio smoke failed at simulated DPI $dpi" }
+          }
+
+          Add-Type -AssemblyName System.Drawing
+          $shots = @(
+            @{ Bmp = "ci-reports\studio-home.bmp";              Png = "ci-reports\studio-home.png";              MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-preflight.bmp";         Png = "ci-reports\studio-preflight.png";         MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-invite.bmp";            Png = "ci-reports\studio-invite.png";            MinW = 360;  MinH = 180 },
+            @{ Bmp = "ci-reports\studio-session-collapsed.bmp"; Png = "ci-reports\studio-session-collapsed.png"; MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-mixer-expanded.bmp";    Png = "ci-reports\studio-mixer-expanded.png";    MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-gallery.bmp"; Png = "ci-reports\studio-gallery.png"; MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-input-menu.bmp"; Png = "ci-reports\studio-input-menu.png"; MinW = 1000; MinH = 600 },
+            @{ Bmp = "ci-reports\studio-gallery-125.bmp"; Png = "ci-reports\studio-gallery-125.png"; MinW = 1000; MinH = 700 },
+            @{ Bmp = "ci-reports\studio-input-menu-125.bmp"; Png = "ci-reports\studio-input-menu-125.png"; MinW = 1000; MinH = 700 },
+            @{ Bmp = "ci-reports\studio-gallery-150.bmp"; Png = "ci-reports\studio-gallery-150.png"; MinW = 1000; MinH = 700 },
+            @{ Bmp = "ci-reports\studio-input-menu-150.bmp"; Png = "ci-reports\studio-input-menu-150.png"; MinW = 1000; MinH = 700 },
+            @{ Bmp = "ci-reports\studio-settings.bmp";          Png = "ci-reports\studio-settings.png";          MinW = 540;  MinH = 380 }
+          )
+          foreach ($s in $shots) {
+            if (-not (Test-Path -LiteralPath $s.Bmp)) {
+              throw "Expected screenshot BMP missing: $($s.Bmp)"
+            }
+            $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $s.Bmp).Path)
+            $w = $bmp.Width; $h = $bmp.Height
+            # Independent CI pixel-variation check (guards against blank/solid-black PNG captures)
+            $nonBlack = 0; $total = 0; $lumaSum = 0.0; $lumaSq = 0.0
+            $buckets = New-Object 'bool[]' 32
+            for ($yy = 0; $yy -lt $h; $yy += 4) {
+              for ($xx = 0; $xx -lt $w; $xx += 4) {
+                $px = $bmp.GetPixel($xx, $yy)
+                if ($px.R -gt 4 -or $px.G -gt 4 -or $px.B -gt 4) { $nonBlack++ }
+                $luma = (0.299 * $px.R) + (0.587 * $px.G) + (0.114 * $px.B)
+                $lumaSum += $luma
+                $lumaSq += ($luma * $luma)
+                $bIdx = [Math]::Min(31, [int]($luma / 8.0))
+                $buckets[$bIdx] = $true
+                $total++
+              }
+            }
+            $nonBlackRatio = if ($total -gt 0) { $nonBlack / $total } else { 0.0 }
+            $mean = if ($total -gt 0) { $lumaSum / $total } else { 0.0 }
+            $variance = if ($total -gt 0) { [Math]::Max(0.0, ($lumaSq / $total) - ($mean * $mean)) } else { 0.0 }
+            $stdDev = [Math]::Sqrt($variance)
+            $distinctBuckets = ($buckets | Where-Object { $_ }).Count
+
+            $pngFull = Join-Path (Get-Location) $s.Png
+            $bmp.Save($pngFull, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            Remove-Item -LiteralPath $s.Bmp -Force
+            $pngBytes = (Get-Item -LiteralPath $pngFull).Length
+
+            if ($w -lt $s.MinW -or $h -lt $s.MinH) {
+              throw "Captured screenshot $($s.Png) unexpectedly small: ${w}x${h}"
+            }
+            if ($nonBlackRatio -lt 0.05 -or $distinctBuckets -lt 4 -or $stdDev -lt 4.0 -or $pngBytes -lt 2048) {
+              throw "Blank or low-variation screenshot detected for $($s.Png): bytes=$pngBytes, nonBlack=$([Math]::Round($nonBlackRatio,3)), buckets=$distinctBuckets, stdDev=$([Math]::Round($stdDev,2))"
+            }
+            Write-Host "Verified non-blank screenshot $($s.Png): ${w}x${h}, bytes=$pngBytes, nonBlack=$([Math]::Round($nonBlackRatio,3)), buckets=$distinctBuckets, stdDev=$([Math]::Round($stdDev,2))"
+          }
+
+      - name: Run CLI benchmark regression smoke (windowed WARP + headless)
+        shell: pwsh
+        run: |
+          $exe = "build-native-viewer\Release\tailremote-native-viewer.exe"
+          & $exe --ci-smoke --windowed --force-warp --duration-sec 1 --audio-rate 48000 --audio-bits 24 --json-report "ci-reports\cli-smoke-windowed-warp.json"
+          if ($LASTEXITCODE -ne 0) { throw "CLI windowed WARP smoke failed" }
+          & $exe --ci-smoke --audio-rate 44100 --audio-bits 16 --json-report "ci-reports\cli-smoke-44k1-16bit.json"
+          if ($LASTEXITCODE -ne 0) { throw "CLI headless 44.1k/16-bit smoke failed" }
+
+      - name: Package portable Studio Shell v2 ZIP and SHA256
+        shell: pwsh
+        run: |
+          $stageDir = "dist-studio-shell\stage"
+          $zipPath = "dist-studio-shell\tailremote-studio-shell-windows-x64.zip"
+          $shaPath = "dist-studio-shell\tailremote-studio-shell-windows-x64.zip.sha256"
+
+          New-Item -ItemType Directory -Force -Path "$stageDir\include\tailremote_viewer" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stageDir\ci-reports" | Out-Null
+
+          Copy-Item "native-viewer\windows\studio-shell\target\release\tailremote-studio-shell.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote_native_viewer.dll" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote_native_viewer.lib" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote-native-viewer.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote-viewer-tests.exe" $stageDir
+          Copy-Item "build-native-viewer\Release\tailremote-c-abi-tests.exe" $stageDir
+          Copy-Item "native-viewer\windows\rust-ffi-smoke\target\release\tailremote-rust-ffi-smoke.exe" $stageDir
+
+          Copy-Item "native-viewer\windows\include\tailremote_viewer\viewer_c_abi.h" "$stageDir\include\tailremote_viewer"
+          Copy-Item "native-viewer\windows\include\tailremote_viewer\viewer_synthetic_c_abi.h" "$stageDir\include\tailremote_viewer"
+
+          Copy-Item "native-viewer\windows\studio-shell\README.md" "$stageDir\STUDIO_SHELL_README.md"
+          Copy-Item "native-viewer\windows\studio-shell\TRANSPORT_BOUNDARY.md" "$stageDir\TRANSPORT_BOUNDARY.md"
+          Copy-Item "native-viewer\windows\README.md" $stageDir
+          Copy-Item "native-viewer\windows\run-local-benchmark.ps1" $stageDir
+          Copy-Item "LICENSE" $stageDir
+          Copy-Item "THIRD_PARTY_LICENSES.md" $stageDir
+          Copy-Item "ci-reports\*" "$stageDir\ci-reports"
+
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  tailremote-studio-shell-windows-x64.zip" | Out-File -FilePath $shaPath -Encoding ascii -NoNewline
+          Write-Host "Packaged $zipPath (SHA256: $hash)"
+
+      - name: Upload portable Studio Shell v2 artifact (ZIP + SHA256 + 6 CI screenshots)
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tailremote-studio-shell-windows-x64
+          path: |
+            dist-studio-shell/tailremote-studio-shell-windows-x64.zip
+            dist-studio-shell/tailremote-studio-shell-windows-x64.zip.sha256
+            ci-reports/studio-ci-smoke.json
+            ci-reports/studio-home.png
+            ci-reports/studio-preflight.png
+            ci-reports/studio-invite.png
+            ci-reports/studio-session-collapsed.png
+            ci-reports/studio-mixer-expanded.png
+            ci-reports/studio-settings.png
+            ci-reports/studio-gallery*.png
+            ci-reports/studio-input-menu*.png
+            ci-reports/studio-compact-*.json
+          if-no-files-found: error

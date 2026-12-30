@@ -219,7 +219,6 @@ enum ToolbarIcon {
     Camera,
     Mixer,
     Invite,
-    Settings,
     End,
 }
 
@@ -285,11 +284,6 @@ fn draw_toolbar_icon(hdc: HDC, cx: i32, cy: i32, sz: i32, icon: ToolbarIcon, col
                 LineTo(hdc, cx + 8, cy - 2);
                 MoveToEx(hdc, cx + 6, cy - 4, &mut pt);
                 LineTo(hdc, cx + 6, cy + 1);
-            }
-            ToolbarIcon::Settings => {
-                // Clean octagonal gear ring + center dot
-                draw_border(hdc, Rect::new(cx - half + 1, cy - half + 1, (half - 1) * 2, (half - 1) * 2), color);
-                draw_border(hdc, Rect::new(cx - 2, cy - 2, 4, 4), color);
             }
             ToolbarIcon::End => {
                 // Phone handset silhouette, with red reserved for Leave.
@@ -572,7 +566,9 @@ fn paint_preflight(
     let tb_r = Rect::new(val_x, y, val_w, row_h);
     fill_rect(hdc, tb_r, palette::BG_INPUT);
     draw_border(hdc, tb_r, palette::BORDER_SUBTLE);
-    draw_text(hdc, tb_r.inset(s(8)), "Off — microphone capture disabled in prototype", fonts.body, palette::TEXT_MUTED, DT_LEFT);
+    draw_text(hdc, tb_r.inset(s(8)),&app.input_preference_label(1),fonts.body,palette::TEXT_SECONDARY,DT_LEFT);
+    draw_chevron(hdc,tb_r.right()-s(14),tb_r.y+tb_r.h/2,false,palette::TEXT_SECONDARY);
+    hits.push(HitTarget{rect:tb_r,kind:HitKind::Action(UiAction::ToggleSourceMenu(1))});
     y += row_h + gap;
 
     // Row 2: Speaker Output (honest WASAPI vs Null CI label!)
@@ -597,7 +593,9 @@ fn paint_preflight(
     let daw_r = Rect::new(val_x, y, val_w, row_h);
     fill_rect(hdc, daw_r, palette::BG_ELEVATED);
     draw_border(hdc, daw_r, palette::ACCENT_TEAL_BORDER);
-    draw_text(hdc, daw_r.inset(s(8)), "Local Synthetic PCM (FFI Demo — no capture)", fonts.body, palette::TEXT_PRIMARY, DT_LEFT);
+    draw_text(hdc,daw_r.inset(s(8)),&app.input_preference_label(2),fonts.body,palette::TEXT_PRIMARY,DT_LEFT);
+    draw_chevron(hdc,daw_r.right()-s(14),daw_r.y+daw_r.h/2,false,palette::TEXT_SECONDARY);
+    hits.push(HitTarget{rect:daw_r,kind:HitKind::Action(UiAction::ToggleSourceMenu(2))});
     y += row_h + s(14);
 
     // Advanced section
@@ -699,6 +697,11 @@ fn paint_preflight(
         palette::TEXT_MUTED,
         DT_LEFT,
     );
+    if let Some(id) = app.source_menu {
+        if id==1 || id==2 {
+            paint_source_popup(hdc,fonts,bi,dpi,app,hits,if id==1{tb_r}else{daw_r},id);
+        }
+    }
 }
 
 fn paint_session(
@@ -774,9 +777,9 @@ fn paint_session(
         draw_toolbar_icon(hdc,cx,cy-s(9),s(18),ToolbarIcon::Camera,palette::TEXT_MUTED);
         draw_text(hdc,Rect::new(tile.x+s(6),cy+s(5),tile.w-s(12),s(18)),
             "Camera off",fonts.caption,palette::TEXT_MUTED,DT_CENTER);
-        if i==0 {
+        if let Some(name)=app.camera_names.get(i) {
             draw_text(hdc,Rect::new(tile.x+s(10),tile.bottom()-s(26),tile.w-s(20),s(18)),
-                "You · local",fonts.caption,palette::TEXT_SECONDARY,DT_LEFT);
+                name,fonts.caption,palette::TEXT_SECONDARY,DT_LEFT);
         }
     }
     if l.sidebar_visible { paint_session_sidebar(hdc, fonts, l.right_sidebar,dpi,app,hits); }
@@ -909,53 +912,80 @@ fn paint_mixer_contents(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppS
             hits.push(HitTarget{rect:track,kind:HitKind::SourceGainSlider{source_id:src.id,track_rect:track}});
         }
     }
-    if card.bottom()+s(32) < body.bottom() {
-        draw_text_wrapped(hdc,Rect::new(body.x+s(8),card.bottom()+s(10),body.w-s(16),s(45)),
-            "Local playback only. Device preferences do not start capture.",fonts.caption,palette::TEXT_MUTED,DT_LEFT);
-    }
-    // Draw popup after all fixed mixer rows. This never changes group height;
-    // top-most hit regions consume clicks before underlying sliders.
-    if let Some((source,id))=anchor {
-        let items=app.source_menu_items(id);
-        let row=s(24);
-        let ph=s(52)+items.len() as i32*row;
-        let pw=body.w.min(s(260));
-        if ph<=body.h && pw>=s(140) {
-            let px=source.x.min(body.right()-pw).max(body.x);
-            let py=source.bottom().min(body.bottom()-ph).max(body.y);
-            let pr=Rect::new(px,py,pw,ph);
-            round_card(hdc,pr,s(10),palette::BG_ELEVATED,palette::BORDER_STRONG);
-            hits.push(HitTarget{rect:pr,kind:HitKind::Action(UiAction::CloseSourceMenu)});
-            let label=app.audio_sources.iter().find(|r|r.id==id).map_or("Audio",|r|r.label.as_str());
-            draw_text(hdc,Rect::new(px+s(10),py+s(4),pw-s(20),s(20)),label,fonts.body_bold,palette::TEXT_PRIMARY,DT_LEFT);
-            draw_text(hdc,Rect::new(px+s(10),py+s(24),pw-s(20),s(17)),
-                "Input preference · capture off",fonts.caption,palette::TEXT_MUTED,DT_LEFT);
-            for (i,item) in items.iter().enumerate() {
-                let ir=Rect::new(px+s(5),py+s(44)+i as i32*row,pw-s(10),row);
-                if app.source_menu_focus==i { round_card(hdc,ir,s(5),palette::BG_CONTROL,palette::BG_CONTROL); }
-                if item.checked {
-                    draw_text(hdc,Rect::new(ir.x,ir.y,s(20),ir.h),"✓",fonts.body,palette::METER_GREEN,DT_CENTER);
-                }
-                draw_text(hdc,Rect::new(ir.x+s(22),ir.y,ir.w-s(25),ir.h),&item.label,fonts.caption,palette::TEXT_PRIMARY,DT_LEFT);
-                hits.push(HitTarget{rect:ir,kind:HitKind::Action(item.action)});
+    let mut group_y=card.bottom()+s(8);
+    let mut owners:Vec<&str>=Vec::new();
+    for remote in app.audio_sources.iter().filter(|src|!src.local_source) {
+        if owners.contains(&remote.owner_name.as_str()) {continue;}
+        owners.push(&remote.owner_name);
+        let remote_rows:Vec<_>=app.audio_sources.iter().filter(|src|!src.local_source && src.owner_name==remote.owner_name).collect();
+        let expanded=app.expanded_remote_mixer==Some(remote.id);
+        let count=if expanded {remote_rows.len().min(((body.bottom()-group_y-group_header_h).max(0)/row_h) as usize)}else{0};
+        let remote_card=Rect::new(body.x,group_y,body.w,group_header_h+count as i32*row_h+s(6));
+        if remote_card.bottom()>body.bottom(){break;}
+        round_card(hdc,remote_card,s(10),palette::BG_ELEVATED,palette::BORDER_SUBTLE);
+        let rh=Rect::new(body.x,group_y,body.w,group_header_h);
+        draw_text(hdc,Rect::new(rh.x+s(10),rh.y,rh.w-s(40),rh.h),&remote.owner_name,fonts.body_bold,palette::TEXT_PRIMARY,DT_LEFT);
+        draw_chevron(hdc,rh.right()-s(15),rh.y+rh.h/2,expanded,palette::TEXT_SECONDARY);
+        hits.push(HitTarget{rect:rh,kind:HitKind::Action(UiAction::ToggleRemoteMixerGroup(remote.id))});
+        for (i,src) in remote_rows.iter().take(count).enumerate() {
+            let rr=Rect::new(body.x+s(8),rh.bottom()+i as i32*row_h,body.w-s(16),row_h);
+            let cy=rr.y+s(6);
+            let icon=if src.kind==SourceKind::MusicDaw {ToolbarIcon::Screen}else{ToolbarIcon::Mic};
+            // Remote rows explicitly have no hardware chooser: these are local
+            // monitoring controls for the peer's already-published stream.
+            draw_toolbar_icon(hdc,rr.x+s(12),cy+s(13),s(13),icon,palette::TEXT_SECONDARY);
+            let solo=Rect::new(rr.right()-s(24),cy,s(24),s(26));
+            let mute=Rect::new(solo.x-s(29),cy,s(24),s(26));
+            draw_button(hdc,hits,mute,"M",fonts.caption,if src.muted{palette::DANGER_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE,palette::TEXT_PRIMARY,UiAction::ToggleSourceMute(src.id));
+            draw_button(hdc,hits,solo,"S",fonts.caption,if src.solo{palette::SOLO_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE,palette::TEXT_PRIMARY,UiAction::ToggleSourceSolo(src.id));
+            let tr=Rect::new(rr.x+s(30),cy+s(4),(mute.x-rr.x-s(38)).max(0),s(18));
+            if tr.w>=s(22) {
+                let fill=((tr.w-s(6)) as f32*((src.gain_db+60.0)/66.0).clamp(0.0,1.0)).round() as i32;
+                fill_rect(hdc,Rect::new(tr.x,tr.y+tr.h/2,tr.w,s(3)),palette::BORDER_STRONG);
+                fill_rect(hdc,Rect::new(tr.x,tr.y+tr.h/2,fill,s(3)),palette::METER_GREEN);
+                round_card(hdc,Rect::new(tr.x+fill,tr.y,s(6),tr.h),s(4),palette::TEXT_SECONDARY,palette::BG_CONTROL);
+                hits.push(HitTarget{rect:tr,kind:HitKind::SourceGainSlider{source_id:src.id,track_rect:tr}});
             }
         }
+        group_y=remote_card.bottom()+s(8);
+    }
+    if group_y+s(32)<body.bottom() {
+        draw_text_wrapped(hdc,Rect::new(body.x+s(8),group_y+s(2),body.w-s(16),s(45)),
+            "Local playback only. Device preferences do not start capture.",fonts.caption,palette::TEXT_MUTED,DT_LEFT);
+    }
+    if let Some((source,id))=anchor {
+        paint_source_popup(hdc,fonts,body,dpi,app,hits,source,id);
     }
 }
 
-fn paint_stereo_meter(hdc: HDC, r: Rect, norm_l: f32, norm_r: f32) {
-    if !r.is_valid() {
-        return;
+/// In-place floating popup shared by the mixer and preflight; geometry is
+/// independent of all underlying rows and video stage.
+fn paint_source_popup(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppState,hits:&mut Vec<HitTarget>,source:Rect,id:u32) {
+    let s=|v:i32|scale_px(v,dpi);
+    let items=app.source_menu_items(id);
+    let row=s(24);
+    let ph=s(52)+items.len() as i32*row;
+    let pw=body.w.min(s(260));
+    if ph<=body.h && pw>=s(140) {
+        let px=source.x.min(body.right()-pw).max(body.x);
+        let py=source.bottom().min(body.bottom()-ph).max(body.y);
+        let pr=Rect::new(px,py,pw,ph);
+        round_card(hdc,pr,s(10),palette::BG_ELEVATED,palette::BORDER_STRONG);
+        hits.push(HitTarget{rect:pr,kind:HitKind::Action(UiAction::CloseSourceMenu)});
+        let label=app.audio_sources.iter().find(|r|r.id==id).map_or("Audio",|r|r.label.as_str());
+        draw_text(hdc,Rect::new(px+s(10),py+s(4),pw-s(20),s(20)),label,fonts.body_bold,palette::TEXT_PRIMARY,DT_LEFT);
+        draw_text(hdc,Rect::new(px+s(10),py+s(24),pw-s(20),s(17)),
+            "Input preference · capture off",fonts.caption,palette::TEXT_MUTED,DT_LEFT);
+        for (i,item) in items.iter().enumerate() {
+            let ir=Rect::new(px+s(5),py+s(44)+i as i32*row,pw-s(10),row);
+            if app.source_menu_focus==i { round_card(hdc,ir,s(5),palette::BG_CONTROL,palette::BG_CONTROL); }
+            if item.checked {
+                draw_text(hdc,Rect::new(ir.x,ir.y,s(20),ir.h),"✓",fonts.body,palette::METER_GREEN,DT_CENTER);
+            }
+            draw_text(hdc,Rect::new(ir.x+s(22),ir.y,ir.w-s(25),ir.h),&item.label,fonts.caption,palette::TEXT_PRIMARY,DT_LEFT);
+            hits.push(HitTarget{rect:ir,kind:HitKind::Action(item.action)});
+        }
     }
-    fill_rect(hdc, r, palette::METER_BG);
-    draw_border(hdc, r, palette::BORDER_SUBTLE);
-    let inner = r.inset(1);
-    if !inner.is_valid() {
-        return;
-    }
-    let bh = ((inner.h - 1) / 2).max(2);
-    paint_meter_bar(hdc, Rect::new(inner.x, inner.y, inner.w, bh), norm_l);
-    paint_meter_bar(hdc, Rect::new(inner.x, inner.y + bh + 1, inner.w, bh), norm_r);
 }
 
 fn paint_meter_bar(hdc: HDC, r: Rect, norm: f32) {

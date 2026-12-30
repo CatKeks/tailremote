@@ -216,6 +216,7 @@ pub enum UiAction {
     ToggleRoomView,
     ToggleCameraTiles,
     ToggleMixerGroup,
+    ToggleRemoteMixerGroup(u32),
     ToggleSourceMenu(u32),
     CloseSourceMenu,
     SelectInput(u32, InputChoice),
@@ -290,6 +291,10 @@ pub struct StudioAppState {
     pub fullscreen: bool,
     pub room_view: RoomView,
     pub show_camera_tiles: bool,
+    /// Real participant labels supplied by the session adapter. The local demo
+    /// starts with exactly one local participant; no fabricated peer entries.
+    pub camera_names: Vec<String>,
+    pub expanded_remote_mixer: Option<u32>,
     pub mixer_group_expanded: bool,
     pub source_menu: Option<u32>,
     pub source_menu_page: usize,
@@ -373,6 +378,8 @@ impl StudioAppState {
             fullscreen: false,
             room_view: RoomView::Focus,
             show_camera_tiles: true,
+            camera_names: vec!["You · local".into()],
+            expanded_remote_mixer: None,
             mixer_group_expanded: true,
             source_menu: None,
             source_menu_page: 0,
@@ -420,7 +427,16 @@ impl StudioAppState {
     }
 
     pub fn camera_tile_count(&self) -> usize {
-        usize::from(self.show_camera_tiles)
+        if self.show_camera_tiles {self.camera_names.len().min(3)} else {0}
+    }
+
+    pub fn input_preference_label(&self, id: u32) -> String {
+        match self.audio_sources.iter().find(|r|r.id==id).map(|r|r.preferred_input) {
+            Some(InputChoice::Synthetic) => "Local Synthetic PCM".into(),
+            Some(InputChoice::Windows(dev)) => self.local_inputs.iter()
+                .find(|d|d.id==dev).map_or("Off (device missing)".into(),|d|format!("{} · capture off",d.name)),
+            _ => "Off · no capture".into(),
+        }
     }
 
     /// Keep a snapshot of publicly enumerated local inputs. Stale preferences
@@ -431,7 +447,7 @@ impl StudioAppState {
         // WaveIn IDs are enumeration indices, not stable endpoint identities.
         // On refresh, force explicit re-selection instead of implicit mapping.
         for src in &mut self.audio_sources {
-            if matches!(src.preferred_input, InputChoice::Windows(_)) {
+            if src.local_source && matches!(src.preferred_input, InputChoice::Windows(_)) {
                 src.preferred_input = InputChoice::Off;
             }
         }
@@ -606,6 +622,12 @@ impl StudioAppState {
             UiAction::ToggleMixerGroup => {
                 self.mixer_group_expanded = !self.mixer_group_expanded;
                 self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::ToggleRemoteMixerGroup(id) => {
+                if !self.audio_sources.iter().any(|r|r.id==id && !r.local_source) {return ActionEffect::None;}
+                self.expanded_remote_mixer=if self.expanded_remote_mixer==Some(id){None}else{Some(id)};
+                self.dirty=true;
                 ActionEffect::Repaint
             }
             UiAction::ToggleSourceMenu(id) => {
@@ -1044,6 +1066,8 @@ mod tests {
         assert!(app.talkback_muted());
         assert_eq!(app.room_view, RoomView::Focus);
         assert_eq!(app.camera_tile_count(), 1);
+        app.camera_names.extend(["CI peer fixture A".into(),"CI peer fixture B".into()]);
+        assert_eq!(app.camera_tile_count(),3);
         assert_eq!(app.apply_action(UiAction::ToggleRoomView), ActionEffect::RelayoutAndRepaint);
         assert_eq!(app.room_view, RoomView::Gallery);
         app.apply_action(UiAction::ToggleCameraTiles);
@@ -1062,7 +1086,8 @@ mod tests {
         assert!(app.source_menu.is_none());
         assert!(app.source_menu_items(1).is_empty());
         assert_eq!(app.apply_action(UiAction::SelectInput(1,InputChoice::Off)),ActionEffect::None);
-        // Enumeration refresh cannot silently retarget an index.
+        // Enumeration refresh cannot silently retarget a local index.
+        app.audio_sources[0].local_source = true;
         app.refresh_local_inputs(vec![LocalInputDevice { id: 8, name:"Different input".into(), channels:2 }]);
         assert_eq!(app.audio_sources[0].preferred_input, InputChoice::Off);
         assert_eq!(app.effective_daw_output_gain(), 1.0);

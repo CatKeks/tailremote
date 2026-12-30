@@ -914,7 +914,6 @@ impl ShellWindowState {
             return;
         };
 
-        let mut clicked_join = false;
         for hit in hits.iter().rev() {
             if hit.rect.contains(x, y) {
                 match hit.kind {
@@ -923,7 +922,6 @@ impl ShellWindowState {
                         self.apply_ui_action(act);
                     }
                     HitKind::FocusJoinInput => {
-                        clicked_join = true;
                         self.app.focus_join_input = true;
                         self.invalidate_all();
                     }
@@ -939,7 +937,7 @@ impl ShellWindowState {
         if self.app.source_menu.is_some() {
             self.apply_ui_action(UiAction::CloseSourceMenu);
         }
-        if source_hwnd == self.hwnd && !clicked_join && self.app.focus_join_input {
+        if source_hwnd == self.hwnd && self.app.focus_join_input {
             self.app.focus_join_input = false;
             self.invalidate_all();
         }
@@ -1588,6 +1586,28 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
                         continue;
                     }
                 }
+                // UI click path for selecting a preflight input. Only the
+                // explicit synthetic fixture is available; microphones remain off.
+                state.app.refresh_local_inputs(vec![LocalInputDevice {
+                    id:42,name:"CI fixture input (no capture)".into(),channels:2,
+                }]);
+                let preflight_input=state.main_hits.iter().find(|h|matches!(h.kind,
+                    HitKind::Action(UiAction::ToggleSourceMenu(1)))).copied();
+                if let Some(hit)=preflight_input {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                let _=pump_win32_messages();
+                unsafe{UpdateWindow(hwnd);}
+                let select=state.main_hits.iter().find(|h|matches!(h.kind,
+                    HitKind::Action(UiAction::SelectInput(1,studio_ui_core::model::InputChoice::Windows(42))))).copied();
+                if let Some(hit)=select {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                if state.app.audio_sources[0].preferred_input!=studio_ui_core::model::InputChoice::Windows(42)
+                    || !state.app.talkback_muted() {
+                    smoke_error=Some("Preflight device preference click failed".into());
+                    state.close_requested=true;continue;
+                }
                 // 3. Start Local Demo (Session with sidebar COLLAPSED & diagnostics OFF by default)
                 state.apply_ui_action(UiAction::StartLocalDemo);
                 if !state.viewer.is_started() {
@@ -1630,9 +1650,22 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
                     }
                 }
 
-                // Actual click path: gallery button, then icon-only input menu
-                // inside local mixer. Fixture is explicitly synthetic; no runner
-                // inputs are enumerated or opened in CI.
+                // Actual click path: gallery button, then icon-only input menu.
+                // Two clearly labelled fixture camera-off tiles and collapsed
+                // participant cards exercise a 2x2 gallery. They exist ONLY in CI.
+                state.app.camera_names.extend(["CI fixture A · camera off".into(),
+                    "CI fixture B · camera off".into()]);
+                for (id,name) in [(101,"CI fixture A"),(102,"CI fixture B")] {
+                    let mut row=state.app.audio_sources[0].clone();
+                    row.id=id;
+                    row.owner_name=name.into();
+                    row.local_source=false;
+                    row.preferred_input=studio_ui_core::model::InputChoice::Off;
+                    row.muted=true;
+                    row.solo=false;
+                    row.is_live_ffi=false;
+                    state.app.audio_sources.push(row);
+                }
                 let gallery_hit=state.main_hits.iter().find(|h| matches!(h.kind,
                     HitKind::Action(UiAction::ToggleRoomView))).copied();
                 if let Some(hit)=gallery_hit {
@@ -1712,6 +1745,20 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
                     state.close_requested=true;continue;
                 }
                 state.apply_ui_action(UiAction::ToggleCameraTiles);
+                // Expanded remote fixture rows never gain hardware selectors.
+                state.apply_ui_action(UiAction::ToggleRemoteMixerGroup(101));
+                let _=pump_win32_messages();
+                unsafe{UpdateWindow(hwnd);}
+                if state.main_hits.iter().any(|h|matches!(h.kind,
+                    HitKind::Action(UiAction::ToggleSourceMenu(101)|UiAction::ToggleSourceMenu(102)))) {
+                    smoke_error=Some("Remote fixture exposed local hardware selector".into());
+                    state.close_requested=true;continue;
+                }
+                state.app.audio_sources.retain(|row| row.local_source);
+                state.app.camera_names.truncate(1);
+                state.app.expanded_remote_mixer=None;
+                state.update_child_video_geometry();
+                state.invalidate_all();
 
                 // 6. Test Floating/Pinned Mixer window (owned HWND, zero overlap with child HWND)
                 state.apply_ui_action(UiAction::ToggleFloatingMixer);

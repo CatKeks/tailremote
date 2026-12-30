@@ -1,9 +1,9 @@
-name: Native Studio Room (Media-first UI)
+name: Native Studio Shell Prototype (Antigravity)
 
 on:
   push:
     branches:
-      - native-studio-room-media-first-ui
+      - native-studio-shell-antigravity
     paths:
       - 'native-viewer/windows/**'
       - '.github/workflows/native-studio-shell-antigravity.yml'
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build-and-smoke-studio-shell:
     name: MSVC x64 + Rust Studio Shell v2 (external_hwnd), Regression Tests & Portable Artifact
-    if: github.ref == 'refs/heads/native-studio-room-media-first-ui'
+    if: github.ref == 'refs/heads/native-studio-shell-antigravity'
     runs-on: windows-2022
     steps:
       - name: Checkout repository
@@ -89,8 +89,6 @@ jobs:
             --capture-invite "ci-reports\studio-invite.bmp" `
             --capture-session-collapsed "ci-reports\studio-session-collapsed.bmp" `
             --capture-mixer-expanded "ci-reports\studio-mixer-expanded.bmp" `
-            --capture-gallery "ci-reports\studio-gallery.bmp" `
-            --capture-input-menu "ci-reports\studio-input-menu.bmp" `
             --capture-settings "ci-reports\studio-settings.bmp"
           if ($LASTEXITCODE -ne 0) {
             throw "Studio shell v2 external-HWND smoke failed with exit code $LASTEXITCODE"
@@ -104,17 +102,6 @@ jobs:
           }
           Write-Host "Studio Shell v2 CI Smoke OK: CPU=$($json.cpu_percent)%, RAM=$($json.working_set_mb)MB (priv=$($json.private_bytes_mb)MB), close=$($json.close_duration_ms)ms, redraws=$($json.ui_redraw_count), decode_p50=$($json.decode_p50_us)us, render_p50=$($json.render_p50_us)us"
 
-          # Explicit simulated layout-scale checks at compact 1024x768. The
-          # actual platform DPI remains runner-defined; core tests cover all
-          # combinations of sizes and 100/125/150%.
-          foreach ($dpi in @(125, 150)) {
-            & $shellExe --ci-smoke --width 1024 --height 768 --ci-layout-dpi $dpi --duration-sec 2 `
-              --json-report "ci-reports\studio-compact-$dpi.json" `
-              --capture-gallery "ci-reports\studio-gallery-$dpi.bmp" `
-              --capture-input-menu "ci-reports\studio-input-menu-$dpi.bmp"
-            if ($LASTEXITCODE -ne 0) { throw "Compact Studio smoke failed at simulated DPI $dpi" }
-          }
-
           Add-Type -AssemblyName System.Drawing
           $shots = @(
             @{ Bmp = "ci-reports\studio-home.bmp";              Png = "ci-reports\studio-home.png";              MinW = 1000; MinH = 600 },
@@ -122,12 +109,6 @@ jobs:
             @{ Bmp = "ci-reports\studio-invite.bmp";            Png = "ci-reports\studio-invite.png";            MinW = 360;  MinH = 180 },
             @{ Bmp = "ci-reports\studio-session-collapsed.bmp"; Png = "ci-reports\studio-session-collapsed.png"; MinW = 1000; MinH = 600 },
             @{ Bmp = "ci-reports\studio-mixer-expanded.bmp";    Png = "ci-reports\studio-mixer-expanded.png";    MinW = 1000; MinH = 600 },
-            @{ Bmp = "ci-reports\studio-gallery.bmp"; Png = "ci-reports\studio-gallery.png"; MinW = 1000; MinH = 600 },
-            @{ Bmp = "ci-reports\studio-input-menu.bmp"; Png = "ci-reports\studio-input-menu.png"; MinW = 1000; MinH = 600 },
-            @{ Bmp = "ci-reports\studio-gallery-125.bmp"; Png = "ci-reports\studio-gallery-125.png"; MinW = 1000; MinH = 700 },
-            @{ Bmp = "ci-reports\studio-input-menu-125.bmp"; Png = "ci-reports\studio-input-menu-125.png"; MinW = 1000; MinH = 700 },
-            @{ Bmp = "ci-reports\studio-gallery-150.bmp"; Png = "ci-reports\studio-gallery-150.png"; MinW = 1000; MinH = 700 },
-            @{ Bmp = "ci-reports\studio-input-menu-150.bmp"; Png = "ci-reports\studio-input-menu-150.png"; MinW = 1000; MinH = 700 },
             @{ Bmp = "ci-reports\studio-settings.bmp";          Png = "ci-reports\studio-settings.png";          MinW = 540;  MinH = 380 }
           )
           foreach ($s in $shots) {
@@ -230,7 +211,4 @@ jobs:
             ci-reports/studio-session-collapsed.png
             ci-reports/studio-mixer-expanded.png
             ci-reports/studio-settings.png
-            ci-reports/studio-gallery*.png
-            ci-reports/studio-input-menu*.png
-            ci-reports/studio-compact-*.json
           if-no-files-found: error
