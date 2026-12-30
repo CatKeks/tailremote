@@ -39,3 +39,34 @@ Windows graphics capture and actual remote control remain separate integration w
 The explicit screen picker and audio dropdown select local preferences only.
 No physical PC or Mac was accessed, no camera/microphone/desktop was opened for
 capture, and no DAW recording was implemented.
+
+
+## Icon and readability polish
+
+Final [Windows run 52703887130](https://github.com/CatKeks/tailremote/actions/runs/52703887130)
+at checked commit `d3cc154e9f42e892940b65ab7413ce224381460a`, job
+`163109565810`: all steps green. Original 19 glyphs are authored in a 24×24
+resolution-independent grid and rendered with native GDI+ round line caps/joins
+and antialiasing. No third-party icon assets or icon font. Main toolbar icon
+size 16→23 logical pixels, source/mute/solo 13→18. Native grayscale font
+antialiasing and adjusted 20/15/14/12 heading/subheading/body/caption metrics.
+
+- Local Rust unit tests **12/12**, including geometry bounds test; Windows MSVC
+  metadata compile passed before pushing. Actual Windows CTest 2/2, Rust 12/12,
+  external-HWND interaction checks and 12 screenshot captures all passed.
+- Native CI independently checks six icon crops at 100%, 125%, 150% layout scale:
+  **18/18** visibility, contrast and partial-coverage edge checks passed. Old
+  screenshot pixels showed zero antialiased edge pixels in every one of the
+  18 corresponding glyph crops. Revised edge counts: 45–207 per icon.
+- Visually inspected actual gallery and dropdown at normal and compact scales.
+  Comparison comes from the same crop coordinates in original and revised
+  Windows CI screenshots at equal 2x nearest-neighbor magnification, no retouch.
+- [Artifact 18222055065](https://github.com/CatKeks/tailremote/actions/runs/52703887130/artifacts/18222055065)
+  verified outer archive SHA-256 `3ac9ad09e8c5a54cb2946095784b826b6224ba3aed80d7d953117c24cde5ad0f`
+  and inner portable ZIP `282931cc6a5e0845f70785502d5f1e4409a4240b1adae9d7cb07d4b7b6b00b4d`.
+- Initial polish run 52703596713 rendered screenshots successfully but failed
+  the new PowerShell check script before executing it (interpolation syntax).
+  Final rerun corrected only that harness syntax and verified all checks.
+
+Native runtime demonstration remains synthetic and must not be interpreted as
+actual DAW/camera or physical-device integration.
