@@ -1,3 +1,51 @@
+# TailRemote Studio
+
+**An open-source remote collaboration environment for music production.**
+
+TailRemote Studio is an independent, experimental fork of [TailRemote by Lewis Orton](https://github.com/LewisOrton/tailremote). It builds on TailRemote's lightweight remote desktop technology to make remote mixing, production and listening sessions practical for musicians, sound engineers and small studios.
+
+Most general-purpose remote desktop tools are designed around speech and screen control. Studio work has different requirements: a faithful stereo program mix, predictable audio and video timing, independent talkback, and the ability to share a DAW without exposing the entire desktop. The aim is to bring those capabilities together in one open-source application.
+
+> **Development status:** early-stage engineering project, not a production Studio release. This repository's default branch retains the upstream implementation; Studio experiments live in dedicated branches. The download links and upstream benchmarks below describe the original TailRemote, not Studio.
+
+## What we are building
+
+- **Studio-quality audio:** selectable uncompressed stereo PCM at 44.1 or 48 kHz, 16 or 24 bit, with Opus available when lower bandwidth is preferable. Lossless sample transport is the goal with PCM; network recovery, audio-device conversion and any fallback must be visible rather than silently presented as lossless.
+- **A responsive shared DAW:** low-latency video, optional synchronized playback, and explicit selection of an application window or a whole display. View and remote-control permissions remain separate.
+- **Collaboration rooms:** invite musicians or clients into a session, share a DAW and optional cameras, and keep conversation on an independent talkback channel. A media-first interface gives the shared work and participants priority; the mixer and device controls appear when needed.
+- **Practical audio routing:** separate music source, talkback microphone and monitoring device. Initial Windows DAW compatibility uses WASAPI shared mode and existing tools such as [FlexASIO](https://github.com/dechamps/FlexASIO) where appropriate. Native ASIO support and an optional direct DAW send plugin are longer-term goals.
+- **Cross-platform native clients:** Windows x64, macOS Intel (targeting Ventura 13) and Apple Silicon, with the browser viewer as a zero-install fallback. Native capture, decoding and playback are being evaluated separately from the browser path.
+- **Secure, resilient networking:** direct connections when possible, authenticated sessions, bounded audio buffers and recovery from jitter and packet loss. A future standalone connection/signaling layer and optional relay should reduce dependence on any particular VPN.
+
+## Engineering progress
+
+| Workstream | Status |
+| --- | --- |
+| [PCM transport and browser audio](https://github.com/CatKeks/tailremote/blob/studio-pcm-win-mic/docs/STUDIO-ROADMAP.md) | Negotiation, sample-format interoperability and synthetic duplex tests; experimental Windows-to-Mac browser listening tests have exposed and helped identify real network-loss issues. |
+| [PCM loss recovery](https://github.com/CatKeks/tailremote/blob/studio-pcm-loss-comfort-windows/docs/STUDIO-PCM-STABILITY-LAB.md) | Experimental gap handling and bounded playout; transparent distinction between strict PCM and comfort handling. Stability under real WAN conditions is still being evaluated. |
+| [Native Windows window capture and transport](https://github.com/CatKeks/tailremote/blob/native-wgc-mf-quic-window-lab/docs/STUDIO-NATIVE-WGC-MF-QUIC.md) | CI laboratory verified selected test-window capture, H.264 and authenticated QUIC media transport; real application capture and WAN integration remain to be tested. |
+| [Native Mac viewer](https://github.com/CatKeks/tailremote/actions/runs/52704343250) | Intel laboratory build and native decoding/audio tests passed on hosted macOS, targeting macOS 13; physical Ventura validation and the corresponding Apple Silicon viewer test remain outstanding. |
+| [Studio room interface](https://github.com/CatKeks/tailremote/blob/native-studio-room-media-first-ui/native-viewer/windows/studio-shell/ROOM_UI_VALIDATION.md) | Windows-native UI prototype and automated interaction/layout checks; live room/media integration is not yet complete. |
+
+The experiments above are intentionally separate so transport behavior, capture permissions, rendering and audio timing can be measured independently. CI results are not a claim of end-to-end studio readiness.
+
+## Next milestones
+
+1. Integrate the validated media components into a native Windows host/viewer and a runnable Intel Mac viewer; test real audio interfaces, screen capture, synchronization and packet-loss behavior.
+2. Connect the collaboration-room interface to authenticated sessions, selected screen/window sharing, independent talkback and optional cameras.
+3. Validate reconnects, multi-participant behavior, device switching and safe permissions. Expand testing to Apple Silicon and improve direct/relay connection options.
+4. Publish reproducible builds, installation guides, limitations, and a first tested Studio release.
+
+See the [technical roadmap](https://github.com/CatKeks/tailremote/blob/studio-pcm-win-mic/docs/STUDIO-ROADMAP.md) and [public CI history](https://github.com/CatKeks/tailremote/actions) for implementation details and test evidence.
+
+TailRemote Studio retains the [AGPL-3.0 license](LICENSE), original attribution, and third-party notices. The upstream project and its releases are maintained independently.
+
+---
+
+## Original TailRemote documentation
+
+The following is the original upstream README, retained for context, attribution, baseline setup and upstream release references.
+
 <div align="center">
 
 <br />
