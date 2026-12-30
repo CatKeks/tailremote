@@ -13,3 +13,5 @@ extern crate self as tailremote_hybrid_pcm_lab;
 #[cfg(feature="loopback")]
 #[path="../../native-quinn-lab/src/auth.rs"]mod auth;
 #[cfg(feature="loopback")]pub mod loopback;
+
+#[cfg(feature="loopback")]mod wgc_source;

@@ -96,6 +96,11 @@ impl Queue{
   let k=p.kind.index();self.stats.max_wait_us[k]=self.stats.max_wait_us[k].max(now.saturating_sub(p.capture_us));
   if ok{self.stats.submitted[k]+=1;self.stats.body_bytes_submitted[k]+=p.body().len() as u64;}else{self.stats.errors[k]+=1;}
  }
+ // Explicit video-only scope revocation. Audio queues and admission remain untouched.
+ pub fn discard_video(&mut self)->u64{
+  let mut count=0;while let Some(f)=self.video.pop_front(){count+=f.packets.len() as u64;self.stats.video_frames_evicted+=1;if f.started{self.stats.partial_frames_discarded+=1;}}
+  self.stats.evicted[Kind::Video.index()]+=count;count
+ }
  pub fn empty(&self)->bool{self.audio.is_empty()&&self.parity.is_empty()&&self.shadow.is_empty()&&self.video.is_empty()}
 }
 #[derive(Clone,Copy,Debug,Default)]

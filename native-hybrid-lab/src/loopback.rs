@@ -124,7 +124,8 @@ pub struct LiveStatus{pub requested_mode:u32,pub actual_mode:u32,pub reason:u32,
 pub struct Prepared{pub policy:OwnerPolicy,pub session:SessionMeta,pub host_pid:u32,pub viewer_pid:u32}
 #[derive(Clone,Debug,Default,Serialize)]
 pub struct HostReport{pub pcm_sha256:String,pub video_aus:u64,pub video_fragments:u64,pub max_fragments:u64,pub fixture_pcm_suppressed:u64,pub fixture_shadow_suppressed:u64,pub feedback_messages:u64,pub keyframe_requests:u64,
- pub pcm_generated:u64,pub pcm_submitted:u64,pub pcm_queue_evicted:u64,pub pcm_expired:u64,pub pcm_send_errors:u64,pub quinn_lost_packets:u64,pub sender_peak_pcm_queue:u64,}
+ pub pcm_generated:u64,pub pcm_submitted:u64,pub pcm_queue_evicted:u64,pub pcm_expired:u64,pub pcm_send_errors:u64,pub quinn_lost_packets:u64,pub sender_peak_pcm_queue:u64,
+ pub capture_mode:u64,pub capture_acquired:u64,pub capture_mask:u64,pub capture_generation:u64,pub capture_stop_us:u64,pub capture_stop_verified:u64,pub capture_late_sent:u64,pub capture_video_purged:u64,}
 #[derive(Clone,Debug,Serialize)]
 pub struct DemoReport{
  pub prepared:Prepared,pub host:HostReport,pub receiver:receiver::RxStats,pub adapter_receiver:receiver::AdapterRxStats,pub dispatch:adapter::DispatchStats,
@@ -134,9 +135,9 @@ pub struct DemoReport{
 }
 impl HostReport{
  fn wire(&self,digest:&[u8])->Vec<u8>{let mut b=Vec::from(b"END1".as_slice());b.extend_from_slice(digest);
-  for n in [self.video_aus,self.video_fragments,self.max_fragments,self.fixture_pcm_suppressed,self.fixture_shadow_suppressed,self.feedback_messages,self.keyframe_requests,self.pcm_generated,self.pcm_submitted,self.pcm_queue_evicted,self.pcm_expired,self.pcm_send_errors,self.quinn_lost_packets,self.sender_peak_pcm_queue]{b.extend_from_slice(&n.to_le_bytes());}b}
- fn parse(b:&[u8;144])->Result<Self>{let mut v=Vec::new();for i in 0..14{v.push(u64::from_le_bytes(b[32+i*8..40+i*8].try_into()?));}
-  Ok(Self{pcm_sha256:hex(&b[..32]),video_aus:v[0],video_fragments:v[1],max_fragments:v[2],fixture_pcm_suppressed:v[3],fixture_shadow_suppressed:v[4],feedback_messages:v[5],keyframe_requests:v[6],pcm_generated:v[7],pcm_submitted:v[8],pcm_queue_evicted:v[9],pcm_expired:v[10],pcm_send_errors:v[11],quinn_lost_packets:v[12],sender_peak_pcm_queue:v[13]})}
+  for n in [self.video_aus,self.video_fragments,self.max_fragments,self.fixture_pcm_suppressed,self.fixture_shadow_suppressed,self.feedback_messages,self.keyframe_requests,self.pcm_generated,self.pcm_submitted,self.pcm_queue_evicted,self.pcm_expired,self.pcm_send_errors,self.quinn_lost_packets,self.sender_peak_pcm_queue,self.capture_mode,self.capture_acquired,self.capture_mask,self.capture_generation,self.capture_stop_us,self.capture_stop_verified,self.capture_late_sent,self.capture_video_purged]{b.extend_from_slice(&n.to_le_bytes());}b}
+ fn parse(b:&[u8;208])->Result<Self>{let mut v=Vec::new();for i in 0..22{v.push(u64::from_le_bytes(b[32+i*8..40+i*8].try_into()?));}
+  Ok(Self{pcm_sha256:hex(&b[..32]),video_aus:v[0],video_fragments:v[1],max_fragments:v[2],fixture_pcm_suppressed:v[3],fixture_shadow_suppressed:v[4],feedback_messages:v[5],keyframe_requests:v[6],pcm_generated:v[7],pcm_submitted:v[8],pcm_queue_evicted:v[9],pcm_expired:v[10],pcm_send_errors:v[11],quinn_lost_packets:v[12],sender_peak_pcm_queue:v[13],capture_mode:v[14],capture_acquired:v[15],capture_mask:v[16],capture_generation:v[17],capture_stop_us:v[18],capture_stop_verified:v[19],capture_late_sent:v[20],capture_video_purged:v[21]})}
 }
 fn status_msg(mode:[u32;3])->Vec<u8>{let mut b=Vec::from(b"STS1".as_slice());for n in mode{b.extend_from_slice(&n.to_le_bytes());}b}
 fn feedback_msg(f:Feedback)->Vec<u8>{let mut b=Vec::from(b"FEED".as_slice());for n in [f.late_pcm,f.concealed,f.playable,f.exact_pcm,f.video_bytes]{b.extend_from_slice(&n.to_le_bytes());}b}
@@ -160,7 +161,10 @@ pub async fn host_from_pipe()->Result<()>{
  #[cfg(windows)]let _timer=Timer::new()?;
  let (policy,bundle)=recv_pipe(std::io::stdin().lock())?;
  let s=policy.session(OsRng.next_u64().max(1));s.static_validate()?;
- let video=video_fixture(s.seconds*FPS)?;
+ let capture_mode=crate::wgc_source::Mode::from_env()?;
+ if capture_mode.is_some()&&!cfg!(windows){bail!("WGC is Windows-only; no synthetic fallback")}
+ let mut capture=match capture_mode{Some(m)=>Some(crate::wgc_source::Source::start(m)?),None=>None};
+ let video=if capture.is_none(){video_fixture(s.seconds*FPS)?}else{Vec::new()};
  let stimulus=Signal::new(s.rate,s.seconds);
  let mut enc=if s.mode.bitrate()>0{Some(ShadowEncoder::new(s.mode.bitrate())?)}else{None};
  let lookahead=enc.as_ref().map_or(0,|x|x.lookahead);
@@ -185,11 +189,18 @@ pub async fn host_from_pipe()->Result<()>{
  let mut ctl=Controller::new(s.rate,s.mode);let mut queue=Queue::new(ctl.video_bps,s.mode.guarded()).strict_loopback_catchup();
  let mut pcm_seq=0u32;let mut opus_seq=0u32;let mut vid_seq=0u32;let mut frame_seq=0u32;
  let mut next_rate=250000u64;let mut next_tick=origin;
- let mut host=HostReport::default();let mut digest=Context::new(&SHA256);
+ let mut host=HostReport::default();host.capture_mode=capture_mode.map_or(0,|m|m.code());let mut digest=Context::new(&SHA256);
  let mut admitted=vec![0u64];let mut last=[adapter::ACTUAL_PCM,adapter::REASON_POLICY,4];
  loop{
   sleep_until(next_tick).await;
   let now=origin.elapsed().as_micros() as u64;
+  if capture_mode.is_some_and(|m|m!=crate::wgc_source::Mode::Live)&&now>=2_500_000&&host.capture_stop_us==0{
+   capture.as_mut().unwrap().disable();host.capture_stop_us=now;
+   host.capture_video_purged+=queue.discard_video();
+   let mut stop=Vec::from(b"VEND".as_slice());stop.extend_from_slice(&s.epoch.to_le_bytes());
+   stx.try_send(stop).map_err(|_|anyhow!("bounded capture stop control"))?;
+  }
+  if let Some(c)=&capture{let x=c.state.lock().unwrap();if let Some(e)=&x.failure{bail!("scoped WGC source failed: {e}")}}
   if now>=next_rate&&now<=finish{
    let st=server.stats().path;let f=*fb.lock().unwrap();
    let through=f.played().min((admitted.len()-1) as u64) as usize;
@@ -221,17 +232,29 @@ pub async fn host_from_pipe()->Result<()>{
    queue.enqueue_audio(wire::make(s,Kind::Opus,opus_seq,opus_seq,0,1,&body),!omit);opus_seq+=1;
   }}
   while frame_seq<s.seconds*FPS&&s.stamp(Kind::Video,vid_seq,frame_seq)<=now{
-   let au=&video[frame_seq as usize];let frags=au.len().div_ceil(wire::MAX_BODY) as u16;
+   let captured=if let Some(c)=&capture{let x=c.state.lock().unwrap();if x.active{ x.latest.clone() }else{None}}else{Some(video[frame_seq as usize].clone())};
+   let Some(au)=captured else{frame_seq+=1;continue};
+   let frags=au.len().div_ceil(wire::MAX_BODY) as u16;
    host.max_fragments=host.max_fragments.max(u64::from(frags));let mut group=Vec::with_capacity(frags as usize);
    for (frag,body) in au.chunks(wire::MAX_BODY).enumerate(){group.push(wire::make(s,Kind::Video,vid_seq,frame_seq,frag as u16,frags,body));vid_seq+=1;}
    host.video_aus+=1;host.video_fragments+=u64::from(frags);queue.enqueue_video(group);frame_seq+=1;
   }
-  for _ in 0..12{let Some(p)=queue.poll(now,server.datagram_send_buffer_space())else{break};let ok=server.send_datagram(p.data.clone()).is_ok();queue.account(&p,now,ok);}
+  for _ in 0..12{let Some(p)=queue.poll(now,server.datagram_send_buffer_space())else{break};
+   if p.kind==Kind::Video{if let Some(c)=&capture{let x=c.state.lock().unwrap();
+    if !x.active||x.stopping{host.capture_video_purged+=1+queue.discard_video();continue}
+    let ok=server.send_datagram(p.data.clone()).is_ok();if ok&&host.capture_stop_us>0{host.capture_late_sent+=1}queue.account(&p,now,ok);continue
+   }}
+   let ok=server.send_datagram(p.data.clone()).is_ok();queue.account(&p,now,ok); }
   if now>=finish+140000&&queue.empty(){break}
   if now>finish+300000{bail!("bounded host send drain")}
   next_tick+=Duration::from_millis(1);if next_tick<Instant::now(){next_tick=Instant::now()+Duration::from_millis(1);}
  }
  if pcm_seq!=s.count(Kind::Pcm)||frame_seq!=s.seconds*FPS||host.max_fragments<2{bail!("host frame generation invariant")}
+ if let Some(c)=capture.as_mut(){
+  if host.capture_stop_us==0{host.capture_stop_us=origin.elapsed().as_micros() as u64;}
+  c.finish()?;let x=c.state.lock().unwrap();host.capture_acquired=x.acquired;host.capture_mask=u64::from(x.mask);host.capture_generation=x.generation;
+  host.capture_stop_verified=u64::from(x.stop_verified);if host.capture_late_sent!=0{bail!("video sent after scope revoke")}
+ }
  host.feedback_messages=feedback_count.load(Ordering::Relaxed);host.keyframe_requests=keys.load(Ordering::Relaxed);
  host.pcm_generated=queue.stats.generated[0];host.pcm_submitted=queue.stats.submitted[0];host.pcm_queue_evicted=queue.stats.evicted[0];host.pcm_expired=queue.stats.expired[0];host.pcm_send_errors=queue.stats.errors[0];host.quinn_lost_packets=server.stats().path.lost_packets;host.sender_peak_pcm_queue=queue.stats.peak_queues[0] as u64;
  let digest=digest.finish();eprintln!("localhost host sender stats: {:?}, quinn lost {}",queue.stats,host.quinn_lost_packets);stx.send(host.wire(digest.as_ref())).await?;drop(stx);
@@ -266,7 +289,8 @@ async fn viewer_status(mut cr:quinn::RecvStream,h:adapter::Handle)->Result<HostR
     // after media EOS. Validate against owner policy even then, but no more
     // callbacks may run after the dispatcher has joined.
     if !m.valid(h.meta())||!matches!(h.push_status(m),PushResult::Accepted|PushResult::Closed){bail!("unauthorized status")}}
-   b"END1"=>{let mut b=[0;144];cr.read_exact(&mut b).await?;return HostReport::parse(&b)}
+   b"VEND"=>{let mut ep=[0;8];cr.read_exact(&mut ep).await?;if u64::from_le_bytes(ep)!=h.meta().epoch||!h.stop_video(){bail!("stale or duplicate video revoke")}}
+   b"END1"=>{let mut b=[0;208];cr.read_exact(&mut b).await?;return HostReport::parse(&b)}
    _=>bail!("unknown host reliable status")
   }
  }

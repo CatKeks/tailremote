@@ -161,14 +161,15 @@ pub struct DispatchStats{
  pub invalid_metadata:u64,pub sequence_errors:u64,pub stale_rejected:u64,pub closed_rejected:u64,
  pub audio_frames_accepted:u64,pub quality_accepted:[u64;6],pub video_gap_frames:u64,
  pub max_callback_us:u128,pub audio_discontinuities:u64,pub video_discontinuities:u64,
+ pub video_stop_signals:u64,pub revoked_video_rejected:u64,pub revoked_video_queued:u64,
 }
 struct State{
  meta:SessionMeta,stats:DispatchStats,limits:DispatchLimits,audio:VecDeque<(AudioMeta,Vec<u8>,Instant)>,video:VecDeque<(VideoMeta,Vec<u8>,Instant)>,
  status:Option<StatusMeta>,
  next_audio:u64,next_pos:u64,next_video:u64,last_audio_capture:u64,last_video_capture:u64,
- audio_gap:bool,video_gap:bool,closing:bool,reason:u32,
+ audio_gap:bool,video_gap:bool,video_closed:bool,closing:bool,reason:u32,
 }
-struct Shared{state:Mutex<State>,changed:Condvar}
+struct Shared{state:Mutex<State>,changed:Condvar,video_gate:Mutex<()>}
 #[derive(Clone)]
 pub struct Handle{shared:Arc<Shared>}
 impl Handle{
@@ -200,10 +201,19 @@ impl Handle{
   s.audio.push_back((m,d,Instant::now()));s.stats.queued_audio+=1;s.stats.peak_audio=s.stats.peak_audio.max(s.audio.len());
   drop(s);self.shared.changed.notify_one();PushResult::Accepted
  }
+ // A reliable, authenticated stop for this session video track only.
+ // Wait for any already-started video callback; no new callbacks can begin
+ // after the gate closes. The audio path stays independent.
+ pub fn stop_video(&self)->bool{
+  let _gate=self.shared.video_gate.lock().unwrap();let mut s=self.shared.state.lock().unwrap();
+  if s.video_closed{return false} s.video_closed=true;s.stats.video_stop_signals+=1;
+  let count=s.video.len() as u64;s.stats.revoked_video_queued+=count;s.video.clear();true
+ }
  pub fn push_video(&self,mut m:VideoMeta,d:Vec<u8>)->PushResult{
   let mut s=self.shared.state.lock().unwrap();
   if s.closing{s.stats.closed_rejected+=1;return PushResult::Closed}
   if m.generation!=s.meta.generation||m.epoch!=s.meta.epoch{s.stats.stale_rejected+=1;return PushResult::Stale}
+  if s.video_closed{s.stats.revoked_video_rejected+=1;return PushResult::Closed}
   let meta=s.meta;
   if m.struct_size!=size_of::<VideoMeta>() as u32||m.reserved!=0||m.flags&!(VIDEO_KEYFRAME|VIDEO_DISCONTINUITY)!=0||
     m.width!=meta.width||m.height!=meta.height||m.codec!=meta.video_codec||d.len()>MAX_AU||d.len()<4||
@@ -233,7 +243,7 @@ impl Dispatcher{
  pub fn new_with_limits(meta:SessionMeta,limits:DispatchLimits,factory:impl FnOnce()->Box<dyn MediaSink>+Send+'static)->Result<Self,&'static str>{
   if !meta.valid(){return Err("invalid session")}
   let shared=Arc::new(Shared{state:Mutex::new(State{meta,stats:DispatchStats::default(),limits,audio:VecDeque::new(),video:VecDeque::new(),
-   status:None,next_audio:0,next_pos:0,next_video:0,last_audio_capture:0,last_video_capture:0,audio_gap:true,video_gap:true,closing:false,reason:0}),changed:Condvar::new()});
+   status:None,next_audio:0,next_pos:0,next_video:0,last_audio_capture:0,last_video_capture:0,audio_gap:true,video_gap:true,video_closed:false,closing:false,reason:0}),changed:Condvar::new(),video_gate:Mutex::new(())});
   let h=Handle{shared:shared.clone()};
   let (tx,rx)=std::sync::mpsc::sync_channel(1);
   let worker=thread::Builder::new().name("studio-media-dispatch".into()).spawn(move||{
@@ -274,6 +284,8 @@ impl Dispatcher{
       s.stats.max_callback_us=s.stats.max_callback_us.max(t.elapsed().as_micros());
      }
      Event::Video(mut m,d,queued)=>{
+      let _gate=shared.video_gate.lock().unwrap();
+      {let mut s=shared.state.lock().unwrap();if s.video_closed{s.stats.revoked_video_queued+=1;continue}}
       if limits.max_age.is_some_and(|age|queued.elapsed()>age){
        let mut s=shared.state.lock().unwrap();s.stats.stale_queue_video+=1;s.stats.queue_dropped_video+=1;gap_v=true;continue
       }
@@ -326,6 +338,15 @@ mod tests{
   assert_eq!(stats.quality_accepted[Quality::DecodedOpus as usize],1);assert_eq!(h.push_audio(a,vec![0;480]),PushResult::Closed);assert_eq!(h.stats().accepted_audio,2);
  }
 
+ #[test]fn authenticated_video_stop_does_not_stop_audio_or_allow_late_video(){
+  let s=SessionMeta::new(1,7,48000,64,64,30,240,2);
+  let mut d=Dispatcher::new(s,||Box::new(Sink)).unwrap();let h=d.handle();
+  assert!(h.stop_video());assert!(!h.stop_video());
+  assert_eq!(h.push_video(VideoMeta::new(s,0,0,true,true),vec![0,0,1,5]),PushResult::Closed);
+  assert_eq!(h.push_audio(AudioMeta::new(s,0,0,120,2500,Quality::Direct),vec![0;480]),PushResult::Accepted);
+  assert_eq!(h.push_audio(AudioMeta::new(s,1,120,120,5000,Quality::Direct),vec![0;480]),PushResult::Accepted);
+  let x=d.stop(0);assert_eq!(x.video_stop_signals,1);assert_eq!(x.revoked_video_rejected,1);assert_eq!(x.accepted_video,0);assert_eq!(x.accepted_audio,2);
+ }
  #[test]fn owner_policy_and_unsupported_profiles_are_not_overridden(){
   let s=SessionMeta::new(1,9,48000,64,64,30,120,1);
   let mut forbidden=s;forbidden.music_authorized=0;
