@@ -1,0 +1,64 @@
+name: Native macOS viewer device-free QUIC lab
+on:
+  push:
+    branches: [native-mac-viewer-quic-lab]
+permissions:
+  contents: read
+concurrency:
+  group: native-mac-viewer-quic-lab
+  cancel-in-progress: true
+jobs:
+  mac-viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build native VideoToolbox CoreGraphics GenericOutput bridge
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p ci-reports native-hybrid-lab/mac-native/build
+          clang++ -std=c++17 -O2 -Wall -Wextra -mmacosx-version-min=13.0 \
+            -c native-hybrid-lab/mac-native/viewer.cpp -o native-hybrid-lab/mac-native/build/viewer.o
+          ar rcs native-hybrid-lab/mac-native/build/libtrv_mac_native.a native-hybrid-lab/mac-native/build/viewer.o
+          file native-hybrid-lab/mac-native/build/viewer.o | tee ci-reports/native-architecture.txt
+      - name: Run independent native host and actual macOS device-free viewer
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd native-hybrid-lab
+          export RUSTFLAGS="-L native=$PWD/mac-native/build"
+          rustc -Vv | tee ../ci-reports/rust-platform.txt
+          cargo fetch --locked
+          cargo test --locked --release --features loopback --lib
+          cargo build --locked --release --features loopback --bin tailremote-loopback-host --bin tailremote-mac-native-lab
+          for bin in tailremote-loopback-host tailremote-mac-native-lab; do
+            file "target/release/$bin" | tee "../ci-reports/$bin-architecture.txt"
+            otool -L "target/release/$bin" | tee "../ci-reports/$bin-linked-libs.txt"
+            otool -l "target/release/$bin" | tee "../ci-reports/$bin-load-commands.txt"
+            minos="$(otool -l "target/release/$bin" | awk '/LC_BUILD_VERSION/{found=1} found&&/minos/&&!printed{print $2;printed=1}')"
+            python3 - "$minos" <<'PY'
+          import sys
+          v=tuple(map(int,sys.argv[1].split('.')))
+          assert v <= (13,0,0), v
+          print("Binary deployment minimum",sys.argv[1],"; runner executes macOS 15, not physical Ventura.")
+          PY
+          done
+          target/release/tailremote-mac-native-lab "$PWD/target/release/tailremote-loopback-host" "$PWD/../ci-reports" \
+            | tee ../ci-reports/native-transport-output.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-native-viewer-${{ matrix.os }}
+          path: ci-reports/
+          retention-days: 7
+          if-no-files-found: warn

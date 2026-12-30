@@ -18,6 +18,11 @@ name = "tailremote-loopback-host"
 path = "src/bin/loopback_host.rs"
 required-features = ["loopback"]
 
+[[bin]]
+name = "tailremote-mac-native-lab"
+path = "src/bin/mac_viewer.rs"
+required-features = ["loopback"]
+
 [dependencies]
 openh264 = { version = "=0.9.10", optional = true }
 ring = { version = "=0.17.14", optional = true }
