@@ -210,9 +210,9 @@ jobs:
                 }
                 $aa = @($coverage | Where-Object { $_ -gt 8 -and $_ -lt ($maxDelta-12) }).Count
                 if ($coverage.Count -lt 15 -or $maxDelta -lt 60 -or $aa -lt 5) {
-                  throw "Glyph $($names[$i]) missing or not antialiased at scale $d: coverage=$($coverage.Count), contrast=$maxDelta, edges=$aa"
+                  throw "Glyph $($names[$i]) missing or not antialiased at scale ${d}: coverage=$($coverage.Count), contrast=$maxDelta, edges=$aa"
                 }
-                Write-Host "Verified glyph $($names[$i]) at scale $d: coverage=$($coverage.Count), contrast=$maxDelta, antialiased edge pixels=$aa"
+                Write-Host "Verified glyph $($names[$i]) at scale ${d}: coverage=$($coverage.Count), contrast=$maxDelta, antialiased edge pixels=$aa"
               }
             } finally { $bmp.Dispose() }
           }
