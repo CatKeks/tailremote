@@ -27,6 +27,9 @@ fn print_help() {
     println!("  --capture-invite <path.bmp>         Capture Invite window screenshot");
     println!("  --capture-session-collapsed <p.bmp> Capture Session (sidebar collapsed) screenshot");
     println!("  --capture-mixer-expanded <path.bmp> Capture Session (mixer sidebar open) screenshot");
+    println!("  --capture-gallery <path.bmp>        Capture gallery with mixer");
+    println!("  --capture-input-menu <path.bmp>     Capture icon-only dropdown open");
+    println!("  --ci-layout-dpi <100|125|150>        CI-only layout-scale override");
     println!("  --capture-settings <path.bmp>       Capture Settings window screenshot");
     println!("  -h, --help                          Show this help");
 }
@@ -92,6 +95,21 @@ fn main() {
                 i += 1;
                 cfg.capture_mixer_expanded_bmp = Some(args[i].clone());
             }
+            "--capture-gallery" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_gallery_bmp=Some(args[i].clone());
+            }
+            "--capture-input-menu" if i + 1 < args.len() => {
+                i += 1;
+                cfg.capture_input_menu_bmp=Some(args[i].clone());
+            }
+            "--ci-layout-dpi" if i+1<args.len() => {
+                i+=1;
+                cfg.ci_layout_dpi=match args[i].as_str() {
+                    "100"=>Some(1.0),"125"=>Some(1.25),"150"=>Some(1.5),
+                    _=>{eprintln!("Expected 100,125,150");process::exit(2);}
+                };
+            }
             "--capture-settings" if i + 1 < args.len() => {
                 i += 1;
                 cfg.capture_settings_bmp = Some(args[i].clone());
@@ -105,6 +123,10 @@ fn main() {
         i += 1;
     }
 
+    if cfg.ci_layout_dpi.is_some() && !cfg.ci_smoke {
+        eprintln!("--ci-layout-dpi requires --ci-smoke");
+        process::exit(2);
+    }
     if let Err(err) = run_studio_shell(cfg) {
         eprintln!("Studio Shell error: {err}");
         process::exit(1);

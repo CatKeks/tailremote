@@ -20,10 +20,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use studio_ui_core::layout::{compute_session_layout, Rect};
+use studio_ui_core::layout::{compute_room_layout, Rect, RoomView};
 use studio_ui_core::meters::{apply_gain_pcm_in_place, measure_pcm_stereo_dbfs, DBFS_FLOOR};
 use studio_ui_core::model::{
-    ActionEffect, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction,
+    ActionEffect, ScreenMode, SettingsTab, SidebarTab, SourceKind, StudioAppState, UiAction, LocalInputDevice, ShareTarget,
 };
 use studio_ui_core::theme::scale_px;
 use studio_ui_core::transport_boundary::{
@@ -46,6 +46,9 @@ pub struct ShellConfig {
     pub capture_invite_bmp: Option<String>,
     pub capture_session_collapsed_bmp: Option<String>,
     pub capture_mixer_expanded_bmp: Option<String>,
+    pub capture_gallery_bmp: Option<String>,
+    pub capture_input_menu_bmp: Option<String>,
+    pub ci_layout_dpi: Option<f32>,
     pub capture_settings_bmp: Option<String>,
 }
 
@@ -65,6 +68,9 @@ impl Default for ShellConfig {
             capture_invite_bmp: None,
             capture_session_collapsed_bmp: None,
             capture_mixer_expanded_bmp: None,
+            capture_gallery_bmp: None,
+            capture_input_menu_bmp: None,
+            ci_layout_dpi: None,
             capture_settings_bmp: None,
         }
     }
@@ -292,6 +298,7 @@ struct ShellWindowState {
     dpi_scale: f32,
     minimized: bool,
     close_requested: bool,
+    share_picker_requested: bool,
     saved_placement: WINDOWPLACEMENT,
     saved_style: i32,
 
@@ -335,8 +342,115 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
     }
 }
 
+/// Enumerates input labels/channels without calling waveInOpen. IDs are local
+/// enumeration preferences only and may be invalid after hardware changes.
+fn enumerate_local_inputs() -> Vec<LocalInputDevice> {
+    let count = unsafe { waveInGetNumDevs() }.min(128);
+    let mut inputs=Vec::new();
+    for id in 0..count {
+        let mut caps:WAVEINCAPSW=unsafe{std::mem::zeroed()};
+        if unsafe{waveInGetDevCapsW(id as usize,&mut caps,std::mem::size_of::<WAVEINCAPSW>() as u32)}==0 {
+            let len=caps.name.iter().position(|&n|n==0).unwrap_or(caps.name.len());
+            let name=String::from_utf16_lossy(&caps.name[..len]);
+            if !name.is_empty() {
+                inputs.push(LocalInputDevice{id,name,channels:caps.channels});
+            }
+        }
+    }
+    inputs
+}
+
+struct WindowChoices { owner:HWND, windows:Vec<ShareTarget> }
+unsafe extern "system" fn collect_window(hwnd:HWND,data:LPARAM)->BOOL {
+    let list=&mut *(data as *mut WindowChoices);
+    if hwnd==list.owner || IsWindowVisible(hwnd)==0 || IsIconic(hwnd)!=0 {return 1;}
+    let len=GetWindowTextLengthW(hwnd).clamp(0,512);
+    if len==0 || list.windows.len()>=100 {return 1;}
+    let mut title=vec![0u16;len as usize+1];
+    let actual=GetWindowTextW(hwnd,title.as_mut_ptr(),len+1);
+    if actual<=0 {return 1;}
+    let mut pid=0u32;
+    GetWindowThreadProcessId(hwnd,&mut pid);
+    let mut owner_pid=0;
+    GetWindowThreadProcessId(list.owner,&mut owner_pid);
+    if pid==0 || pid==owner_pid {return 1;}
+    // No recording/capture; title displayed in the local picker only.
+    let title=String::from_utf16_lossy(&title[..actual as usize]);
+    list.windows.push(ShareTarget::Window{hwnd:hwnd as usize as u64,process_id:pid,title});
+    1
+}
+unsafe extern "system" fn collect_monitor(monitor:HMONITOR,_dc:HDC,rect:*mut RECT,data:LPARAM)->BOOL {
+    let list=&mut *(data as *mut Vec<ShareTarget>);
+    if !rect.is_null() && list.len()<32 {
+        let r=*rect;
+        list.push(ShareTarget::Display{monitor:monitor as usize as u64,
+            label:format!("Display {} · {} × {}",list.len()+1,r.right-r.left,r.bottom-r.top)});
+    }
+    1
+}
+
+/// Native keyboard-accessible explicit source picker. Choosing stores a local
+/// preference only. Nothing here opens graphics capture, transmits, grants
+/// control, or falls back from the requested window to the entire desktop.
+fn choose_share_target(owner:HWND)->Option<ShareTarget> {
+    let mut windows=WindowChoices{owner,windows:Vec::new()};
+    let mut displays:Vec<ShareTarget>=Vec::new();
+    unsafe {
+        EnumWindows(Some(collect_window),(&mut windows as *mut WindowChoices) as LPARAM);
+        EnumDisplayMonitors(ptr::null_mut(),ptr::null(),Some(collect_monitor),
+            (&mut displays as *mut Vec<ShareTarget>) as LPARAM);
+        let menu=CreatePopupMenu();
+        if menu.is_null(){return None;}
+        let heading=to_wide_null("Select screen source · capture unavailable");
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,heading.as_ptr());
+        let w_heading=to_wide_null("Application windows (view-only)");
+        AppendMenuW(menu,MF_SEPARATOR,0,ptr::null());
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,w_heading.as_ptr());
+        let mut choices=windows.windows;
+        let window_count=choices.len();
+        if window_count==0 {
+            let none=to_wide_null("No eligible windows");
+            AppendMenuW(menu,MF_STRING|MF_GRAYED,0,none.as_ptr());
+        }
+        for (i,target) in choices.iter().enumerate() {
+            if let ShareTarget::Window{title,..}=target {
+                let name=to_wide_null(&title.replace('&',"&&"));
+                AppendMenuW(menu,MF_STRING,i+1,name.as_ptr());
+            }
+        }
+        let d_heading=to_wide_null("Entire display");
+        AppendMenuW(menu,MF_SEPARATOR,0,ptr::null());
+        AppendMenuW(menu,MF_STRING|MF_GRAYED,0,d_heading.as_ptr());
+        for (i,target) in displays.iter().enumerate() {
+            if let ShareTarget::Display{label,..}=target {
+                let name=to_wide_null(label);
+                AppendMenuW(menu,MF_STRING,window_count+i+1,name.as_ptr());
+            }
+        }
+        choices.extend(displays);
+        let mut pt=POINT::default();
+        GetCursorPos(&mut pt);
+        let id=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,owner,ptr::null()) as usize;
+        DestroyMenu(menu);
+        let target=choices.get(id.checked_sub(1)?).cloned()?;
+        if let ShareTarget::Window{hwnd,process_id,..}=&target {
+            let handle=*hwnd as usize as HWND;
+            let mut pid=0u32;
+            if IsWindow(handle)==0 || GetWindowThreadProcessId(handle,&mut pid)==0 || pid!=*process_id {
+                return None;
+            }
+        }
+        Some(target)
+    }
+}
+
 impl ShellWindowState {
     fn apply_ui_action(&mut self, action: UiAction) {
+        if let UiAction::ToggleSourceMenu(id) = action {
+            if self.app.source_menu != Some(id) && !self.config.ci_smoke {
+                self.app.refresh_local_inputs(enumerate_local_inputs());
+            }
+        }
         let effect = self.app.apply_action(action);
         self.sync_shared_gain();
         match effect {
@@ -374,6 +488,12 @@ impl ShellWindowState {
             }
             ActionEffect::CopyDemoInviteToClipboard => {
                 copy_text_to_clipboard(self.hwnd, "tailremote://demo-offline/preview-only");
+                self.invalidate_all();
+            }
+            ActionEffect::ShowSharePicker => {
+                // In CI the model is tested with a clearly named fixture;
+                // do not enumerate runner windows or open capture.
+                if !self.config.ci_smoke { self.share_picker_requested = true; }
                 self.invalidate_all();
             }
         }
@@ -536,12 +656,14 @@ impl ShellWindowState {
             && self.viewport_w >= 64
             && self.viewport_h >= 64;
 
-        let layout = compute_session_layout(
+        let layout = compute_room_layout(
             self.viewport_w,
             self.viewport_h,
             self.dpi_scale,
             self.app.sidebar_open,
             self.app.fullscreen,
+            self.app.room_view,
+            self.app.camera_tile_count(),
         );
         let stage = layout.video_stage;
 
@@ -569,12 +691,14 @@ impl ShellWindowState {
         self.app.screen = ScreenMode::Session;
         self.update_child_video_geometry();
 
-        let layout = compute_session_layout(
+        let layout = compute_room_layout(
             self.viewport_w,
             self.viewport_h,
             self.dpi_scale,
             self.app.sidebar_open,
             self.app.fullscreen,
+            self.app.room_view,
+            self.app.camera_tile_count(),
         );
         let stage = layout.video_stage;
         let vp_w = stage.w.max(320) as u32;
@@ -812,6 +936,9 @@ impl ShellWindowState {
                 return;
             }
         }
+        if self.app.source_menu.is_some() {
+            self.apply_ui_action(UiAction::CloseSourceMenu);
+        }
         if source_hwnd == self.hwnd && !clicked_join && self.app.focus_join_input {
             self.app.focus_join_input = false;
             self.invalidate_all();
@@ -831,6 +958,13 @@ impl ShellWindowState {
         let ctrl = unsafe { (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0 };
         let alt = unsafe { (GetKeyState(VK_MENU) as u16 & 0x8000) != 0 };
 
+        if self.app.source_menu.is_some() {
+            if vk==VK_UP || vk==VK_DOWN || vk==VK_TAB {
+                self.apply_ui_action(UiAction::FocusSourceMenu(if vk==VK_UP{-1}else{1}));return;
+            }
+            if vk==VK_RETURN {self.apply_ui_action(UiAction::ActivateSourceMenu);return;}
+            if vk==VK_ESCAPE {self.apply_ui_action(UiAction::CloseSourceMenu);return;}
+        }
         if self.app.focus_join_input && self.app.screen == ScreenMode::Home {
             if vk == VK_BACK {
                 self.apply_ui_action(UiAction::JoinCodeBackspace);
@@ -866,6 +1000,18 @@ impl ShellWindowState {
             self.apply_ui_action(UiAction::ToggleDiagnosticsHud);
         } else if ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
             self.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
+        } else if ctrl && vk == ('G' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleRoomView);
+        } else if ctrl && vk == ('C' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::ToggleCameraTiles);
+        } else if ctrl && vk == ('S' as usize) && self.app.screen == ScreenMode::Session {
+            self.apply_ui_action(UiAction::OpenSharePicker);
+        } else if ctrl && (vk == b'1' as usize || vk == b'2' as usize) && self.app.screen == ScreenMode::Session {
+            if !self.app.sidebar_open || self.app.sidebar_tab!=SidebarTab::Audio {
+                self.apply_ui_action(UiAction::ToggleSidebarTab(SidebarTab::Audio));
+            }
+            if !self.app.mixer_group_expanded { self.apply_ui_action(UiAction::ToggleMixerGroup); }
+            self.apply_ui_action(UiAction::ToggleSourceMenu(if vk==b'1' as usize {1}else{2}));
         } else if !ctrl && vk == ('M' as usize) && self.app.screen == ScreenMode::Session {
             self.apply_ui_action(UiAction::ToggleSourceMute(2)); // Music/DAW mute
         } else if !ctrl && vk == ('T' as usize) && self.app.screen == ScreenMode::Session {
@@ -891,6 +1037,11 @@ impl ShellWindowState {
 unsafe extern "system" fn video_child_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
+        WM_LBUTTONDOWN => {
+            let parent=GetParent(hwnd);
+            if !parent.is_null() { PostMessageW(parent,WM_MEDIA_TILE_CLICK,0,0); }
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -1002,7 +1153,9 @@ unsafe extern "system" fn aux_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
         }
         WM_KEYDOWN => {
-            if wp == VK_ESCAPE {
+            if state.aux_kind(hwnd)==Some(AuxWindowKind::FloatingMixer) && state.app.source_menu.is_some() {
+                state.handle_keydown(wp);
+            } else if wp == VK_ESCAPE {
                 match state.aux_kind(hwnd) {
                     Some(AuxWindowKind::Invite) => state.apply_ui_action(UiAction::CloseInviteWindow),
                     Some(AuxWindowKind::Settings) => state.apply_ui_action(UiAction::CloseSettingsWindow),
@@ -1082,7 +1235,7 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_DPICHANGED => {
             let new_dpi = (wp & 0xFFFF) as u32;
-            state.dpi_scale = (new_dpi as f32 / 96.0).clamp(1.0, 3.0);
+            state.dpi_scale = state.config.ci_layout_dpi.unwrap_or((new_dpi as f32 / 96.0).clamp(1.0, 3.0));
             let suggested = lp as *const RECT;
             if !suggested.is_null() {
                 SetWindowPos(
@@ -1155,6 +1308,14 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         state.apply_ui_action(UiAction::JoinCodeChanged(ch));
                     }
                 }
+            }
+            0
+        }
+        WM_MEDIA_TILE_CLICK => {
+            if state.app.source_menu.is_some() {
+                state.apply_ui_action(UiAction::CloseSourceMenu);
+            } else if state.app.room_view==RoomView::Gallery && !state.app.fullscreen {
+                state.apply_ui_action(UiAction::ToggleRoomView);
             }
             0
         }
@@ -1276,6 +1437,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         dpi_scale: 1.0,
         minimized: false,
         close_requested: false,
+        share_picker_requested: false,
         saved_placement: WINDOWPLACEMENT::default(),
         saved_style: 0,
         app: app_state,
@@ -1327,6 +1489,12 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         state.dpi_scale = (dpi as f32 / 96.0).clamp(1.0, 3.0);
     }
 
+    // CI-only layout scale override. This simulates DPI geometry; the runner's
+    // real OS DPI remains unchanged and is not claimed as a physical DPI test.
+    if config.ci_smoke {
+        if let Some(dpi_override)=config.ci_layout_dpi { state.dpi_scale=dpi_override; }
+    }
+
     // Ensure exact requested client dimensions even on small virtual runner displays.
     resize_client_to(hwnd, config.width, config.height);
 
@@ -1370,6 +1538,19 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
     while !state.close_requested {
         if !pump_win32_messages() {
             break;
+        }
+        // Native popup menus pump Win32 messages. Do not invoke one inside an
+        // active mutable wndproc borrow; defer to the top-level message loop.
+        if state.share_picker_requested && !state.close_requested {
+            state.share_picker_requested = false;
+            let owner = state.hwnd;
+            let target = choose_share_target(owner);
+            if let Some(target)=target {
+                if !state.close_requested && state.app.screen==ScreenMode::Session {
+                    state.app.select_share_preference(target);
+                    state.invalidate_all();
+                }
+            }
         }
         let pump_flags = state.viewer.pump();
 
@@ -1448,6 +1629,89 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
                         continue;
                     }
                 }
+
+                // Actual click path: gallery button, then icon-only input menu
+                // inside local mixer. Fixture is explicitly synthetic; no runner
+                // inputs are enumerated or opened in CI.
+                let gallery_hit=state.main_hits.iter().find(|h| matches!(h.kind,
+                    HitKind::Action(UiAction::ToggleRoomView))).copied();
+                if let Some(hit)=gallery_hit {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                let _=pump_win32_messages();
+                let _=state.viewer.pump();
+                unsafe{UpdateWindow(hwnd);}
+                if state.app.room_view!=RoomView::Gallery {
+                    smoke_error=Some("Gallery button did not switch via actual hit target".into());
+                    state.close_requested=true;continue;
+                }
+                if let Some(ref p)=config.capture_gallery_bmp {
+                    if let Err(e)=capture_window_bmp(hwnd,p) {
+                        smoke_error=Some(format!("Gallery capture failed: {e}"));
+                        state.close_requested=true;continue;
+                    }
+                }
+
+                state.app.refresh_local_inputs(vec![LocalInputDevice {
+                    id:42,name:"CI fixture input (no capture)".into(),channels:2,
+                }]);
+                let old_rect=state.last_child_rect;
+                let input_hit=state.main_hits.iter().find(|h| matches!(h.kind,
+                    HitKind::Action(UiAction::ToggleSourceMenu(1)))).copied();
+                if let Some(hit)=input_hit {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                let _=pump_win32_messages();
+                unsafe{UpdateWindow(hwnd);}
+                if state.app.source_menu!=Some(1) || state.last_child_rect!=old_rect {
+                    smoke_error=Some("Input popup failed or moved underlying video layout".into());
+                    state.close_requested=true;continue;
+                }
+                let device_hit=state.main_hits.iter().find(|h| matches!(h.kind,
+                    HitKind::Action(UiAction::SelectInput(1,studio_ui_core::model::InputChoice::Windows(42))))).copied();
+                if let Some(hit)=device_hit {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                let _=pump_win32_messages();
+                if state.app.audio_sources[0].preferred_input!=studio_ui_core::model::InputChoice::Windows(42)
+                    || !state.app.talkback_muted() || state.app.source_menu.is_some() {
+                    smoke_error=Some("Input preference click failed or enabled capture".into());
+                    state.close_requested=true;continue;
+                }
+                // Reopen with selected input and channel options visible.
+                state.apply_ui_action(UiAction::ToggleSourceMenu(1));
+                let _=pump_win32_messages();
+                unsafe{UpdateWindow(hwnd);}
+                if let Some(ref p)=config.capture_input_menu_bmp {
+                    if let Err(e)=capture_window_bmp(hwnd,p) {
+                        smoke_error=Some(format!("Input menu capture failed: {e}"));
+                        state.close_requested=true;continue;
+                    }
+                }
+                let channel_hit=state.main_hits.iter().find(|h| matches!(h.kind,
+                    HitKind::Action(UiAction::SelectInputChannel(1,studio_ui_core::model::InputChannel::Mono2)))).copied();
+                if let Some(hit)=channel_hit {
+                    state.dispatch_mouse_down(hwnd,hit.rect.x+hit.rect.w/2,hit.rect.y+hit.rect.h/2);
+                }
+                if state.app.audio_sources[0].preferred_channel!=studio_ui_core::model::InputChannel::Mono2
+                    || state.last_child_rect!=old_rect || !state.app.talkback_muted() {
+                    smoke_error=Some("Input channel click failed or moved layout".into());
+                    state.close_requested=true;continue;
+                }
+
+                // Child click focuses the real screen tile; cameras can hide.
+                unsafe { PostMessageW(hwnd,WM_MEDIA_TILE_CLICK,0,0); }
+                let _=pump_win32_messages();
+                if state.app.room_view!=RoomView::Focus {
+                    smoke_error=Some("Screen tile did not return to focus mode".into());
+                    state.close_requested=true;continue;
+                }
+                state.apply_ui_action(UiAction::ToggleCameraTiles);
+                if state.app.show_camera_tiles {
+                    smoke_error=Some("Camera tile hide failed".into());
+                    state.close_requested=true;continue;
+                }
+                state.apply_ui_action(UiAction::ToggleCameraTiles);
 
                 // 6. Test Floating/Pinned Mixer window (owned HWND, zero overlap with child HWND)
                 state.apply_ui_action(UiAction::ToggleFloatingMixer);

@@ -70,6 +70,8 @@ pub struct PreflightLayout {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionLayout {
+    pub media_area: Rect,
+    pub camera_tiles: [Rect; 3],
     pub viewport: Rect,
     pub status_hud: Rect,
     pub video_stage: Rect,
@@ -135,50 +137,98 @@ pub fn compute_preflight_layout(viewport_w: i32, viewport_h: i32, dpi_scale: f32
     }
 }
 
-/// Computes the Session layout:
-/// - Slim top status HUD (30-32 logical px)
-/// - Maximum central video stage (real child HWND)
-/// - Collapsible right sidebar (closed by default, zero overlap when open)
-/// - Compact bottom control toolbar (48 logical px; NO permanent mixer bar)
-pub fn compute_session_layout(
+/// Media-first layout. The single real decoder child is always the selected
+/// screen tile; camera slots are allocated only for sources supplied by the
+/// caller (local camera-off tile counts as one). No UI is drawn over child HWND.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoomView {
+    #[default]
+    Focus,
+    Gallery,
+}
+
+pub fn compute_room_layout(
     viewport_w: i32,
     viewport_h: i32,
     dpi_scale: f32,
     sidebar_open: bool,
     fullscreen: bool,
+    view: RoomView,
+    camera_count: usize,
 ) -> SessionLayout {
     if viewport_w < 64 || viewport_h < 64 {
         return SessionLayout::default();
     }
     let s = |v: i32| scale_px(v, dpi_scale);
-
-    let hud_h = if fullscreen { s(28) } else { s(32) };
-    let toolbar_h = if fullscreen { 0 } else { s(48) };
-
-    let desired_sidebar_w = s(296).min(viewport_w / 3);
-    let min_stage_w = s(420);
-    let sidebar_visible = !fullscreen && sidebar_open && (viewport_w - desired_sidebar_w >= min_stage_w);
+    let margin = s(12);
+    let gap = s(8);
+    let hud_h = if fullscreen { s(32) } else { s(40) };
+    let toolbar_h = if fullscreen { 0 } else { s(56) };
+    let desired_sidebar_w = s(300).min(viewport_w / 3);
+    let sidebar_visible = !fullscreen && sidebar_open &&
+        viewport_w - desired_sidebar_w >= s(400) && desired_sidebar_w >= s(190);
     let sidebar_w = if sidebar_visible { desired_sidebar_w } else { 0 };
+    let content_h = (viewport_h - hud_h - toolbar_h - margin * 2).max(0);
+    let media_w = (viewport_w - margin * 2 - sidebar_w -
+        if sidebar_visible { gap } else { 0 }).max(0);
+    let media = Rect::new(margin, hud_h + margin, media_w, content_h);
+    let cameras = camera_count.min(3);
+    let mut camera_tiles = [Rect::empty(); 3];
+    let mut screen = media;
 
-    let stage_w = (viewport_w - sidebar_w).max(0);
-    let stage_h = (viewport_h - hud_h - toolbar_h).max(0);
+    if cameras > 0 && media.is_valid() {
+        let in_gallery = view == RoomView::Gallery && !fullscreen;
+        if in_gallery && media.w >= s(320) && media.h >= s(240) {
+            // 2 equal tiles for just the local participant + screen; 2x2 for
+            // three or four feeds. Never fabricate a participant for a blank slot.
+            let cols = 2;
+            let rows = if cameras == 1 { 1 } else { 2 };
+            let tile_w = (media.w - gap) / cols;
+            let tile_h = (media.h - gap * (rows - 1)) / rows;
+            screen = Rect::new(media.x, media.y, tile_w, tile_h);
+            for (i, tile) in camera_tiles.iter_mut().take(cameras).enumerate() {
+                let idx = i as i32 + 1;
+                *tile = Rect::new(media.x + (idx % cols) * (tile_w + gap),
+                    media.y + (idx / cols) * (tile_h + gap), tile_w, tile_h);
+            }
+        } else if media.w >= s(350) {
+            let strip_w = (media.w / 4).min(s(300)).max(s(96));
+            let screen_w = (media.w - gap - strip_w).max(0);
+            screen = Rect::new(media.x, media.y, screen_w, media.h);
+            let strip_x = screen.right() + gap;
+            let tile_h = ((media.h - gap * (cameras as i32 - 1)) / cameras as i32)
+                .min(strip_w * 3 / 4).max(0);
+            let occupied = tile_h * cameras as i32 + gap * (cameras as i32 - 1);
+            let strip_y = media.y + (media.h - occupied).max(0) / 2;
+            for (i, tile) in camera_tiles.iter_mut().take(cameras).enumerate() {
+                *tile = Rect::new(strip_x, strip_y + i as i32 * (tile_h + gap), strip_w, tile_h);
+            }
+        }
+    }
 
     SessionLayout {
+        media_area: media,
+        camera_tiles,
         viewport: Rect::new(0, 0, viewport_w, viewport_h),
         status_hud: Rect::new(0, 0, viewport_w, hud_h),
-        video_stage: Rect::new(0, hud_h, stage_w, stage_h),
+        video_stage: screen,
         right_sidebar: if sidebar_visible {
-            Rect::new(stage_w, hud_h, sidebar_w, stage_h)
-        } else {
-            Rect::empty()
-        },
+            Rect::new(media.right() + gap, media.y, sidebar_w, media.h)
+        } else { Rect::empty() },
         control_toolbar: if toolbar_h > 0 {
             Rect::new(0, viewport_h - toolbar_h, viewport_w, toolbar_h)
-        } else {
-            Rect::empty()
-        },
+        } else { Rect::empty() },
         sidebar_visible,
     }
+}
+
+/// Compatibility helper: focused screen with cameras hidden.
+pub fn compute_session_layout(
+    viewport_w: i32, viewport_h: i32, dpi_scale: f32,
+    sidebar_open: bool, fullscreen: bool,
+) -> SessionLayout {
+    compute_room_layout(viewport_w, viewport_h, dpi_scale, sidebar_open,
+        fullscreen, RoomView::Focus, 0)
 }
 
 #[cfg(test)]
@@ -187,28 +237,40 @@ mod tests {
 
     #[test]
     fn test_session_layouts_across_resolutions_and_dpis() {
-        let sizes = [(1280, 800), (1200, 700), (1024, 768)];
-        let dpis = [1.0f32, 1.25f32, 1.5f32];
-
-        for &(w, h) in &sizes {
-            for &dpi in &dpis {
-                // Collapsed default: full width video stage, >= 82% vertical area at 100% DPI
-                let collapsed = compute_session_layout(w, h, dpi, false, false);
-                assert!(!collapsed.sidebar_visible);
-                assert_eq!(collapsed.video_stage.w, w);
-                assert_eq!(collapsed.status_hud.bottom(), collapsed.video_stage.y);
-                assert_eq!(collapsed.video_stage.bottom(), collapsed.control_toolbar.y);
-                assert_eq!(collapsed.control_toolbar.bottom(), h);
-                assert!(collapsed.video_stage.h >= (h * 75) / 100, "stage too short at {w}x{h} dpi {dpi}");
-
-                // Sidebar open: never overlaps video stage
-                let expanded = compute_session_layout(w, h, dpi, true, false);
-                if expanded.sidebar_visible {
-                    assert_eq!(expanded.video_stage.right(), expanded.right_sidebar.x);
-                    assert_eq!(expanded.right_sidebar.right(), w);
-                    assert_eq!(expanded.video_stage.h, expanded.right_sidebar.h);
-                } else {
-                    assert_eq!(expanded.video_stage.w, w);
+        for &(w,h) in &[(1280,800),(1200,700),(1024,768)] {
+            for &dpi in &[1.0,1.25,1.5] {
+                for view in [RoomView::Focus, RoomView::Gallery] {
+                    for camera_count in 0..=3 {
+                        for sidebar in [false,true] {
+                            for fullscreen in [false,true] {
+                                let l = compute_room_layout(w,h,dpi,sidebar,fullscreen,view,camera_count);
+                                assert!(l.video_stage.is_valid());
+                                assert!(l.video_stage.x >= l.status_hud.x);
+                                assert!(l.video_stage.y >= l.status_hud.bottom());
+                                if l.control_toolbar.is_valid() {
+                                    assert!(l.video_stage.bottom() <= l.control_toolbar.y);
+                                }
+                                assert!(l.video_stage.right() <= w && l.video_stage.bottom() <= h);
+                                if l.sidebar_visible {
+                                    assert!(l.video_stage.right() <= l.right_sidebar.x);
+                                    assert!(l.right_sidebar.right() <= w);
+                                }
+                                let mut occupied = vec![l.video_stage];
+                                for r in l.camera_tiles.iter().copied().filter(|r| r.is_valid()) {
+                                    assert!(r.right() <= w && r.bottom() <= h);
+                                    assert!(r.x >= l.media_area.x && r.y >= l.media_area.y &&
+                                        r.right() <= l.media_area.right() && r.bottom() <= l.media_area.bottom());
+                                    if l.sidebar_visible { assert!(r.right() <= l.right_sidebar.x); }
+                                    for old in &occupied {
+                                        assert!(r.right() <= old.x || r.x >= old.right() ||
+                                            r.bottom() <= old.y || r.y >= old.bottom());
+                                    }
+                                    occupied.push(r);
+                                }
+                                assert_eq!(l.camera_tiles.iter().filter(|r| r.is_valid()).count(),camera_count);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -241,7 +303,8 @@ mod tests {
         let fs = compute_session_layout(1280, 800, 1.0, true, true);
         assert!(!fs.sidebar_visible);
         assert!(!fs.control_toolbar.is_valid());
-        assert_eq!(fs.video_stage.w, 1280);
-        assert_eq!(fs.video_stage.bottom(), 800);
+        assert_eq!(fs.video_stage, fs.media_area);
+        assert!(fs.video_stage.right() <= 1280);
+        assert!(fs.video_stage.bottom() <= 800);
     }
 }

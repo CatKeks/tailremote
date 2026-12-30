@@ -2,6 +2,7 @@
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
 use crate::meters::{db_to_linear, StereoMeterState};
+use crate::layout::RoomView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenMode {
@@ -49,6 +50,33 @@ pub enum SourceKind {
     AuxDemo,
 }
 
+/// Preferences are not capture permissions or connected streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputChoice { Off, Synthetic, Windows(u32) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputChannel { Mono1, Mono2, Stereo12 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalInputDevice {
+    pub id: u32,
+    pub name: String,
+    pub channels: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShareTarget {
+    Window { hwnd: u64, process_id: u32, title: String },
+    Display { monitor: u64, label: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct SourceMenuItem {
+    pub label: String,
+    pub action: UiAction,
+    pub checked: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioSourceRow {
     pub id: u32,
@@ -56,6 +84,9 @@ pub struct AudioSourceRow {
     pub label: String,
     pub detail: String,
     pub kind: SourceKind,
+    pub local_source: bool,
+    pub preferred_input: InputChoice,
+    pub preferred_channel: InputChannel,
     pub is_live_ffi: bool,
     pub muted: bool,
     pub solo: bool,
@@ -182,6 +213,17 @@ pub enum UiAction {
     CloseSidebar,
     ToggleDiagnosticsHud,
     ToggleFullscreen,
+    ToggleRoomView,
+    ToggleCameraTiles,
+    ToggleMixerGroup,
+    ToggleSourceMenu(u32),
+    CloseSourceMenu,
+    SelectInput(u32, InputChoice),
+    SelectInputChannel(u32, InputChannel),
+    PageSourceMenu(i32),
+    FocusSourceMenu(i32),
+    ActivateSourceMenu,
+    OpenSharePicker,
     CycleHomeFocus,
     ActivateFocusedHomeControl,
     EscapeKey,
@@ -232,6 +274,7 @@ pub enum ActionEffect {
     ToggleFullscreen,
     SyncDialogs,
     CopyDemoInviteToClipboard,
+    ShowSharePicker,
 }
 
 pub struct StudioAppState {
@@ -245,6 +288,14 @@ pub struct StudioAppState {
     pub sidebar_tab: SidebarTab,
     pub diagnostics_visible: bool,
     pub fullscreen: bool,
+    pub room_view: RoomView,
+    pub show_camera_tiles: bool,
+    pub mixer_group_expanded: bool,
+    pub source_menu: Option<u32>,
+    pub source_menu_page: usize,
+    pub source_menu_focus: usize,
+    pub local_inputs: Vec<LocalInputDevice>,
+    pub selected_share_target: Option<ShareTarget>,
 
     // Separate native dialogs / floating tool window state
     pub invite_open: bool,
@@ -285,6 +336,9 @@ impl StudioAppState {
                 label: "Talkback".to_string(),
                 detail: "Off — mic capture disabled".to_string(),
                 kind: SourceKind::Talkback,
+                local_source: true,
+                preferred_input: InputChoice::Off,
+                preferred_channel: InputChannel::Mono1,
                 is_live_ffi: false,
                 muted: true,
                 solo: false,
@@ -297,6 +351,9 @@ impl StudioAppState {
                 label: "Music / DAW".to_string(),
                 detail: "Local Synthetic PCM (FFI)".to_string(),
                 kind: SourceKind::MusicDaw,
+                local_source: true,
+                preferred_input: InputChoice::Synthetic,
+                preferred_channel: InputChannel::Stereo12,
                 is_live_ffi: true,
                 muted: false,
                 solo: false,
@@ -314,6 +371,14 @@ impl StudioAppState {
             sidebar_tab: SidebarTab::Audio,
             diagnostics_visible: false, // Hidden by default; toggled via Stats / Ctrl+D
             fullscreen: false,
+            room_view: RoomView::Focus,
+            show_camera_tiles: true,
+            mixer_group_expanded: true,
+            source_menu: None,
+            source_menu_page: 0,
+            source_menu_focus: 0,
+            local_inputs: Vec::new(),
+            selected_share_target: None,
             invite_open: false,
             invite_copied_feedback: false,
             settings_open: false,
@@ -354,7 +419,87 @@ impl StudioAppState {
             .unwrap_or(true)
     }
 
+    pub fn camera_tile_count(&self) -> usize {
+        usize::from(self.show_camera_tiles)
+    }
+
+    /// Keep a snapshot of publicly enumerated local inputs. Stale preferences
+    /// are reset to Off, never silently redirected to a different device.
+    pub fn refresh_local_inputs(&mut self, devices: Vec<LocalInputDevice>) {
+        if self.local_inputs == devices { return; }
+        self.local_inputs = devices;
+        // WaveIn IDs are enumeration indices, not stable endpoint identities.
+        // On refresh, force explicit re-selection instead of implicit mapping.
+        for src in &mut self.audio_sources {
+            if matches!(src.preferred_input, InputChoice::Windows(_)) {
+                src.preferred_input = InputChoice::Off;
+            }
+        }
+    }
+
+    pub fn source_menu_items(&self, id: u32) -> Vec<SourceMenuItem> {
+        let Some(src) = self.audio_sources.iter().find(|r| r.id == id && r.local_source) else {
+            return Vec::new();
+        };
+        let mut items = vec![SourceMenuItem {
+            label: "Off (no capture)".to_string(),
+            action: UiAction::SelectInput(id, InputChoice::Off),
+            checked: src.preferred_input == InputChoice::Off,
+        }];
+        if src.kind == SourceKind::MusicDaw {
+            items.push(SourceMenuItem {
+                label: "Local Synthetic PCM".to_string(),
+                action: UiAction::SelectInput(id, InputChoice::Synthetic),
+                checked: src.preferred_input == InputChoice::Synthetic,
+            });
+        }
+        let start = self.source_menu_page * 3;
+        for dev in self.local_inputs.iter().skip(start).take(3) {
+            items.push(SourceMenuItem {
+                label: dev.name.clone(),
+                action: UiAction::SelectInput(id, InputChoice::Windows(dev.id)),
+                checked: src.preferred_input == InputChoice::Windows(dev.id),
+            });
+        }
+        if self.source_menu_page > 0 {
+            items.push(SourceMenuItem { label: "‹ More inputs".into(), action: UiAction::PageSourceMenu(-1), checked: false });
+        }
+        if start + 3 < self.local_inputs.len() {
+            items.push(SourceMenuItem { label: "More inputs ›".into(), action: UiAction::PageSourceMenu(1), checked: false });
+        }
+        let channels = match src.preferred_input {
+            InputChoice::Windows(id) => self.local_inputs.iter().find(|d| d.id == id).map_or(0, |d| d.channels),
+            InputChoice::Synthetic => 2,
+            InputChoice::Off => 0,
+        };
+        if channels > 0 {
+            items.push(SourceMenuItem { label: "Channel 1 (mono)".into(), action: UiAction::SelectInputChannel(id, InputChannel::Mono1), checked: src.preferred_channel == InputChannel::Mono1 });
+            if channels >= 2 {
+                items.push(SourceMenuItem { label: "Channel 2 (mono)".into(), action: UiAction::SelectInputChannel(id, InputChannel::Mono2), checked: src.preferred_channel == InputChannel::Mono2 });
+                items.push(SourceMenuItem { label: "Channels 1 + 2 (stereo)".into(), action: UiAction::SelectInputChannel(id, InputChannel::Stereo12), checked: src.preferred_channel == InputChannel::Stereo12 });
+            }
+        }
+        items
+    }
+
+    pub fn select_share_preference(&mut self, target: ShareTarget) {
+        self.status_notice = match &target {
+            ShareTarget::Window { title, .. } => format!("Selected window: {title} (view-only; not transmitting)"),
+            ShareTarget::Display { label, .. } => format!("Selected display: {label} (not transmitting)"),
+        };
+        self.selected_share_target = Some(target);
+        self.dirty = true;
+    }
+
     pub fn apply_action(&mut self, action: UiAction) -> ActionEffect {
+        // Source menu is transient; outside interactions close it. Popup
+        // controls page/focus without disturbing the media or mixer geometry.
+        if !matches!(action, UiAction::ToggleSourceMenu(_) | UiAction::CloseSourceMenu |
+            UiAction::SelectInput(_,_) | UiAction::SelectInputChannel(_,_) |
+            UiAction::PageSourceMenu(_) | UiAction::FocusSourceMenu(_) |
+            UiAction::ActivateSourceMenu | UiAction::EscapeKey) {
+            self.source_menu = None;
+        }
         match action {
             UiAction::GoHome => {
                 self.screen = ScreenMode::Home;
@@ -362,6 +507,7 @@ impl StudioAppState {
                 self.invite_open = false;
                 self.floating_mixer_open = false;
                 self.fullscreen = false;
+                self.selected_share_target = None;
                 self.dirty = true;
                 if self.telemetry.running {
                     return ActionEffect::StopDemoAndGoHome;
@@ -376,6 +522,8 @@ impl StudioAppState {
             }
             UiAction::StartLocalDemo => {
                 self.screen = ScreenMode::Session;
+                self.room_view = RoomView::Focus;
+                self.show_camera_tiles = true;
                 self.sidebar_open = false; // Default collapsed on entering Session
                 self.settings_dirty_restart = false;
                 self.dirty = true;
@@ -388,6 +536,7 @@ impl StudioAppState {
                 self.invite_open = false;
                 self.floating_mixer_open = false;
                 self.fullscreen = false;
+                self.selected_share_target = None;
                 for s in &mut self.audio_sources {
                     s.meter.reset();
                 }
@@ -443,6 +592,90 @@ impl StudioAppState {
                     HomeFocusTarget::None => ActionEffect::None,
                 }
             }
+            UiAction::ToggleRoomView => {
+                if self.screen != ScreenMode::Session || self.fullscreen { return ActionEffect::None; }
+                self.room_view = if self.room_view == RoomView::Focus { RoomView::Gallery } else { RoomView::Focus };
+                self.dirty = true;
+                ActionEffect::RelayoutAndRepaint
+            }
+            UiAction::ToggleCameraTiles => {
+                self.show_camera_tiles = !self.show_camera_tiles;
+                self.dirty = true;
+                ActionEffect::RelayoutAndRepaint
+            }
+            UiAction::ToggleMixerGroup => {
+                self.mixer_group_expanded = !self.mixer_group_expanded;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::ToggleSourceMenu(id) => {
+                if !self.audio_sources.iter().any(|r| r.id == id && r.local_source) { return ActionEffect::None; }
+                self.source_menu = if self.source_menu == Some(id) { None } else { Some(id) };
+                self.source_menu_page = 0;
+                self.source_menu_focus = 0;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::CloseSourceMenu => {
+                self.source_menu = None;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::PageSourceMenu(delta) => {
+                let max_page = self.local_inputs.len().saturating_sub(1) / 3;
+                self.source_menu_page = (self.source_menu_page as i32 + delta).clamp(0, max_page as i32) as usize;
+                self.source_menu_focus = 0;
+                self.dirty = true;
+                ActionEffect::Repaint
+            }
+            UiAction::FocusSourceMenu(delta) => {
+                if let Some(id) = self.source_menu {
+                    let len = self.source_menu_items(id).len() as i32;
+                    if len > 0 { self.source_menu_focus = (self.source_menu_focus as i32 + delta).rem_euclid(len) as usize; }
+                    self.dirty = true;
+                    ActionEffect::Repaint
+                } else { ActionEffect::None }
+            }
+            UiAction::ActivateSourceMenu => {
+                if let Some(item) = self.source_menu.and_then(|id| self.source_menu_items(id).get(self.source_menu_focus).cloned()) {
+                    self.apply_action(item.action)
+                } else { ActionEffect::None }
+            }
+            UiAction::SelectInput(id, choice) => {
+                let device = match choice {
+                    InputChoice::Windows(dev) => self.local_inputs.iter().find(|d| d.id == dev),
+                    _ => None,
+                };
+                if matches!(choice, InputChoice::Windows(_)) && device.is_none() { return ActionEffect::None; }
+                if let Some(src) = self.audio_sources.iter_mut().find(|r| r.id == id && r.local_source) {
+                    if choice == InputChoice::Synthetic && src.kind != SourceKind::MusicDaw { return ActionEffect::None; }
+                    src.preferred_input = choice;
+                    src.preferred_channel = if choice == InputChoice::Synthetic { InputChannel::Stereo12 } else { InputChannel::Mono1 };
+                    self.status_notice = "Input preference selected; no physical device has been opened.".into();
+                    self.source_menu = None;
+                    self.dirty = true;
+                    ActionEffect::Repaint
+                } else { ActionEffect::None }
+            }
+            UiAction::SelectInputChannel(id, channel) => {
+                if let Some(src) = self.audio_sources.iter_mut().find(|r| r.id == id && r.local_source) {
+                    let count = match src.preferred_input {
+                        InputChoice::Windows(dev) => self.local_inputs.iter().find(|d| d.id == dev).map_or(0, |d| d.channels),
+                        InputChoice::Synthetic => 2,
+                        InputChoice::Off => 0,
+                    };
+                    if count == 0 || (channel != InputChannel::Mono1 && count < 2) { return ActionEffect::None; }
+                    src.preferred_channel = channel;
+                    self.status_notice = "Channel preference selected; capture remains off.".into();
+                    self.source_menu = None;
+                    self.dirty = true;
+                    ActionEffect::Repaint
+                } else { ActionEffect::None }
+            }
+            UiAction::OpenSharePicker => {
+                if self.screen == ScreenMode::Session { ActionEffect::ShowSharePicker }
+                else { ActionEffect::None }
+            }
             UiAction::ToggleFullscreen => {
                 if self.screen != ScreenMode::Session {
                     return ActionEffect::None;
@@ -452,6 +685,7 @@ impl StudioAppState {
                 ActionEffect::ToggleFullscreen
             }
             UiAction::EscapeKey => {
+                if self.source_menu.is_some() { return self.apply_action(UiAction::CloseSourceMenu); }
                 if self.invite_open {
                     self.invite_open = false;
                     self.dirty = true;
@@ -576,6 +810,9 @@ impl StudioAppState {
                     label: format!("Audio Source {}", id - 1),
                     detail: "Disabled — capture not connected".to_string(),
                     kind: SourceKind::AuxDemo,
+                    local_source: true,
+                    preferred_input: InputChoice::Off,
+                    preferred_channel: InputChannel::Mono1,
                     is_live_ffi: false,
                     muted: true,
                     solo: false,
@@ -800,4 +1037,35 @@ mod tests {
         app.apply_action(UiAction::ToggleSourceSolo(2)); // Solo DAW too -> audible
         assert!((app.effective_daw_output_gain() - 1.0).abs() < 1e-4);
     }
+    #[test]
+    fn room_modes_and_source_menu_are_local_and_preference_only() {
+        let mut app = StudioAppState::new();
+        app.apply_action(UiAction::StartLocalDemo);
+        assert!(app.talkback_muted());
+        assert_eq!(app.room_view, RoomView::Focus);
+        assert_eq!(app.camera_tile_count(), 1);
+        assert_eq!(app.apply_action(UiAction::ToggleRoomView), ActionEffect::RelayoutAndRepaint);
+        assert_eq!(app.room_view, RoomView::Gallery);
+        app.apply_action(UiAction::ToggleCameraTiles);
+        assert_eq!(app.camera_tile_count(), 0);
+        app.refresh_local_inputs(vec![LocalInputDevice { id: 8, name:"Test input".into(), channels:2 }]);
+        app.apply_action(UiAction::ToggleSourceMenu(1));
+        assert!(app.source_menu_items(1).iter().any(|i| i.label == "Test input"));
+        app.apply_action(UiAction::SelectInput(1, InputChoice::Windows(8)));
+        assert_eq!(app.audio_sources[0].preferred_input, InputChoice::Windows(8));
+        assert!(app.talkback_muted());
+        app.apply_action(UiAction::SelectInputChannel(1,InputChannel::Mono2));
+        assert_eq!(app.audio_sources[0].preferred_channel, InputChannel::Mono2);
+        // Unknown/remote devices must not be selectable.
+        app.audio_sources[0].local_source = false;
+        app.apply_action(UiAction::ToggleSourceMenu(1));
+        assert!(app.source_menu.is_none());
+        assert!(app.source_menu_items(1).is_empty());
+        assert_eq!(app.apply_action(UiAction::SelectInput(1,InputChoice::Off)),ActionEffect::None);
+        // Enumeration refresh cannot silently retarget an index.
+        app.refresh_local_inputs(vec![LocalInputDevice { id: 8, name:"Different input".into(), channels:2 }]);
+        assert_eq!(app.audio_sources[0].preferred_input, InputChoice::Off);
+        assert_eq!(app.effective_daw_output_gain(), 1.0);
+    }
+
 }

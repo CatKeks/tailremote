@@ -68,6 +68,14 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_PRINTCLIENT: u32 = 0x0318;
+pub const WM_MEDIA_TILE_CLICK: u32 = 0x8001;
+pub const VK_UP: usize = 0x26;
+pub const VK_DOWN: usize = 0x28;
+pub const MF_STRING: u32 = 0;
+pub const MF_GRAYED: u32 = 1;
+pub const MF_SEPARATOR: u32 = 0x800;
+pub const TPM_RETURNCMD: u32 = 0x0100;
+pub const TPM_NONOTIFY: u32 = 0x0080;
 
 pub const SIZE_MINIMIZED: usize = 1;
 
@@ -335,6 +343,21 @@ extern "system" {
         uFlags: u32,
     ) -> BOOL;
     pub fn AdjustWindowRectEx(lpRect: *mut RECT, dwStyle: u32, bMenu: BOOL, dwExStyle: u32) -> BOOL;
+    pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn GetCursorPos(point: *mut POINT) -> BOOL;
+    pub fn IsWindow(hwnd: HWND) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    pub fn GetWindowTextW(hwnd: HWND, out: *mut u16, max: i32) -> i32;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+    pub fn EnumWindows(proc: Option<unsafe extern "system" fn(HWND, LPARAM)->BOOL>, data: LPARAM) -> BOOL;
+    pub fn EnumDisplayMonitors(dc: HDC, clip: *const RECT,
+        proc: Option<unsafe extern "system" fn(HMONITOR,HDC,*mut RECT,LPARAM)->BOOL>, data: LPARAM) -> BOOL;
+    pub fn CreatePopupMenu() -> HMENU;
+    pub fn DestroyMenu(menu: HMENU) -> BOOL;
+    pub fn AppendMenuW(menu: HMENU, flags: u32, id: usize, title: *const u16) -> BOOL;
+    pub fn TrackPopupMenuEx(menu: HMENU, flags: u32, x: i32, y: i32, owner: HWND,
+        params: *const c_void) -> u32;
     pub fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn ClientToScreen(hWnd: HWND, lpPoint: *mut POINT) -> BOOL;
@@ -389,6 +412,7 @@ extern "system" {
         rop: u32,
     ) -> BOOL;
     pub fn CreateSolidBrush(color: u32) -> HBRUSH;
+    pub fn RoundRect(hdc: HDC, left:i32, top:i32, right:i32, bottom:i32, width:i32, height:i32)->BOOL;
     pub fn CreatePen(iStyle: i32, cWidth: i32, color: u32) -> HPEN;
     pub fn MoveToEx(hdc: HDC, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
     pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
@@ -460,4 +484,23 @@ pub fn query_process_cpu_time_100ns() -> u64 {
     } else {
         0
     }
+}
+
+
+// Enumeration only: never opens a WaveIn device or performs capture.
+#[repr(C)]
+pub struct WAVEINCAPSW {
+    pub mid: u16,
+    pub pid: u16,
+    pub driver_version: u32,
+    pub name: [u16;32],
+    pub formats: u32,
+    pub channels: u16,
+    pub reserved: u16,
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    pub fn waveInGetNumDevs() -> u32;
+    pub fn waveInGetDevCapsW(id: usize, caps: *mut WAVEINCAPSW, size: u32) -> u32;
 }

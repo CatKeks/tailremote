@@ -4,24 +4,43 @@ Clean, lightweight native Windows x64 studio shell built on top of the frozen v1
 
 Licensed under **GNU AGPL-3.0** (see repository root [LICENSE](../../../LICENSE) and [THIRD_PARTY_LICENSES.md](../../../THIRD_PARTY_LICENSES.md)).
 
-## Screen Flow (v2 Redesign)
+## Approved media-first room design
 
-1. **Home**:
-   - **Host / Create Session** (routes to Preflight setup) and **Join via link/code** (clean text field with offline notice while transport is disconnected).
-   - Honest **empty state** for Recent Sessions & Discovered Devices — zero hardcoded rooms, DAW version names, or fake presets.
-   - Separate, clearly badged **Local Demo (Offline Synthetic FFI)** bar to enter Preflight or start synthetic playback directly.
-2. **Preflight Setup**:
-   - Separate pre-session screen configuring Talkback input (disabled/no capture), Speaker output (honest WASAPI or `Null Paced (CI Only)` label), Camera (off/disabled), separate Music/DAW source (Local Synthetic PCM), and Advanced audio/decode options (`44.1 / 48 kHz`, `16 / 24-bit`, `Auto D3D11 HW / Force CPU SW`).
-3. **Main Session View (Maximum Remote Screen Area)**:
-   - **No permanent bottom mixer bar**: the central remote video stage (`external_hwnd` child `HWND`) owns almost the entire viewport.
-   - **Ultra-slim top Status HUD**: honest `LOCAL DEMO` badge + minimal format/FPS status by default (`FPS · D3D11 HW/CPU SW · format`), with an explicit **`Stats` (`Ctrl+D`)** diagnostics toggle for detailed FFI timings (`decode/render p50`, steady underruns, process CPU/RAM) — zero fake RTT, live, or connected status.
-   - **Compact bottom Control Toolbar**: minimalist vector icons + labels for `Share`, `Mic`, `Camera`, `Mixer`, `Invite`, `Settings`, `End`.
-   - **Collapsible right Sidebar (closed by default)**: toggled by `Participants`, `Audio` (or `Mixer`), and `Chat`. When open, the child video `HWND` resizes cleanly with zero overlap.
-   - **On-Demand Mixer**: grouped by participant (`You (Local Demo)` only — zero fake collaborators), separate `Talkback` and `Music / DAW` rows with stereo dBFS meters, `M`/`S`, Gain slider, `⚙` source settings gear, `+ Add audio source (Demo)`, and **`Pop out`** into a separate owned **Floating / Pinned (`HWND_TOPMOST`)** Win32 Mixer window that never overlaps the child video `HWND`.
-4. **Separate Native Owned Dialog Windows (Zero Child-HWND Z-Order Clipping)**:
-   - **Invite**: compact owned Win32 window with non-live `OFFLINE DEMO PREVIEW` link, real Windows clipboard copy (`Copy Demo Preview`), and disabled Waiting Room notice.
-   - **Settings**: owned Win32 window with `Audio / Video / Network / Permissions` tabs (`44.1 / 48 kHz`, `16 / 24-bit`, `PCM / Opus / Hybrid`, Advanced Buffer `20/40/80/120 ms`, Auto HW / Force SW decode, demo resolution, non-truncated requested vs actual FFI lines, and `Apply & Restart`).
-   - **Transport Boundary**: see [TRANSPORT_BOUNDARY.md](TRANSPORT_BOUNDARY.md) and `studio_ui_core::transport_boundary` (`MediaSink`, `SessionSource`, `TransportDiagnostics`) for the minimal Rust integration trait ready for the future QUIC/PCM hybrid adapter without changing the frozen C ABI v1.0 DLL.
+The compact Studio room supersedes the older graphite toolbar and design concepts.
+The interface is an actual Win32 renderer, not an image pasted into the app.
+
+- Home remains honest: Create/Join, empty recents, and an explicitly offline Local
+  Demo entry point. Preflight offers the room audio profile (PCM / Opus / Hybrid,
+  rate and bit depth) before entering. The current isolated demo still emits
+  only synthetic PCM; this profile does not claim to negotiate a live room.
+- Focus gives the embedded H.264 screen the large area, with optional camera
+  tiles. Gallery arranges the existing sources into an equal grid (2x2 when
+  there are four actual sources). The local demo has one synthetic screen and
+  one local **camera off** tile — deliberately no stock webcam images or fake
+  guests. Click a screen tile or use the Gallery/Focus header control. Full
+  screen suppresses the sidebar/toolbar while keeping the small exit/camera
+  visibility controls; cameras remain off unless future capture is granted.
+- Bottom toolbar: **Audio · Camera · Share · Mixer · Invite · Leave**.
+  Only Leave uses red. Settings is reachable in the compact header or Ctrl+,;
+  diagnostic metrics are hidden until Ctrl+D. No faux connected/RTT badges.
+- The right mixer is hidden by default. Local participant card collapses,
+  source selectors are buttons containing only an icon and chevron. Device
+  names and channel choices are inside the menu, anchored to the source button
+  and painted over the sidebar without resizing the faders or video child.
+  Mute and solo remain independent; Music/DAW's synthetic FFI meters and output
+  gain remain live. Pop-out/pinned mixer and Settings/Invite owned windows remain.
+- Windows input enumeration uses WinMM WaveIn capability enumeration **only**
+  after opening an input menu; no device stream is opened. Selecting one stores
+  a local preference, not permission to capture; re-enumeration changes invalidate
+  old index preferences rather than retargeting. The dropdown lists mono channels
+  1/2 or stereo pair 1+2 for compatible endpoints. ASIO/native capture, actual
+  shared-source routing and hardware-backed camera selection remain unwired.
+- Share opens an explicit native picker for currently visible application
+  windows (view-only) or individual entire displays. It stores the chosen target
+  locally and says it is **not transmitting**; selection is never silently
+  broadened from a window to a display. No graphics capture, remote input
+  permission, camera/mic access, network connection or DAW recording occurs.
+  Share preferences are discarded on leaving the room.
 
 ## Architecture & Cross-Platform Compatibility
 
@@ -37,13 +56,17 @@ Licensed under **GNU AGPL-3.0** (see repository root [LICENSE](../../../LICENSE)
 | Separate owned Win32 `Invite`, `Settings`, and `Floating / Pinned Mixer` windows | **Working** | Zero child-`HWND` z-order overlap; clipboard copy of demo preview link; `HWND_TOPMOST` pin toggle. |
 | Live FFI metrics & process CPU/RAM/close telemetry | **Working** | Real values from `trv_viewer_get_metrics`, `GetProcessTimes`, `K32GetProcessMemoryInfo`. |
 | Host / Join live network sessions, remote discovery, waiting room, RTT/Direct/Relay | **Offline / Disabled** | Transport QUIC/PCM hybrid is built separately; zero sockets or ports opened. |
-| Mic Talkback, Camera, Screen Share, Remote Control, Chat, remote participants | **Disabled / Demo placeholder** | Zero microphone, webcam, or screen capture performed. |
+| Mic Talkback, Camera, Screen Share, Remote Control, Chat, remote participants | **Disabled / local preference only** | Native source picker and device/channel menu are implemented; no microphone, webcam, screen capture or remote control is performed. |
 
 ## Keyboard Shortcuts
 
 - `Ctrl+D` — Toggle detailed FFI diagnostics in Session HUD (`Stats`)
 - `Tab` / `Enter` — Cycle and activate focused Home controls
 - `F11` or `Alt+Enter` — Toggle Fullscreen (Session)
+- `Ctrl+G` — Switch Focus/Gallery (Session)
+- `Ctrl+C` — Hide/show camera tiles (no camera capture)
+- `Ctrl+S` — Open native screen-source picker (no transmission)
+- `Ctrl+1` / `Ctrl+2` — Open local Talkback/DAW source dropdown; arrows/Tab, Enter and Esc navigate it
 - `Ctrl+M` — Toggle Audio Mixer sidebar (Session)
 - `Ctrl+,` — Open Settings window
 - `M` — Mute / Unmute Music/DAW (live FFI gain)
@@ -64,3 +87,17 @@ Licensed under **GNU AGPL-3.0** (see repository root [LICENSE](../../../LICENSE)
 .\tailremote-c-abi-tests.exe
 .\tailremote-rust-ffi-smoke.exe --physical
 ```
+
+## Validation on the isolated branch
+
+CI builds the existing native viewer and Rust shell, exercises real rendered
+hit targets for focus/gallery and the source dropdown, checks that opening and
+choosing the menu does not resize the decoder child or unmute Talkback, verifies
+camera tile visibility and captures exact client screenshots. The controlled
+CI input label is marked as a fixture and no runner hardware is enumerated.
+The 1024×768 runs at 125/150% use a CI-only layout-scale override; they are not
+claims of a physical monitor DPI test. Core layout tests cover every combination
+of 100/125/150% at 1280×800, 1200×700 and 1024×768. Real room negotiation,
+actual device/camera capture, ASIO, UI Automation screen-reader semantics, and
+physical Windows/macOS tests are still pending. No new transport implementation
+or frozen C ABI changes are included here.
