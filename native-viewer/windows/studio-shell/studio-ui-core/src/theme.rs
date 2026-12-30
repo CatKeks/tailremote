@@ -81,10 +81,10 @@ pub struct TypographyMetrics {
 impl TypographyMetrics {
     pub fn for_dpi(dpi_scale: f32) -> Self {
         Self {
-            heading_px: scale_px(18, dpi_scale),
-            subheading_px: scale_px(14, dpi_scale),
-            body_px: scale_px(13, dpi_scale),
-            caption_px: scale_px(11, dpi_scale),
+            heading_px: scale_px(20, dpi_scale),
+            subheading_px: scale_px(15, dpi_scale),
+            body_px: scale_px(14, dpi_scale),
+            caption_px: scale_px(12, dpi_scale),
             mono_px: scale_px(12, dpi_scale),
         }
     }

@@ -6,3 +6,5 @@ pub mod meters;
 pub mod model;
 pub mod theme;
 pub mod transport_boundary;
+
+pub mod icons;

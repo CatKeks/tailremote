@@ -172,6 +172,51 @@ jobs:
             Write-Host "Verified non-blank screenshot $($s.Png): ${w}x${h}, bytes=$pngBytes, nonBlack=$([Math]::Round($nonBlackRatio,3)), buckets=$distinctBuckets, stdDev=$([Math]::Round($stdDev,2))"
           }
 
+      - name: Verify native antialiased toolbar glyphs at each layout scale
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          # Actual native screenshot pixels, not a reference mockup. Verify
+          # all six glyph crops independently: foreground area, contrast and
+          # intermediate coverage from vector edge antialiasing.
+          foreach ($case in @(
+            @{ File = "ci-reports\studio-gallery.png"; Scale = 1.0 },
+            @{ File = "ci-reports\studio-gallery-125.png"; Scale = 1.25 },
+            @{ File = "ci-reports\studio-gallery-150.png"; Scale = 1.5 }
+          )) {
+            $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $case.File).Path)
+            try {
+              $d = $case.Scale
+              $scale = { param($v) [int][Math]::Round($v * $d, [MidpointRounding]::AwayFromZero) }
+              $gap = & $scale 9
+              $btnW = & $scale 66
+              $total = $btnW * 6 + $gap * 5
+              $x0 = [int][Math]::Floor(($bmp.Width - $total) / 2)
+              $cy = $bmp.Height - (& $scale 56) + (& $scale 4) + (& $scale 15)
+              $half = [int][Math]::Ceiling((& $scale 23) / 2)
+              $names = @("Audio","Camera","Share","Mixer","Invite","Leave")
+              for ($i=0; $i -lt 6; $i++) {
+                $cx = $x0 + $i * ($btnW + $gap) + [int][Math]::Floor($btnW / 2)
+                $base = $bmp.GetPixel($cx-$half,$cy-$half)
+                $maxDelta = 0
+                $coverage = [System.Collections.Generic.List[int]]::new()
+                for ($y=$cy-$half+1; $y -lt $cy+$half; $y++) {
+                  for ($x=$cx-$half+1; $x -lt $cx+$half; $x++) {
+                    $px = $bmp.GetPixel($x,$y)
+                    $delta = [Math]::Max([Math]::Max([Math]::Abs([int]$px.R-[int]$base.R),[Math]::Abs([int]$px.G-[int]$base.G)),[Math]::Abs([int]$px.B-[int]$base.B))
+                    if ($delta -gt 6) { $coverage.Add($delta) }
+                    if ($delta -gt $maxDelta) { $maxDelta = $delta }
+                  }
+                }
+                $aa = @($coverage | Where-Object { $_ -gt 8 -and $_ -lt ($maxDelta-12) }).Count
+                if ($coverage.Count -lt 15 -or $maxDelta -lt 60 -or $aa -lt 5) {
+                  throw "Glyph $($names[$i]) missing or not antialiased at scale $d: coverage=$($coverage.Count), contrast=$maxDelta, edges=$aa"
+                }
+                Write-Host "Verified glyph $($names[$i]) at scale $d: coverage=$($coverage.Count), contrast=$maxDelta, antialiased edge pixels=$aa"
+              }
+            } finally { $bmp.Dispose() }
+          }
+
       - name: Run CLI benchmark regression smoke (windowed WARP + headless)
         shell: pwsh
         run: |

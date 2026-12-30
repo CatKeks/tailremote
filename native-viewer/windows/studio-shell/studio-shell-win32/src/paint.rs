@@ -2,6 +2,8 @@
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
 use crate::win32_sys::*;
+use crate::icon_renderer::draw_icon;
+use studio_ui_core::icons::Icon;
 use std::fs::File;
 use std::io::Write;
 use studio_ui_core::layout::{
@@ -41,12 +43,12 @@ impl FontSet {
         let consolas = to_wide_null("Consolas");
         unsafe {
             Self {
-                heading: CreateFontW(-tm.heading_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, segoe.as_ptr()),
-                subheading: CreateFontW(-tm.subheading_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, segoe.as_ptr()),
-                body: CreateFontW(-tm.body_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, segoe.as_ptr()),
-                body_bold: CreateFontW(-tm.body_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, segoe.as_ptr()),
-                caption: CreateFontW(-tm.caption_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, segoe.as_ptr()),
-                mono: CreateFontW(-tm.mono_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY, 0, consolas.as_ptr()),
+                heading: CreateFontW(-tm.heading_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, segoe.as_ptr()),
+                subheading: CreateFontW(-tm.subheading_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, segoe.as_ptr()),
+                body: CreateFontW(-tm.body_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, segoe.as_ptr()),
+                body_bold: CreateFontW(-tm.body_px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, segoe.as_ptr()),
+                caption: CreateFontW(-tm.caption_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, segoe.as_ptr()),
+                mono: CreateFontW(-tm.mono_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, consolas.as_ptr()),
             }
         }
     }
@@ -109,17 +111,15 @@ fn round_card(hdc: HDC, r: Rect, radius: i32, bg: Rgb, border: Rgb) {
     }
 }
 
-fn draw_chevron(hdc: HDC, cx: i32, cy: i32, up: bool, color: Rgb) {
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, color.to_colorref());
-        let old = SelectObject(hdc, pen);
-        let offset = if up { 2 } else { -2 };
-        MoveToEx(hdc, cx-4, cy+offset, std::ptr::null_mut());
-        LineTo(hdc,cx,cy-offset);
-        LineTo(hdc,cx+4,cy+offset);
-        SelectObject(hdc,old);
-        DeleteObject(pen);
-    }
+fn draw_chevron(hdc:HDC,cx:i32,cy:i32,size:i32,up:bool,color:Rgb) {
+    draw_icon(hdc,cx,cy,size,if up {Icon::ChevronUp}else{Icon::ChevronDown},color);
+}
+
+fn draw_icon_button(hdc:HDC,hits:&mut Vec<HitTarget>,r:Rect,size:i32,
+    icon:Icon,active:bool,fg:Rgb,action:UiAction) {
+    if active { round_card(hdc,r,(r.h/3).max(2),palette::BG_CONTROL,palette::BORDER_SUBTLE); }
+    draw_icon(hdc,r.x+r.w/2,r.y+r.h/2,size,icon,fg);
+    hits.push(HitTarget {rect:r,kind:HitKind::Action(action)});
 }
 
 fn draw_hline(hdc: HDC, x0: i32, x1: i32, y: i32, color: Rgb) {
@@ -209,92 +209,6 @@ fn draw_pill(hdc: HDC, r: Rect, label: &str, font: HFONT, bg: Rgb, border: Rgb, 
     fill_rect(hdc, r, bg);
     draw_border(hdc, r, border);
     draw_text(hdc, r.inset(2), label, font, fg, DT_CENTER);
-}
-
-#[derive(Clone, Copy)]
-enum ToolbarIcon {
-    Share,
-    Screen,
-    Mic,
-    Camera,
-    Mixer,
-    Invite,
-    End,
-}
-
-fn draw_toolbar_icon(hdc: HDC, cx: i32, cy: i32, sz: i32, icon: ToolbarIcon, color: Rgb) {
-    let half = (sz / 2).max(4);
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, color.to_colorref());
-        let old = SelectObject(hdc, pen);
-        let mut pt = POINT::default();
-        match icon {
-            ToolbarIcon::Share => {
-                // Monitor frame + upward arrow
-                let r = Rect::new(cx - half, cy - half + 1, half * 2, (half * 2) - 4);
-                draw_border(hdc, r, color);
-                MoveToEx(hdc, cx, cy + 2, &mut pt);
-                LineTo(hdc, cx, cy - half + 3);
-                MoveToEx(hdc, cx - 3, cy - half + 6, &mut pt);
-                LineTo(hdc, cx, cy - half + 3);
-                LineTo(hdc, cx + 3, cy - half + 6);
-            }
-            ToolbarIcon::Screen => {
-                let r = Rect::new(cx-half,cy-half,half*2,half*2-3);
-                draw_border(hdc,r,color);
-                MoveToEx(hdc,cx,cy+half-3,&mut pt);
-                LineTo(hdc,cx,cy+half);
-                MoveToEx(hdc,cx-3,cy+half,&mut pt);
-                LineTo(hdc,cx+4,cy+half);
-            }
-            ToolbarIcon::Mic => {
-                let r = Rect::new(cx - 3, cy - half, 6, half + 2);
-                draw_border(hdc, r, color);
-                MoveToEx(hdc, cx - 5, cy, &mut pt);
-                LineTo(hdc, cx - 5, cy + 3);
-                LineTo(hdc, cx + 5, cy + 3);
-                LineTo(hdc, cx + 5, cy);
-                MoveToEx(hdc, cx, cy + 3, &mut pt);
-                LineTo(hdc, cx, cy + half);
-            }
-            ToolbarIcon::Camera => {
-                let body = Rect::new(cx - half, cy - half + 2, half + 3, (half * 2) - 4);
-                draw_border(hdc, body, color);
-                MoveToEx(hdc, body.right(), cy - 2, &mut pt);
-                LineTo(hdc, cx + half, cy - 4);
-                LineTo(hdc, cx + half, cy + 4);
-                LineTo(hdc, body.right(), cy + 2);
-            }
-            ToolbarIcon::Mixer => {
-                // Three vertical fader tracks + knobs
-                for (dx, ky) in [(-4, -1), (0, 2), (4, -2)] {
-                    MoveToEx(hdc, cx + dx, cy - half, &mut pt);
-                    LineTo(hdc, cx + dx, cy + half);
-                    fill_rect(hdc, Rect::new(cx + dx - 1, cy + ky - 1, 3, 3), color);
-                }
-            }
-            ToolbarIcon::Invite => {
-                // Person head + plus
-                draw_border(hdc, Rect::new(cx - 5, cy - half, 6, 6), color);
-                MoveToEx(hdc, cx - 7, cy + half, &mut pt);
-                LineTo(hdc, cx - 7, cy + 2);
-                LineTo(hdc, cx + 2, cy + 2);
-                LineTo(hdc, cx + 2, cy + half);
-                MoveToEx(hdc, cx + 4, cy - 2, &mut pt);
-                LineTo(hdc, cx + 8, cy - 2);
-                MoveToEx(hdc, cx + 6, cy - 4, &mut pt);
-                LineTo(hdc, cx + 6, cy + 1);
-            }
-            ToolbarIcon::End => {
-                // Phone handset silhouette, with red reserved for Leave.
-                fill_rect(hdc,Rect::new(cx-half,cy-2,half*2,4),color);
-                fill_rect(hdc,Rect::new(cx-half,cy,4,5),color);
-                fill_rect(hdc,Rect::new(cx+half-4,cy,4,5),color);
-            }
-        }
-        SelectObject(hdc, old);
-        DeleteObject(pen);
-    }
 }
 
 fn draw_brand_mark(hdc: HDC, x: i32, y: i32, size: i32) {
@@ -567,7 +481,7 @@ fn paint_preflight(
     fill_rect(hdc, tb_r, palette::BG_INPUT);
     draw_border(hdc, tb_r, palette::BORDER_SUBTLE);
     draw_text(hdc, tb_r.inset(s(8)),&app.input_preference_label(1),fonts.body,palette::TEXT_SECONDARY,DT_LEFT);
-    draw_chevron(hdc,tb_r.right()-s(14),tb_r.y+tb_r.h/2,false,palette::TEXT_SECONDARY);
+    draw_chevron(hdc,tb_r.right()-s(14),tb_r.y+tb_r.h/2,s(12),false,palette::TEXT_SECONDARY);
     hits.push(HitTarget{rect:tb_r,kind:HitKind::Action(UiAction::ToggleSourceMenu(1))});
     y += row_h + gap;
 
@@ -594,7 +508,7 @@ fn paint_preflight(
     fill_rect(hdc, daw_r, palette::BG_ELEVATED);
     draw_border(hdc, daw_r, palette::ACCENT_TEAL_BORDER);
     draw_text(hdc,daw_r.inset(s(8)),&app.input_preference_label(2),fonts.body,palette::TEXT_PRIMARY,DT_LEFT);
-    draw_chevron(hdc,daw_r.right()-s(14),daw_r.y+daw_r.h/2,false,palette::TEXT_SECONDARY);
+    draw_chevron(hdc,daw_r.right()-s(14),daw_r.y+daw_r.h/2,s(12),false,palette::TEXT_SECONDARY);
     hits.push(HitTarget{rect:daw_r,kind:HitKind::Action(UiAction::ToggleSourceMenu(2))});
     y += row_h + s(14);
 
@@ -713,15 +627,15 @@ fn paint_session(
     let s = |v:i32| scale_px(v,dpi);
     fill_rect(hdc,l.status_hud,palette::BG_CANVAS);
     let top = l.status_hud;
-    draw_text(hdc,Rect::new(s(16),top.y,s(65),top.h),"Studio",fonts.heading,palette::TEXT_PRIMARY,DT_LEFT);
+    draw_text(hdc,Rect::new(s(16),top.y,s(70),top.h),"Studio",fonts.heading,palette::TEXT_PRIMARY,DT_LEFT);
     // Never label local synthetic playback as a network-connected room.
     let badge_colour = if app.telemetry.running { palette::METER_GREEN } else { palette::TEXT_MUTED };
-    round_card(hdc,Rect::new(s(88), (top.h-s(6))/2,s(6),s(6)),s(6),badge_colour,badge_colour);
-    draw_text(hdc,Rect::new(s(100),top.y,s(130),top.h),"Local demo · offline",fonts.caption,palette::TEXT_SECONDARY,DT_LEFT);
+    round_card(hdc,Rect::new(s(94), (top.h-s(6))/2,s(6),s(6)),s(6),badge_colour,badge_colour);
+    draw_text(hdc,Rect::new(s(106),top.y,s(145),top.h),"Local demo · offline",fonts.caption,palette::TEXT_SECONDARY,DT_LEFT);
     let by = (top.h-s(24))/2;
     let mut rx = vw - s(12);
     for (label,width,action,active) in [
-        (if app.fullscreen {"Exit full"} else {"Full screen"},68,UiAction::ToggleFullscreen,false),
+        (if app.fullscreen {"Exit full"} else {"Full screen"},90,UiAction::ToggleFullscreen,false),
         ("Settings",62,UiAction::OpenSettingsWindow(SettingsTab::Audio),app.settings_open),
         (if app.show_camera_tiles {"Hide cams"} else {"Show cams"},72,UiAction::ToggleCameraTiles,false),
         (if app.room_view == RoomView::Focus {"Gallery"} else {"Focus"},55,UiAction::ToggleRoomView,false),
@@ -730,11 +644,17 @@ fn paint_session(
         let r = Rect::new(rx-s(width),by,s(width),s(24));
         let bg = if active { palette::BG_CONTROL } else { palette::BG_CANVAS };
         round_card(hdc,r,s(7),bg,bg);
-        draw_text(hdc,r,label,fonts.caption,palette::TEXT_SECONDARY,DT_CENTER);
+        if action==UiAction::ToggleFullscreen {
+            draw_icon(hdc,r.x+s(10),r.y+r.h/2,s(15),
+                if app.fullscreen {Icon::ExitFullscreen}else{Icon::Fullscreen},palette::TEXT_SECONDARY);
+            draw_text(hdc,Rect::new(r.x+s(20),r.y,r.w-s(20),r.h),label,fonts.caption,palette::TEXT_SECONDARY,DT_CENTER);
+        } else {
+            draw_text(hdc,r,label,fonts.caption,palette::TEXT_SECONDARY,DT_CENTER);
+        }
         hits.push(HitTarget { rect:r,kind:HitKind::Action(action) });
         rx = r.x-s(5);
     }
-    let hud_x = s(226);
+    let hud_x = s(250);
     if rx > hud_x+s(70) {
         let message = if app.diagnostics_visible {
             format!("{:.0} FPS · {} · decode {:.1}ms · UR {} · CPU {:.0}% · {:.0} MB",
@@ -774,7 +694,7 @@ fn paint_session(
         round_card(hdc,tile,s(12),palette::BG_SURFACE,palette::BORDER_SUBTLE);
         let cx=tile.x+tile.w/2;
         let cy=tile.y+tile.h/2;
-        draw_toolbar_icon(hdc,cx,cy-s(9),s(18),ToolbarIcon::Camera,palette::TEXT_MUTED);
+        draw_icon(hdc,cx,cy-s(12),s(24),Icon::CameraOff,palette::TEXT_MUTED);
         draw_text(hdc,Rect::new(tile.x+s(6),cy+s(5),tile.w-s(12),s(18)),
             "Camera off",fonts.caption,palette::TEXT_MUTED,DT_CENTER);
         if let Some(name)=app.camera_names.get(i) {
@@ -790,12 +710,12 @@ fn paint_session_toolbar(hdc:HDC,fonts:&FontSet,r:Rect,dpi:f32,app:&StudioAppSta
     let s=|v:i32|scale_px(v,dpi);
     fill_rect(hdc,r,palette::BG_CANVAS);
     let items = [
-        (ToolbarIcon::Mic,"Audio", app.settings_open, false, UiAction::OpenSettingsWindow(SettingsTab::Audio)),
-        (ToolbarIcon::Camera,"Camera", false,false,UiAction::OpenSettingsWindow(SettingsTab::Video)),
-        (ToolbarIcon::Share,"Share", false,false,UiAction::OpenSharePicker),
-        (ToolbarIcon::Mixer,"Mixer", (app.sidebar_open && app.sidebar_tab==SidebarTab::Audio)||app.floating_mixer_open, false,UiAction::ToggleSidebarTab(SidebarTab::Audio)),
-        (ToolbarIcon::Invite,"Invite",app.invite_open,false,UiAction::OpenInviteWindow),
-        (ToolbarIcon::End,"Leave",false,true,UiAction::EndSession),
+        (Icon::Mic,"Audio", app.settings_open, false, UiAction::OpenSettingsWindow(SettingsTab::Audio)),
+        (Icon::Camera,"Camera", false,false,UiAction::OpenSettingsWindow(SettingsTab::Video)),
+        (Icon::Share,"Share", false,false,UiAction::OpenSharePicker),
+        (Icon::Mixer,"Mixer", (app.sidebar_open && app.sidebar_tab==SidebarTab::Audio)||app.floating_mixer_open, false,UiAction::ToggleSidebarTab(SidebarTab::Audio)),
+        (Icon::Invite,"Invite",app.invite_open,false,UiAction::OpenInviteWindow),
+        (Icon::Leave,"Leave",false,true,UiAction::EndSession),
     ];
     let gap=s(9);
     let btn_w=s(66).min((r.w-gap*7)/6).max(s(34));
@@ -806,8 +726,8 @@ fn paint_session_toolbar(hdc:HDC,fonts:&FontSet,r:Rect,dpi:f32,app:&StudioAppSta
         let br=Rect::new(x0+i as i32*(btn_w+gap),r.y+s(4),btn_w,bh);
         if active { round_card(hdc,br,s(10),palette::BG_CONTROL,palette::BG_CONTROL); }
         let fg=if danger { palette::METER_RED } else { palette::TEXT_PRIMARY };
-        draw_toolbar_icon(hdc,br.x+br.w/2,br.y+s(15),s(16),icon,fg);
-        draw_text(hdc,Rect::new(br.x,br.bottom()-s(18),br.w,s(16)),label,fonts.caption,
+        draw_icon(hdc,br.x+br.w/2,br.y+s(15),s(23),icon,fg);
+        draw_text(hdc,Rect::new(br.x,br.bottom()-s(19),br.w,s(18)),label,fonts.body,
             palette::TEXT_SECONDARY,DT_CENTER);
         hits.push(HitTarget {rect:br,kind:HitKind::Action(action)});
     }
@@ -818,11 +738,9 @@ fn paint_session_sidebar(hdc:HDC,fonts:&FontSet,r:Rect,dpi:f32,app:&StudioAppSta
     round_card(hdc,r,s(12),palette::BG_CHROME,palette::BORDER_SUBTLE);
     let header=Rect::new(r.x+s(8),r.y+s(6),r.w-s(16),s(30));
     let close=Rect::new(header.right()-s(24),header.y,s(24),header.h);
-    draw_text(hdc,close,"×",fonts.subheading,palette::TEXT_SECONDARY,DT_CENTER);
-    hits.push(HitTarget {rect:close,kind:HitKind::Action(UiAction::CloseSidebar)});
-    let pop=Rect::new(close.x-s(44),header.y,s(40),header.h);
-    draw_text(hdc,pop,"Pop",fonts.caption,palette::TEXT_MUTED,DT_CENTER);
-    hits.push(HitTarget {rect:pop,kind:HitKind::Action(UiAction::ToggleFloatingMixer)});
+    draw_icon_button(hdc,hits,close,s(17),Icon::Close,false,palette::TEXT_SECONDARY,UiAction::CloseSidebar);
+    let pop=Rect::new(close.x-s(30),header.y,s(26),header.h);
+    draw_icon_button(hdc,hits,pop,s(16),Icon::PopOut,false,palette::TEXT_SECONDARY,UiAction::ToggleFloatingMixer);
     let w=(pop.x-header.x)/2;
     for (i,label,tab) in [(0,"Mixer",SidebarTab::Audio),(1,"People",SidebarTab::Participants)] {
         let rr=Rect::new(header.x+i*w,header.y,w,header.h);
@@ -860,7 +778,7 @@ fn paint_mixer_contents(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppS
     round_card(hdc,avatar,s(8),palette::BORDER_STRONG,palette::BORDER_STRONG);
     draw_text(hdc,Rect::new(avatar.right()+s(8),header.y,header.w-s(62),header.h),
         "You (Local Demo)",fonts.body_bold,palette::TEXT_PRIMARY,DT_LEFT);
-    draw_chevron(hdc,header.right()-s(16),header.y+header.h/2,app.mixer_group_expanded,palette::TEXT_SECONDARY);
+    draw_chevron(hdc,header.right()-s(16),header.y+header.h/2,s(12),app.mixer_group_expanded,palette::TEXT_SECONDARY);
     hits.push(HitTarget{rect:header,kind:HitKind::Action(UiAction::ToggleMixerGroup)});
     let mut anchor=None;
 
@@ -871,26 +789,25 @@ fn paint_mixer_contents(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppS
         // Exact approved control: icon + down chevron, no text label.
         let source=Rect::new(rr.x,cy,s(42),control_h);
         round_card(hdc,source,s(8),palette::BG_CONTROL,palette::BORDER_STRONG);
-        let icon=if src.kind==SourceKind::MusicDaw { ToolbarIcon::Screen } else { ToolbarIcon::Mic };
-        draw_toolbar_icon(hdc,source.x+s(13),source.y+source.h/2,s(13),icon,palette::TEXT_PRIMARY);
-        draw_chevron(hdc,source.right()-s(9),source.y+source.h/2,false,palette::TEXT_SECONDARY);
+        let icon=if src.kind==SourceKind::MusicDaw { Icon::Screen } else { Icon::Mic };
+        draw_icon(hdc,source.x+s(14),source.y+source.h/2,s(18),icon,palette::TEXT_PRIMARY);
+        draw_chevron(hdc,source.right()-s(9),source.y+source.h/2,s(10),false,palette::TEXT_SECONDARY);
         hits.push(HitTarget{rect:source, kind:HitKind::Action(UiAction::ToggleSourceMenu(src.id))});
         if app.source_menu==Some(src.id) { anchor=Some((source,src.id)); }
 
         let solo=Rect::new(rr.right()-s(24),cy,s(24),control_h);
         let mute=Rect::new(solo.x-s(29),cy,s(24),control_h);
         round_card(hdc,solo,s(8),if src.solo {palette::SOLO_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE);
-        draw_text(hdc,solo,"S",fonts.caption,if src.solo{palette::SOLO_FG}else{palette::TEXT_PRIMARY},DT_CENTER);
+        draw_icon(hdc,solo.x+solo.w/2,solo.y+solo.h/2,s(18),Icon::Headphones,
+            if src.solo{palette::SOLO_FG}else{palette::TEXT_PRIMARY});
         hits.push(HitTarget{rect:solo,kind:HitKind::Action(UiAction::ToggleSourceSolo(src.id))});
         round_card(hdc,mute,s(8),if src.muted{palette::DANGER_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE);
-        draw_toolbar_icon(hdc,mute.x+mute.w/2,mute.y+mute.h/2,s(12),ToolbarIcon::Mic,
+        let mute_icon=match (src.kind==SourceKind::MusicDaw,src.muted) {
+            (true,true)=>Icon::SpeakerOff,(true,false)=>Icon::Speaker,
+            (false,true)=>Icon::MicOff,(false,false)=>Icon::Mic,
+        };
+        draw_icon(hdc,mute.x+mute.w/2,mute.y+mute.h/2,s(18),mute_icon,
             if src.muted{palette::DANGER_FG}else{palette::TEXT_PRIMARY});
-        if src.muted { unsafe {
-            let pen=CreatePen(PS_SOLID,1,palette::DANGER_FG.to_colorref());
-            let old=SelectObject(hdc,pen);
-            MoveToEx(hdc,mute.x+s(5),mute.bottom()-s(5),std::ptr::null_mut());
-            LineTo(hdc,mute.right()-s(5),mute.y+s(5));SelectObject(hdc,old);DeleteObject(pen);
-        }}
         hits.push(HitTarget{rect:mute,kind:HitKind::Action(UiAction::ToggleSourceMute(src.id))});
         let track=Rect::new(source.right()+s(8),cy+s(5),
             (mute.x-source.right()-s(16)).max(0),s(18));
@@ -925,19 +842,27 @@ fn paint_mixer_contents(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppS
         round_card(hdc,remote_card,s(10),palette::BG_ELEVATED,palette::BORDER_SUBTLE);
         let rh=Rect::new(body.x,group_y,body.w,group_header_h);
         draw_text(hdc,Rect::new(rh.x+s(10),rh.y,rh.w-s(40),rh.h),&remote.owner_name,fonts.body_bold,palette::TEXT_PRIMARY,DT_LEFT);
-        draw_chevron(hdc,rh.right()-s(15),rh.y+rh.h/2,expanded,palette::TEXT_SECONDARY);
+        draw_chevron(hdc,rh.right()-s(15),rh.y+rh.h/2,s(12),expanded,palette::TEXT_SECONDARY);
         hits.push(HitTarget{rect:rh,kind:HitKind::Action(UiAction::ToggleRemoteMixerGroup(remote.id))});
         for (i,src) in remote_rows.iter().take(count).enumerate() {
             let rr=Rect::new(body.x+s(8),rh.bottom()+i as i32*row_h,body.w-s(16),row_h);
             let cy=rr.y+s(6);
-            let icon=if src.kind==SourceKind::MusicDaw {ToolbarIcon::Screen}else{ToolbarIcon::Mic};
+            let icon=if src.kind==SourceKind::MusicDaw {Icon::Screen}else{Icon::Mic};
             // Remote rows explicitly have no hardware chooser: these are local
             // monitoring controls for the peer's already-published stream.
-            draw_toolbar_icon(hdc,rr.x+s(12),cy+s(13),s(13),icon,palette::TEXT_SECONDARY);
+            draw_icon(hdc,rr.x+s(12),cy+s(13),s(18),icon,palette::TEXT_SECONDARY);
             let solo=Rect::new(rr.right()-s(24),cy,s(24),s(26));
             let mute=Rect::new(solo.x-s(29),cy,s(24),s(26));
-            draw_button(hdc,hits,mute,"M",fonts.caption,if src.muted{palette::DANGER_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE,palette::TEXT_PRIMARY,UiAction::ToggleSourceMute(src.id));
-            draw_button(hdc,hits,solo,"S",fonts.caption,if src.solo{palette::SOLO_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE,palette::TEXT_PRIMARY,UiAction::ToggleSourceSolo(src.id));
+            let mute_icon=match (src.kind==SourceKind::MusicDaw,src.muted) {
+                (true,true)=>Icon::SpeakerOff,(true,false)=>Icon::Speaker,
+                (false,true)=>Icon::MicOff,(false,false)=>Icon::Mic,
+            };
+            round_card(hdc,mute,s(8),if src.muted{palette::DANGER_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE);
+            draw_icon_button(hdc,hits,mute,s(18),mute_icon,false,
+                if src.muted{palette::DANGER_FG}else{palette::TEXT_PRIMARY},UiAction::ToggleSourceMute(src.id));
+            round_card(hdc,solo,s(8),if src.solo{palette::SOLO_BG}else{palette::BG_CONTROL},palette::BORDER_SUBTLE);
+            draw_icon_button(hdc,hits,solo,s(18),Icon::Headphones,false,
+                if src.solo{palette::SOLO_FG}else{palette::TEXT_PRIMARY},UiAction::ToggleSourceSolo(src.id));
             let tr=Rect::new(rr.x+s(30),cy+s(4),(mute.x-rr.x-s(38)).max(0),s(18));
             if tr.w>=s(22) {
                 let fill=((tr.w-s(6)) as f32*((src.gain_db+60.0)/66.0).clamp(0.0,1.0)).round() as i32;
@@ -980,7 +905,7 @@ fn paint_source_popup(hdc:HDC,fonts:&FontSet,body:Rect,dpi:f32,app:&StudioAppSta
             let ir=Rect::new(px+s(5),py+s(44)+i as i32*row,pw-s(10),row);
             if app.source_menu_focus==i { round_card(hdc,ir,s(5),palette::BG_CONTROL,palette::BG_CONTROL); }
             if item.checked {
-                draw_text(hdc,Rect::new(ir.x,ir.y,s(20),ir.h),"✓",fonts.body,palette::METER_GREEN,DT_CENTER);
+                draw_icon(hdc,ir.x+s(10),ir.y+ir.h/2,s(15),Icon::Check,palette::METER_GREEN);
             }
             draw_text(hdc,Rect::new(ir.x+s(22),ir.y,ir.w-s(25),ir.h),&item.label,fonts.caption,palette::TEXT_PRIMARY,DT_LEFT);
             hits.push(HitTarget{rect:ir,kind:HitKind::Action(item.action)});

@@ -1381,6 +1381,7 @@ fn escape_json(s: &str) -> String {
 }
 
 pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
+    let _graphics = crate::icon_renderer::GraphicsLifetime::start()?;
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 as *mut c_void);
     }

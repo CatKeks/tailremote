@@ -2,6 +2,7 @@
 // Licensed under GNU AGPL-3.0 (see repository root LICENSE).
 
 mod app;
+mod icon_renderer;
 mod paint;
 mod viewer_ffi;
 mod win32_sys;

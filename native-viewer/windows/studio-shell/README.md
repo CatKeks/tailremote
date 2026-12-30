@@ -21,6 +21,11 @@ The interface is an actual Win32 renderer, not an image pasted into the app.
   screen suppresses the sidebar/toolbar while keeping the small exit/camera
   visibility controls; cameras remain off unless future capture is granted.
 - Bottom toolbar: **Audio · Camera · Share · Mixer · Invite · Leave**.
+  Icons use original 24×24 vector paths with rounded, consistent strokes, native
+  GDI+ antialiasing and DPI-scaled optical sizes. No icon fonts, ASCII icon
+  substitutes or third-party assets. Local microphone mute and DAW speaker mute
+  are distinct, headphones mean solo, and source selectors remain icon + chevron.
+  Native Segoe UI body/caption sizes are modestly increased for readability.
   Only Leave uses red. Settings is reachable in the compact header or Ctrl+,;
   diagnostic metrics are hidden until Ctrl+D. No faux connected/RTT badges.
 - The right mixer is hidden by default. Local participant card collapses,
@@ -102,3 +107,7 @@ of 100/125/150% at 1280×800, 1200×700 and 1024×768. Real room negotiation,
 actual device/camera capture, ASIO, UI Automation screen-reader semantics, and
 physical Windows/macOS tests are still pending. No new transport implementation
 or frozen C ABI changes are included here.
+
+The room's native CI also checks all six toolbar glyph regions in actual PNGs at
+100/125/150% layout scale: foreground coverage, contrast and intermediate edge
+coverage. The original vector geometry has its own bounds/shape test.
