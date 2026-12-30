@@ -28,7 +28,7 @@ captures: 1280 × 800 at runner DPI plus 1024 × 768 with explicit simulated 125
 and 150% layout scaling. CI-only participant placeholders are labeled fixtures;
 the interactive offline shell never fabricates participant cameras or rooms.
 
-**Current CI blocker (30 December 2026):** the fork's [Actions page](https://github.com/CatKeks/tailremote/actions?query=branch%3Anative-studio-room-media-first-ui) reports that workflows are not currently being run due to the scale of GitHub Actions usage. A repository maintainer must re-enable them. No Windows workflow run or screenshot artifact has been generated for this branch. Existing successful earlier runs are not evidence for the new UI.
+**CI re-test (31 December 2026):** the maintainer confirmed re-enabling fork Actions after the previous usage-related pause. This branch-only validation update requests a fresh Windows build through its isolated push-filtered workflow. Windows runtime results and screenshot artifacts remain pending until the workflow produces them. Existing earlier runs are not evidence for this UI.
 
 ## Not verified
 
