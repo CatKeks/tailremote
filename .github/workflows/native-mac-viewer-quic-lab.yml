@@ -27,6 +27,9 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p ci-reports native-hybrid-lab/mac-native/build
+          sw_vers | tee ci-reports/runner-os.txt
+          uname -m | tee ci-reports/runner-architecture.txt
+          test "$(uname -m)" = "${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}"
           clang++ -std=c++17 -O2 -Wall -Wextra -mmacosx-version-min=13.0 \
             -c native-hybrid-lab/mac-native/viewer.cpp -o native-hybrid-lab/mac-native/build/viewer.o
           ar rcs native-hybrid-lab/mac-native/build/libtrv_mac_native.a native-hybrid-lab/mac-native/build/viewer.o
@@ -55,6 +58,18 @@ jobs:
           done
           target/release/tailremote-mac-native-lab "$PWD/target/release/tailremote-loopback-host" "$PWD/../ci-reports" \
             2>&1 | tee ../ci-reports/native-transport-output.log
+      - name: Validate native rendered frame artifacts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('clean-48k', 'hybrid-44k1'):
+              data = (Path('ci-reports') / f'{name}.ppm').read_bytes()
+              magic, dimensions, maxval, pixels = data.split(b'\n', 3)
+              assert magic == b'P6' and dimensions == b'320 240' and maxval == b'255'
+              assert len(pixels) == 320 * 240 * 3 and len(set(pixels)) > 20
+              print(f'{name}: valid nonuniform native-rendered 320x240 RGB bitmap')
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
