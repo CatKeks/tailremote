@@ -47,7 +47,7 @@ struct NativeReport {
         underrun_events, peak_audio_frames, audio_overflows, accepted_audio_hash,
         rendered_audio_hash, render_calls, max_audio_late_us, accepted_video,
         decoded_video, drawn_video, video_overflows, peak_video_queue,
-        max_av_skew_us, pixel_hash, changed_frames, failures, max_decode_us, max_draw_us, peak_decoded_queue;
+        max_av_skew_us, pixel_hash, changed_frames, failures, max_decode_us, max_draw_us, peak_decoded_queue, decoder_prime_us, decoder_sessions;
 };
 
 // Every AU in the controlled host fixture is an IDR with SPS/PPS. The parser
@@ -84,6 +84,7 @@ class Decoder {
     CMVideoFormatDescriptionRef format=nullptr;
     VTDecompressionSessionRef session=nullptr;
     std::vector<uint8_t> lastSps,lastPps;
+    uint64_t sessions=0;
     struct Result { std::mutex m; CVPixelBufferRef image=nullptr; unsigned count=0; OSStatus status=-1; };
     static void callback(void*,void *ref,OSStatus status,VTDecodeInfoFlags,
         CVImageBufferRef image,CMTime,CMTime) {
@@ -127,9 +128,10 @@ class Decoder {
         std::fprintf(stderr,"native VT software session init %lld us, status %d\n",
             (long long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count(),(int)e);
         if(e) { diagnostic("VT session",e); return false; }
-        lastSps=sps;lastPps=pps;return true;
+        lastSps=sps;lastPps=pps;++sessions;return true;
     }
 public:
+    uint64_t sessionCount() const { return sessions; }
     ~Decoder(){reset();}
     CVPixelBufferRef decode(const Video&v) {
         std::vector<uint8_t>sps,pps,avcc;
@@ -221,6 +223,7 @@ class Sink {
     AudioUnit unit=nullptr;
     bool initialized=false, audioReady=false;
     std::thread audioThread,videoThread,presentationThread;
+    Decoder decoder;
     void failLocked(const char*where){
         if(!failed) std::fprintf(stderr,"mac native sink failed: %s; audio in=%llu played=%llu callback=%llu underrun=%llu; video received=%llu decoded=%llu drawn=%llu raw=%zu rendered-wait=%zu decode-in-flight=%zu draw-in-flight=%zu max-decode-us=%llu max-draw-us=%llu\n",where,
             (unsigned long long)report.accepted_frames,(unsigned long long)report.rendered_frames,
@@ -306,7 +309,6 @@ class Sink {
         }
     }
     void videoWorker() {
-        Decoder decoder;
         for(;;){
             Video v;
             {std::unique_lock<std::mutex>l(mutex);
@@ -319,7 +321,7 @@ class Sink {
             Pixel pb(decoder.decode(v));
             uint64_t elapsed=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count();
             {std::lock_guard<std::mutex>l(mutex);
-                --decodeInFlight;report.max_decode_us=std::max(report.max_decode_us,elapsed);
+                --decodeInFlight;report.max_decode_us=std::max(report.max_decode_us,elapsed);report.decoder_sessions=decoder.sessionCount();
                 if(failed)return;if(!pb){failLocked("VideoToolbox decode");return;}
                 if(elapsed>40000)std::fprintf(stderr,"native VT slow decode seq=%llu elapsed=%llu us\n",
                     (unsigned long long)v.seq,(unsigned long long)elapsed);
@@ -361,7 +363,20 @@ public:
         ringCapacity((size_t)r/2),ring(ringCapacity*kBytesPerFrame) {
         report.accepted_audio_hash=report.rendered_audio_hash=kHashSeed;
     }
-    bool start(){
+    bool start(const uint8_t*prime,size_t primeLen){
+        if(!prime||!primeLen||primeLen>65536)return false;
+        // A separate locally generated flat-grey IDR initializes Apple's
+        // decoder before PLAY. Its pixels never enter the presentation queue,
+        // frame counts or transport hash. Report startup cost explicitly.
+        auto start=Clock::now();
+        Video warmup{0,0,std::vector<uint8_t>(prime,prime+primeLen)};
+        Pixel warm(decoder.decode(warmup));
+        report.decoder_prime_us=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+        report.decoder_sessions=decoder.sessionCount();
+        std::fprintf(stderr,"native decoder prime completed=%d elapsed=%llu us sessions=%llu\n",
+            !!warm,(unsigned long long)report.decoder_prime_us,(unsigned long long)report.decoder_sessions);
+        if(!warm)return false;
+        warm.reset();
         if(!initAudio())return false;
         try{
             audioThread=std::thread([this]{try{audio();}catch(...){fail("audio exception");}});
@@ -403,9 +418,9 @@ public:
     ~Sink(){finish(nullptr,true);if(initialized)AudioUnitUninitialize(unit);if(unit)AudioComponentInstanceDispose(unit);}
 };
 }
-extern "C" void* trv_mac_create(uint32_t rate,uint32_t w,uint32_t h,uint64_t n,const char*path) noexcept {
+extern "C" void* trv_mac_create(uint32_t rate,uint32_t w,uint32_t h,uint64_t n,const char*path,const uint8_t*prime,size_t primeLen) noexcept {
     if((rate!=44100&&rate!=48000)||w!=320||h!=240||!n||n>rate*12ull||!path||!*path)return nullptr;
-    try{auto*s=new Sink(rate,w,h,n,path);if(s->start())return s;delete s;}catch(...){}
+    try{auto*s=new Sink(rate,w,h,n,path);if(s->start(prime,primeLen))return s;delete s;}catch(...){}
     return nullptr;
 }
 extern "C" int trv_mac_audio(void*s,const uint8_t*p,size_t n,uint64_t pos) noexcept {

@@ -17,7 +17,7 @@ mod mac {
         rendered_audio_hash:u64, render_calls:u64, max_audio_late_us:u64, accepted_video:u64,
         decoded_video:u64, drawn_video:u64, video_overflows:u64, peak_video_queue:u64,
         max_av_skew_us:u64, pixel_hash:u64, changed_frames:u64, failures:u64,
-        max_decode_us:u64, max_draw_us:u64, peak_decoded_queue:u64,
+        max_decode_us:u64, max_draw_us:u64, peak_decoded_queue:u64, decoder_prime_us:u64, decoder_sessions:u64,
     }
     #[link(name="trv_mac_native",kind="static")]
     #[link(name="c++")]
@@ -29,7 +29,7 @@ mod mac {
     #[link(name="AudioToolbox",kind="framework")]
     #[link(name="AudioUnit",kind="framework")]
     extern "C" {
-        fn trv_mac_create(rate:u32,width:u32,height:u32,total:u64,path:*const c_char)->*mut c_void;
+        fn trv_mac_create(rate:u32,width:u32,height:u32,total:u64,path:*const c_char,prime:*const u8,prime_len:usize)->*mut c_void;
         fn trv_mac_audio(s:*mut c_void,p:*const u8,n:usize,pos:u64)->i32;
         fn trv_mac_video(s:*mut c_void,p:*const u8,n:usize,seq:u64,pts:u64)->i32;
         fn trv_mac_finish(s:*mut c_void,result:*mut NativeReport)->i32;
@@ -39,6 +39,7 @@ mod mac {
         result:Arc<Mutex<Option<NativeReport>>>,
         artifact:CString,
         context:*mut c_void,
+        prime:Vec<u8>,
     }
     impl Drop for Sink {
         fn drop(&mut self) {
@@ -48,7 +49,7 @@ mod mac {
     impl MediaSink for Sink {
         fn begin(&mut self,s:&SessionMeta)->SinkStatus {
             if !self.context.is_null(){return SinkStatus::Rejected}
-            self.context=unsafe {trv_mac_create(s.sample_rate,s.width,s.height,s.total_audio_frames,self.artifact.as_ptr())};
+            self.context=unsafe {trv_mac_create(s.sample_rate,s.width,s.height,s.total_audio_frames,self.artifact.as_ptr(),self.prime.as_ptr(),self.prime.len())};
             if self.context.is_null(){SinkStatus::Rejected}else{SinkStatus::Accepted}
         }
         fn audio(&mut self,m:&AudioMeta,d:&[u8])->SinkStatus {
@@ -65,10 +66,23 @@ mod mac {
             SinkStatus::from_code(code)
         }
     }
+    fn independent_prime()->Result<Vec<u8>> {
+        // Decoder initialization only: an isolated, uniformly grey picture.
+        // Deliberately not the host's moving-band reference media or a source oracle.
+        use openh264::{OpenH264API,encoder::{Encoder,EncoderConfig,BitRate,FrameRate,IntraFramePeriod,Profile},
+            formats::{RgbSliceU8,YUVBuffer}};
+        let cfg=EncoderConfig::new().bitrate(BitRate::from_bps(700_000)).max_frame_rate(FrameRate::from_hz(30.))
+            .skip_frames(false).intra_frame_period(IntraFramePeriod::from_num_frames(1)).profile(Profile::Baseline).num_threads(1);
+        let mut enc=Encoder::with_api_config(OpenH264API::from_source(),cfg).map_err(|e|anyhow!("{e:?}"))?;
+        let grey=vec![112u8;320*240*3];
+        let yuv=YUVBuffer::from_rgb_source(RgbSliceU8::new(&grey,(320,240)));
+        Ok(enc.encode(&yuv).map_err(|e|anyhow!("{e:?}"))?.to_vec())
+    }
     #[derive(Serialize)]
     struct Report { transport:DemoReport, native:NativeReport, output:&'static str }
     fn run(host:&Path,report_dir:&Path,name:&str,policy:OwnerPolicy,generation:u64,
         prior:Option<(u64,u64)>)->Result<(u64,u64)> {
+        let prime=independent_prime()?;
         let start=Instant::now();
         let mut demo=DemoHandle::launch(host.to_path_buf(),policy,generation,prior)?;
         let ready=loop{
@@ -80,7 +94,7 @@ mod mac {
         let result=Arc::new(Mutex::new(None));
         let shared=result.clone();
         let artifact=CString::new(report_dir.join(format!("{name}.ppm")).as_os_str().as_bytes())?;
-        demo.authorize_ready(Box::new(move |_|Box::new(Sink{result:shared,artifact,context:ptr::null_mut()})))?;
+        demo.authorize_ready(Box::new(move |_|Box::new(Sink{result:shared,artifact,context:ptr::null_mut(),prime})))?;
         let transport=loop{
             if let Some(r)=demo.result(){
                 match r {
@@ -112,6 +126,7 @@ mod mac {
             "native PCM count or underrun invariant: {n:?}");
         ensure!(n.accepted_audio_hash==n.rendered_audio_hash,"actual GenericOutput PCM differs from admitted bytes");
         ensure!(n.peak_audio_frames<=u64::from(policy.sample_rate/2)&&n.peak_video_queue<=24&&n.peak_decoded_queue<=8,"queue limit");
+        ensure!(n.decoder_prime_us>0&&n.decoder_sessions==1,"prime or compatible VideoToolbox session reuse failed");
         ensure!(n.accepted_video==expected.total_video_frames&&n.drawn_video==n.accepted_video&&n.decoded_video==n.drawn_video&&
             n.pixel_hash!=0&&n.changed_frames>=expected.total_video_frames/2,"actual VideoToolbox decode/draw invariant");
         ensure!(n.max_av_skew_us<=100000,"headless audio-frame-clock / video render skew >100 ms");
