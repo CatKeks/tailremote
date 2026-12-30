@@ -1362,7 +1362,7 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
           &&report.dispatch.sink_rejected_audio==0&&report.dispatch.sink_rejected_video==0
           &&if i==0{report.exact_digest_match}else{report.quality.quality_blocks[2]>0
            &&report.quality.quality_blocks[4]+report.quality.quality_blocks[5]>0&&report.status_history.len()>1};
-        let row=serde_json::json!({
+        let mut row=serde_json::json!({
           "pass":i+1,"profile":policy,"transport":report,"renderer_ok":renderer_ok,"transport_ok":transport_ok,
           "viewer":{"decoder":cstr_buf(&m.decoder_name),"active_decode_path":decode_path_name(m.active_decode_path),
            "gpu_adapter":cstr_buf(&m.gpu_adapter),"warp":m.is_warp_adapter!=0,"audio_backend":m.active_audio_backend,
@@ -1379,9 +1379,11 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
            "av_clock_delta_min_us":m.av_clock_delta_us.min_us,"av_clock_delta_max_us":m.av_clock_delta_us.max_us,
            "decode_p50_us":m.decode_time_us.p50_us,"render_p50_us":m.render_time_us.p50_us,
            "dll_keyframe_notifications":dll_keyframe_notifications,"explicit_test_keyframe":explicit_keyframe,
-           "video_track_stopped":state.video_track_stopped,"video_hidden_after_stop":source_hidden,
            "drained":state.viewer.is_drained(),"screenshot":shot}
         });
+        // Keep the existing large json! expression below macro recursion limits.
+        row["viewer"]["video_track_stopped"]=serde_json::Value::Bool(state.video_track_stopped);
+        row["viewer"]["video_hidden_after_stop"]=serde_json::Value::Bool(source_hidden);
         println!("{}",serde_json::to_string(&row).map_err(|e|e.to_string())?);
         reports.push(row);
         prior=Some((prepared.session.generation,prepared.session.epoch));
