@@ -52,7 +52,7 @@ jobs:
           $forbidden = '\b(EnumWindows|EnumChildWindows|EnumDisplayMonitors|FindWindowW|FindWindowA|GetWindowTextW|GetWindowTextA|CreateForMonitor|DuplicateOutput|DuplicateOutput1|GetDesktopWindow|PrintWindow|BitBlt|StretchBlt|SendInput|mouse_event|keybd_event|put_IsBorderRequired|RequestAccessAsync|MediaCapture|socket|connect)\s*\('
           $hits = Select-String -Path $files.FullName -Pattern $forbidden
           if ($hits) { $hits; throw 'Scoped fixture attempted broader capture or permission.' }
-          cmake -S experiments/windows-capture-source -B build-capture-source -G "Visual Studio 17 2022" -A x64
+          cmake -S experiments/windows-capture-source -B build-capture-source -A x64
           if ($LASTEXITCODE -ne 0) { throw 'Capture configure failed' }
           cmake --build build-capture-source --config Release --parallel 2
           if ($LASTEXITCODE -ne 0) { throw 'Capture helper build failed' }
@@ -63,7 +63,7 @@ jobs:
       - name: Build exact baseline C ABI DLL and C/C++ regressions
         shell: pwsh
         run: |
-          cmake -S native-viewer/windows -B build-native-viewer -G "Visual Studio 17 2022" -A x64 -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
+          cmake -S native-viewer/windows -B build-native-viewer -A x64 -DTAILREMOTE_VIEWER_BUILD_TESTS=ON
           cmake --build build-native-viewer --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "C ABI DLL build failed" }
           ctest --test-dir build-native-viewer -C Release --output-on-failure
