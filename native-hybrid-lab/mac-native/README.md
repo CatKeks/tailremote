@@ -22,3 +22,5 @@ target/release/tailremote-mac-native-lab "$PWD/target/release/tailremote-loopbac
 CI runs on macOS 15 ARM64/x86_64; the 13.0 minimum is checked in load commands, not proof of actual Ventura runtime. This is not a distributable signed viewer. It must still be integrated into a native window and actual device routing with consent, plus physical Intel Mac and real network tests. No recording or talkback is added here.
 
 Only the explicit lab CLI enables the renderer; no installed application entry point changes. Its `mac-native-viewer` feature leaves the existing `loopback` build/test entry points independent of the Apple platform bridge.
+
+Video decoding and audio-clock presentation use distinct workers. The combined raw/decoded/in-flight video bound is 24, including at most eight decoded frames waiting for presentation. Hosted CI explicitly selects the software VideoToolbox decoder; hardware acceleration is out of scope. Native failure counters and decoder timing are retained on failure rather than treating an incomplete report as success.

@@ -16,6 +16,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +25,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kBytesPerFrame = 4;
 constexpr size_t kVideoCap = 24;
+constexpr size_t kDecodedCap = 8;
 constexpr uint32_t kSlice = 120;
 constexpr OSStatus kBadParam = -50;
 constexpr uint64_t kHashSeed = 14695981039346656037ull;
@@ -37,12 +39,15 @@ struct Video {
     uint64_t seq,pts;
     std::vector<uint8_t> data;
 };
+struct PixelRelease { void operator()(void *p) const { if(p)CFRelease(p); } };
+using Pixel = std::unique_ptr<void,PixelRelease>;
+struct Decoded { uint64_t seq,pts; Pixel pixel; };
 struct NativeReport {
     uint64_t accepted_frames, rendered_frames, callback_frames, underrun_frames,
         underrun_events, peak_audio_frames, audio_overflows, accepted_audio_hash,
         rendered_audio_hash, render_calls, max_audio_late_us, accepted_video,
         decoded_video, drawn_video, video_overflows, peak_video_queue,
-        max_av_skew_us, pixel_hash, changed_frames, failures;
+        max_av_skew_us, pixel_hash, changed_frames, failures, max_decode_us, max_draw_us, peak_decoded_queue;
 };
 
 // Every AU in the controlled host fixture is an IDR with SPS/PPS. The parser
@@ -94,6 +99,7 @@ class Decoder {
     bool configure(const std::vector<uint8_t>&sps,const std::vector<uint8_t>&pps) {
         if(session&&sps==lastSps&&pps==lastPps) return true;
         reset();
+        const auto started=Clock::now();
         const uint8_t *params[]={sps.data(),pps.data()};
         size_t lengths[]={sps.size(),pps.size()};
         OSStatus e=CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,
@@ -109,9 +115,17 @@ class Decoder {
         CFRelease(value);
         if(!attrs) return false;
         VTDecompressionOutputCallbackRecord rec={callback,nullptr};
-        // Explicitly permit the system's software decoder on virtual CI.
-        e=VTDecompressionSessionCreate(kCFAllocatorDefault,format,nullptr,attrs,&rec,&session);
-        CFRelease(attrs);
+        // The lab needs a predictable software decoder on hosted VMs;
+        // selecting a physical hardware decoder is a later real-device test.
+        const void *specKeys[]={kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder};
+        const void *specValues[]={kCFBooleanFalse};
+        CFDictionaryRef spec=CFDictionaryCreate(nullptr,specKeys,specValues,1,
+            &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+        if(!spec){CFRelease(attrs);return false;}
+        e=VTDecompressionSessionCreate(kCFAllocatorDefault,format,spec,attrs,&rec,&session);
+        CFRelease(spec);CFRelease(attrs);
+        std::fprintf(stderr,"native VT software session init %lld us, status %d\n",
+            (long long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count(),(int)e);
         if(e) { diagnostic("VT session",e); return false; }
         lastSps=sps;lastPps=pps;return true;
     }
@@ -196,6 +210,9 @@ class Sink {
     std::vector<uint8_t> ring;
     size_t readPos=0,writePos=0,used=0;
     std::deque<Video> queue;
+    std::deque<Decoded> decoded;
+    size_t decodeInFlight=0,drawInFlight=0;
+    bool decoderDone=false;
     std::mutex mutex;
     std::condition_variable cv;
     bool eos=false,failed=false,stopped=false;
@@ -203,9 +220,14 @@ class Sink {
     uint8_t callbackScratch[kSlice*kBytesPerFrame]{};
     AudioUnit unit=nullptr;
     bool initialized=false, audioReady=false;
-    std::thread audioThread,videoThread;
+    std::thread audioThread,videoThread,presentationThread;
     void failLocked(const char*where){
-        if(!failed) std::fprintf(stderr,"mac native sink failed: %s\n",where);
+        if(!failed) std::fprintf(stderr,"mac native sink failed: %s; audio in=%llu played=%llu callback=%llu underrun=%llu; video received=%llu decoded=%llu drawn=%llu raw=%zu rendered-wait=%zu decode-in-flight=%zu draw-in-flight=%zu max-decode-us=%llu max-draw-us=%llu\n",where,
+            (unsigned long long)report.accepted_frames,(unsigned long long)report.rendered_frames,
+            (unsigned long long)report.callback_frames,(unsigned long long)report.underrun_frames,
+            (unsigned long long)report.accepted_video,(unsigned long long)report.decoded_video,
+            (unsigned long long)report.drawn_video,queue.size(),decoded.size(),decodeInFlight,drawInFlight,
+            (unsigned long long)report.max_decode_us,(unsigned long long)report.max_draw_us);
         failed=true;++report.failures;cv.notify_all();
     }
     void fail(const char*where){std::lock_guard<std::mutex> l(mutex);failLocked(where);}
@@ -284,30 +306,52 @@ class Sink {
         }
     }
     void videoWorker() {
-        Decoder decoder;Bitmap surface(width,height);
-        uint64_t previous=0;
+        Decoder decoder;
         for(;;){
             Video v;
             {std::unique_lock<std::mutex>l(mutex);
-                cv.wait(l,[&]{return failed||!queue.empty()||eos;});
+                cv.wait(l,[&]{return failed||
+                    (!queue.empty()&&decoded.size()<kDecodedCap)||(queue.empty()&&eos);});
                 if(failed)return;
-                if(queue.empty()&&eos)break;
-                v=std::move(queue.front());queue.pop_front();}
-            CVPixelBufferRef pb=decoder.decode(v);
-            if(!pb){fail("VideoToolbox decode");return;}
-            {std::unique_lock<std::mutex>l(mutex);++report.decoded_video;
-                cv.wait(l,[&]{return failed||(audioReady&&report.rendered_frames*1000000ull/rate>=v.pts)||report.rendered_frames>=total;});
-                if(failed){CFRelease(pb);return;}}
-            uint64_t digest=0;
-            bool ok=surface.draw(pb,digest);CFRelease(pb);
-            if(!ok){fail("CoreGraphics render");return;}
+                if(queue.empty()&&eos){decoderDone=true;cv.notify_all();return;}
+                v=std::move(queue.front());queue.pop_front();++decodeInFlight;}
+            auto started=Clock::now();
+            Pixel pb(decoder.decode(v));
+            uint64_t elapsed=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count();
             {std::lock_guard<std::mutex>l(mutex);
+                --decodeInFlight;report.max_decode_us=std::max(report.max_decode_us,elapsed);
+                if(failed)return;if(!pb){failLocked("VideoToolbox decode");return;}
+                if(elapsed>40000)std::fprintf(stderr,"native VT slow decode seq=%llu elapsed=%llu us\n",
+                    (unsigned long long)v.seq,(unsigned long long)elapsed);
+                ++report.decoded_video;decoded.push_back({v.seq,v.pts,std::move(pb)});
+                report.peak_decoded_queue=std::max(report.peak_decoded_queue,(uint64_t)decoded.size());cv.notify_all();}
+        }
+    }
+    void presentationWorker() {
+        Bitmap surface(width,height);
+        uint64_t previous=0;
+        for(;;){
+            Decoded v{};
+            {std::unique_lock<std::mutex>l(mutex);
+                cv.wait(l,[&]{return failed||(!decoded.empty()&&audioReady&&
+                    report.rendered_frames*1000000ull/rate>=decoded.front().pts)||
+                    (decoded.empty()&&decoderDone);});
+                if(failed)return;
+                if(decoded.empty()&&decoderDone)break;
+                v=std::move(decoded.front());decoded.pop_front();++drawInFlight;cv.notify_all();}
+            uint64_t digest=0;
+            auto started=Clock::now();
+            bool ok=surface.draw((CVPixelBufferRef)v.pixel.get(),digest);
+            uint64_t elapsed=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-started).count();
+            {std::lock_guard<std::mutex>l(mutex);
+                --drawInFlight;report.max_draw_us=std::max(report.max_draw_us,elapsed);
+                if(!ok){failLocked("CoreGraphics render");return;}
                 uint64_t ap=report.rendered_frames*1000000ull/rate;
                 uint64_t skew=ap>v.pts?ap-v.pts:v.pts-ap;
                 report.max_av_skew_us=std::max(report.max_av_skew_us,skew);
                 report.pixel_hash=digest;
                 if(report.drawn_video&&digest!=previous)++report.changed_frames;
-                previous=digest;++report.drawn_video;}
+                previous=digest;++report.drawn_video;cv.notify_all();}
         }
         if(!surface.save(artifact))fail("render artifact");
     }
@@ -321,7 +365,8 @@ public:
         if(!initAudio())return false;
         try{
             audioThread=std::thread([this]{try{audio();}catch(...){fail("audio exception");}});
-            videoThread=std::thread([this]{try{videoWorker();}catch(...){fail("video exception");}});
+            videoThread=std::thread([this]{try{videoWorker();}catch(...){fail("video decode exception");}});
+            presentationThread=std::thread([this]{try{presentationWorker();}catch(...){fail("video presentation exception");}});
         }catch(...){fail("worker launch");return false;}
         return true;
     }
@@ -340,9 +385,9 @@ public:
     int pushVideo(const uint8_t*p,size_t n,uint64_t seq,uint64_t pts){
         std::lock_guard<std::mutex>l(mutex);
         if(failed||eos||!p||!n||n>65536||pts>=total*1000000ull/rate)return -1;
-        if(queue.size()>=kVideoCap){++report.video_overflows;failLocked("bounded video queue full");return -4;}
+        if(queue.size()+decoded.size()+decodeInFlight+drawInFlight>=kVideoCap){++report.video_overflows;failLocked("bounded combined video queue full");return -4;}
         queue.push_back({seq,pts,std::vector<uint8_t>(p,p+n)});
-        ++report.accepted_video;report.peak_video_queue=std::max(report.peak_video_queue,(uint64_t)queue.size());
+        ++report.accepted_video;report.peak_video_queue=std::max(report.peak_video_queue,(uint64_t)(queue.size()+decoded.size()+decodeInFlight+drawInFlight));
         cv.notify_all();return 0;
     }
     void finish(NativeReport*out,bool cancel=false){
@@ -352,6 +397,7 @@ public:
             cv.notify_all();}
         if(audioThread.joinable())audioThread.join();
         if(videoThread.joinable())videoThread.join();
+        if(presentationThread.joinable())presentationThread.join();
         {std::lock_guard<std::mutex>l(mutex);stopped=true;if(!cancel&&used!=0)failLocked("PCM final ring not drained");if(out)*out=report;}
     }
     ~Sink(){finish(nullptr,true);if(initialized)AudioUnitUninitialize(unit);if(unit)AudioComponentInstanceDispose(unit);}

@@ -17,6 +17,7 @@ mod mac {
         rendered_audio_hash:u64, render_calls:u64, max_audio_late_us:u64, accepted_video:u64,
         decoded_video:u64, drawn_video:u64, video_overflows:u64, peak_video_queue:u64,
         max_av_skew_us:u64, pixel_hash:u64, changed_frames:u64, failures:u64,
+        max_decode_us:u64, max_draw_us:u64, peak_decoded_queue:u64,
     }
     #[link(name="trv_mac_native",kind="static")]
     #[link(name="c++")]
@@ -81,7 +82,19 @@ mod mac {
         let artifact=CString::new(report_dir.join(format!("{name}.ppm")).as_os_str().as_bytes())?;
         demo.authorize_ready(Box::new(move |_|Box::new(Sink{result:shared,artifact,context:ptr::null_mut()})))?;
         let transport=loop{
-            if let Some(r)=demo.result(){break r.map_err(|e|anyhow!(e))?}
+            if let Some(r)=demo.result(){
+                match r {
+                    Ok(report)=>break report,
+                    Err(error)=>{
+                        if let Some(native)=result.lock().unwrap().take(){
+                            let json=serde_json::to_string_pretty(&native)?;
+                            std::fs::write(report_dir.join(format!("{name}-native-failure.json")),&json)?;
+                            eprintln!("{name}: native failure counters: {json}");
+                        }
+                        return Err(anyhow!(error))
+                    }
+                }
+            }
             if start.elapsed()>Duration::from_secs(u64::from(policy.seconds)+25){bail!("mac native result timeout")}
             thread::sleep(Duration::from_millis(20));
         };
@@ -98,7 +111,7 @@ mod mac {
             n.callback_frames==n.rendered_frames && n.render_calls>0 && n.underrun_events==0 && n.underrun_frames==0,
             "native PCM count or underrun invariant: {n:?}");
         ensure!(n.accepted_audio_hash==n.rendered_audio_hash,"actual GenericOutput PCM differs from admitted bytes");
-        ensure!(n.peak_audio_frames<=u64::from(policy.sample_rate/2)&&n.peak_video_queue<=24,"queue limit");
+        ensure!(n.peak_audio_frames<=u64::from(policy.sample_rate/2)&&n.peak_video_queue<=24&&n.peak_decoded_queue<=8,"queue limit");
         ensure!(n.accepted_video==expected.total_video_frames&&n.drawn_video==n.accepted_video&&n.decoded_video==n.drawn_video&&
             n.pixel_hash!=0&&n.changed_frames>=expected.total_video_frames/2,"actual VideoToolbox decode/draw invariant");
         ensure!(n.max_av_skew_us<=100000,"headless audio-frame-clock / video render skew >100 ms");
