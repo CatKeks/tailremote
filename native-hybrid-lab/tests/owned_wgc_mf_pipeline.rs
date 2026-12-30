@@ -82,10 +82,10 @@ fn scoped_owned_window_mf_h264_through_independent_quic_processes(){
   assert!(r.host.max_fragments>=2&&r.host.video_fragments>r.host.video_aus&&r.child_exit_success);
   assert!(r.closed_handle_rejected);if i>0{
    assert!(r.stale_epoch_rejected);
-   assert_eq!(r.dispatch.video_stop_signals,1);
+   assert_eq!(r.dispatch.video_stop_signals,1);assert!(r.quality.video_stopped);
    assert!(x.max_video_pts<2_500_000);
    assert!(r.host.video_aus<prepared.session.total_video_frames);
-  }else{assert_eq!(r.dispatch.video_stop_signals,0);}
+  }else{assert_eq!(r.dispatch.video_stop_signals,0);assert!(!r.quality.video_stopped);}
   prior=Some((prepared.session.generation,prepared.session.epoch));
  }
  std::env::remove_var("TAILREMOTE_WGC_SELFTEST");

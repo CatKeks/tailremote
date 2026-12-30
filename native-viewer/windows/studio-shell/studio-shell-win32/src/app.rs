@@ -310,6 +310,7 @@ struct ShellWindowState {
     active_source: Option<Box<dyn SessionSource>>,
     shared_meters: Arc<SharedAudioMeterState>,
     video_child_visible: bool,
+    video_track_stopped: bool,
     last_child_rect: Rect,
 
     cpu_sample_time: Instant,
@@ -539,6 +540,7 @@ impl ShellWindowState {
         }
         let should_show = self.app.screen == ScreenMode::Session
             && self.viewer.is_started()
+            && !self.video_track_stopped
             && !self.minimized
             && self.viewport_w >= 64
             && self.viewport_h >= 64;
@@ -573,6 +575,7 @@ impl ShellWindowState {
 
     fn start_demo(&mut self) {
         self.stop_demo();
+        self.video_track_stopped = false;
         self.app.screen = ScreenMode::Session;
         self.update_child_video_geometry();
 
@@ -1072,6 +1075,7 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     state.dpi_scale,
                     &state.app,
                     state.video_child_visible,
+                    state.video_track_stopped,
                 );
             }
             0
@@ -1125,6 +1129,7 @@ unsafe extern "system" fn shell_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     state.dpi_scale,
                     &state.app,
                     state.video_child_visible,
+                    state.video_track_stopped,
                 );
                 state.redraw_count += 1;
             }
@@ -1235,6 +1240,7 @@ fn start_quic_viewer(state:&mut ShellWindowState,p:&tailremote_hybrid_pcm_lab::l
         return Err("unsupported authenticated localhost offer".into())
     }
     state.app.screen=ScreenMode::Session;
+    state.video_track_stopped=false;
     state.app.loopback_demo=true;
     state.app.settings.sample_rate=s.sample_rate;
     state.app.settings.bit_depth=16;
@@ -1293,8 +1299,22 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
         let mut dll_keyframe_notifications=0u64;
         let shot=if i==0{state.config.capture_session_collapsed_bmp.clone()}else{state.config.capture_loopback_hybrid_bmp.clone()};
         let mut captured=false;
+        let mut source_hidden=false;
         let report=loop{
             if !pump_win32_messages()||state.close_requested{return Err("localhost smoke cancelled".into())}
+            // VEND is terminal for this negotiated video generation. Hide
+            // the actual child HWND before another pump, then paint the
+            // parent-owned neutral "Source ended" stage. Audio continues;
+            // pending decoder buffers cannot re-expose the hidden window.
+            if src.video_stopped()&&!state.video_track_stopped{
+                state.video_track_stopped=true;
+                state.update_child_video_geometry();
+                state.invalidate_all();unsafe{UpdateWindow(state.hwnd);}
+                // Re-layout cannot resurrect a source from this generation.
+                state.update_child_video_geometry();
+                source_hidden=!state.video_child_visible&&unsafe{GetWindowLongW(state.video_child_hwnd,GWL_STYLE) as u32&WS_VISIBLE==0};
+                if !source_hidden{return Err("authenticated stopped video child was not hidden".into())}
+            }
             let _=state.viewer.pump();
             let n=state.viewer.take_keyframe_requests();
             if n>0{dll_keyframe_notifications+=n;src.request_keyframe("DLL requested fresh IDR");}
@@ -1310,7 +1330,7 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
             if !captured&&started.elapsed()>Duration::from_millis(if i==0{1000}else{3200})&&state.viewer.metrics().video_frames_rendered>=10{
                 if let Some(path)=shot.as_ref(){
                     state.app.loopback_status=src.mode_text();state.refresh_telemetry_and_meters();state.invalidate_all();let _=pump_win32_messages();
-                    capture_loopback_window_bmp(state.hwnd,path)?;
+                    if state.video_track_stopped{capture_window_bmp(state.hwnd,path)?;}else{capture_loopback_window_bmp(state.hwnd,path)?;}
                 }
                 captured=true;
             }
@@ -1318,6 +1338,7 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
             if started.elapsed()>Duration::from_secs(u64::from(policy.seconds)+12){return Err("bounded localhost media timeout".into())}
             thread::sleep(Duration::from_millis(2));
         };
+        if report.quality.video_stopped&&(!source_hidden||!state.video_track_stopped){return Err("stopped source was not visibly cleared".into())}
         src.stop(); // join transport/callbacks before viewer is ever stopped
         let drain=Instant::now();while !state.viewer.is_drained()&&drain.elapsed()<Duration::from_secs(2){
             if !pump_win32_messages()||state.close_requested{return Err("localhost drain cancelled".into())}
@@ -1326,7 +1347,7 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
         let m=state.viewer.metrics();state.refresh_telemetry_and_meters();
         state.app.loopback_status=src.mode_text();state.invalidate_all();let _=pump_win32_messages();
         unsafe{UpdateWindow(state.hwnd);}
-        if !captured{if let Some(p)=shot.as_ref(){capture_loopback_window_bmp(state.hwnd,p)?;}}
+        if !captured{if let Some(p)=shot.as_ref(){if state.video_track_stopped{capture_window_bmp(state.hwnd,p)?;}else{capture_loopback_window_bmp(state.hwnd,p)?;}}}
         let expected=prepared.session.total_audio_frames;
         // An actual decode/render and paced PCM output are mandatory. No
         // acceptance based merely on nonzero bytes or a black screenshot.
@@ -1358,6 +1379,7 @@ fn run_quic_loopback_passes(state:&mut ShellWindowState)->Result<(),String>{
            "av_clock_delta_min_us":m.av_clock_delta_us.min_us,"av_clock_delta_max_us":m.av_clock_delta_us.max_us,
            "decode_p50_us":m.decode_time_us.p50_us,"render_p50_us":m.render_time_us.p50_us,
            "dll_keyframe_notifications":dll_keyframe_notifications,"explicit_test_keyframe":explicit_keyframe,
+           "video_track_stopped":state.video_track_stopped,"video_hidden_after_stop":source_hidden,
            "drained":state.viewer.is_drained(),"screenshot":shot}
         });
         println!("{}",serde_json::to_string(&row).map_err(|e|e.to_string())?);
@@ -1442,6 +1464,7 @@ pub fn run_studio_shell(config: ShellConfig) -> Result<(), String> {
         active_source: None,
         shared_meters: Arc::new(SharedAudioMeterState::new()),
         video_child_visible: false,
+        video_track_stopped: false,
         last_child_rect: Rect::empty(),
         cpu_sample_time: Instant::now(),
         cpu_sample_100ns: query_process_cpu_time_100ns(),

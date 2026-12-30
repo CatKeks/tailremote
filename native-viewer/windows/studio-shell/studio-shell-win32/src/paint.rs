@@ -308,11 +308,12 @@ pub fn paint_main_window(
     dpi: f32,
     app: &StudioAppState,
     video_child_visible: bool,
+    video_track_stopped: bool,
 ) -> Vec<HitTarget> {
     run_double_buffered(target_hdc, vw, vh, dpi, |hdc, fonts, hits| match app.screen {
         ScreenMode::Home => paint_home(hdc, fonts, vw, vh, dpi, app, hits),
         ScreenMode::Preflight => paint_preflight(hdc, fonts, vw, vh, dpi, app, hits),
-        ScreenMode::Session => paint_session(hdc, fonts, vw, vh, dpi, app, video_child_visible, hits),
+        ScreenMode::Session => paint_session(hdc, fonts, vw, vh, dpi, app, video_child_visible, video_track_stopped, hits),
     })
 }
 
@@ -683,6 +684,7 @@ fn paint_session(
     dpi: f32,
     app: &StudioAppState,
     video_child_visible: bool,
+    video_track_stopped: bool,
     hits: &mut Vec<HitTarget>,
 ) {
     let l = compute_session_layout(vw, vh, dpi, app.sidebar_open, app.fullscreen);
@@ -795,7 +797,7 @@ fn paint_session(
         draw_text(
             hdc,
             Rect::new(l.video_stage.x + s(20), cy - s(16), l.video_stage.w - s(40), s(24)),
-            "Remote Screen Area (Embedded Native Child HWND)",
+            if video_track_stopped { "Source ended" } else { "Remote Screen Area (Embedded Native Child HWND)" },
             fonts.subheading,
             palette::TEXT_SECONDARY,
             DT_CENTER,

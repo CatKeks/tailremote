@@ -48,6 +48,7 @@ impl QuicSource{
   let event=self.handle.try_ready()?;if let Ok(ref p)=event{self.prepared=Some(p.clone());}Some(event)
  }
  pub fn result(&self)->Option<Result<DemoReport,String>>{self.handle.result()}
+ pub fn video_stopped(&self)->bool{self.handle.status().video_stopped}
  pub fn mode_text(&self)->String{
   let x=self.handle.status();
   let req=match x.requested_mode{a::ROOM_HYBRID=>"Hybrid",a::ROOM_PCM=>"PCM",_=>"Negotiating"};

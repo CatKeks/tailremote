@@ -119,7 +119,7 @@ fn video_fixture(count:u32)->Result<Vec<Bytes>>{
  Ok(out)
 }
 #[derive(Clone,Debug,Default,Serialize)]
-pub struct LiveStatus{pub requested_mode:u32,pub actual_mode:u32,pub reason:u32,pub pcm_level:u32,pub last_quality:Option<u32>,pub quality_blocks:[u64;6],pub audio_frames:u64,pub video_aus:u64,pub rtt_ms:f64,pub keyframe_requests:u64,pub completed:bool}
+pub struct LiveStatus{pub requested_mode:u32,pub actual_mode:u32,pub reason:u32,pub pcm_level:u32,pub last_quality:Option<u32>,pub quality_blocks:[u64;6],pub audio_frames:u64,pub video_aus:u64,pub rtt_ms:f64,pub keyframe_requests:u64,pub completed:bool,pub video_stopped:bool}
 #[derive(Clone,Debug,Serialize)]
 pub struct Prepared{pub policy:OwnerPolicy,pub session:SessionMeta,pub host_pid:u32,pub viewer_pid:u32}
 #[derive(Clone,Debug,Default,Serialize)]
@@ -279,7 +279,7 @@ impl MediaSink for HashSink{
   self.shared.history.lock().unwrap().push([m.actual_mode,m.reason,m.pcm_level]);drop(x);self.inner.status(m)}
  fn end(&mut self,s:&SessionMeta,r:u32)->SinkStatus{*self.shared.digest.lock().unwrap()=Some(hex(self.digest.take().unwrap().finish().as_ref()));self.inner.end(s,r)}
 }
-async fn viewer_status(mut cr:quinn::RecvStream,h:adapter::Handle)->Result<HostReport>{
+async fn viewer_status(mut cr:quinn::RecvStream,h:adapter::Handle,shared:Shared)->Result<HostReport>{
  loop{
   let mut tag=[0;4];cr.read_exact(&mut tag).await?;
   match &tag{
@@ -289,7 +289,10 @@ async fn viewer_status(mut cr:quinn::RecvStream,h:adapter::Handle)->Result<HostR
     // after media EOS. Validate against owner policy even then, but no more
     // callbacks may run after the dispatcher has joined.
     if !m.valid(h.meta())||!matches!(h.push_status(m),PushResult::Accepted|PushResult::Closed){bail!("unauthorized status")}}
-   b"VEND"=>{let mut ep=[0;8];cr.read_exact(&mut ep).await?;if u64::from_le_bytes(ep)!=h.meta().epoch||!h.stop_video(){bail!("stale or duplicate video revoke")}}
+   b"VEND"=>{let mut ep=[0;8];cr.read_exact(&mut ep).await?;if u64::from_le_bytes(ep)!=h.meta().epoch||!h.stop_video(){bail!("stale or duplicate video revoke")}
+    // Published only after authenticated epoch verification and the callback
+    // dispatch gate closes. The UI owner polls this terminal track state.
+    shared.status.lock().unwrap().video_stopped=true;}
    b"END1"=>{let mut b=[0;208];cr.read_exact(&mut b).await?;return HostReport::parse(&b)}
    _=>bail!("unknown host reliable status")
   }
@@ -375,7 +378,7 @@ async fn viewer_session(mat:auth::Material,addr:std::net::SocketAddr,pid:u32,pol
  cs.write_all(&offer).await?;cs.write_all(b"PLAY").await?;let mut go=[0;4];timeout(CONTROL_TIMEOUT,cr.read_exact(&mut go)).await??;if &go!=b"GO!!"{bail!("host GO tag")}
  let origin=Instant::now();
  let recv=tokio::spawn(receiver::receive(client.clone(),rx.clone(),origin,origin+Duration::from_secs(u64::from(s.seconds))+Duration::from_millis(350)));
- let play=tokio::spawn(receiver::play(rx.clone(),s,origin));let status=tokio::spawn(viewer_status(cr,h.clone()));
+ let play=tokio::spawn(receiver::play(rx.clone(),s,origin));let status=tokio::spawn(viewer_status(cr,h.clone(),shared.clone()));
  let (done_tx,done_rx)=oneshot::channel();let fb=tokio::spawn(viewer_feedback(cs,rx.clone(),client.clone(),shared.clone(),keys,done_rx));
  play.await??;
  // End the renderer media stream at its last scheduled deadline, NOT the
